@@ -12,6 +12,7 @@ import {
   signOut,
   unanswered,
 } from "@/lib/api";
+import { forgetAllShares, forgetSharesOfOthers } from "@/lib/share";
 import { forgetTabChoice, forgetWorkspaceChoice } from "@/lib/workspace";
 import { countUnsynced, deleteCopies } from "@/sync/indexed-db";
 import {
@@ -242,7 +243,8 @@ function alone<T>(work: () => Promise<T>): Promise<T> {
 
 /**
  * Makes `session` the one that this device knows of. Whoever signs in gets
- * a device without anybody else's data. If a session of their own ended
+ * a device without anybody else's data, and without what was shared to
+ * anybody else: lib/share.ts. If a session of their own ended
  * here with changes that were not synced, the changes are theirs again,
  * and are sent now.
  *
@@ -253,6 +255,9 @@ function alone<T>(work: () => Promise<T>): Promise<T> {
 async function adopt(session: Session): Promise<void> {
   await alone(async () => {
     await deleteCopies(session.me.user.id);
+    // And what was shared to anybody else: a share screen in the history
+    // of the browser would show it to whoever signs in next.
+    await forgetSharesOfOthers(session.me.user.id);
     write(session, { ended: false, key: crypto.randomUUID() });
   });
 }
@@ -696,8 +701,10 @@ export async function signOutAndForget(): Promise<void> {
     signingOut = false;
     throw error;
   }
-  // Signing out leaves nothing of the person on the device. If deleting
-  // fails, the sign-in page finds what is left and deals with it.
+  // Signing out leaves nothing of the person on the device, what was
+  // shared to them included. If deleting fails, the sign-in page finds
+  // what is left and deals with it.
+  await forgetAllShares();
   await forgetSession().catch((error: unknown) => console.error(error));
 }
 

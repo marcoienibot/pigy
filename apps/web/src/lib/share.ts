@@ -177,15 +177,48 @@ function shares(): ShareStore | undefined {
 }
 
 /**
- * The files that the service worker keeps for the share `id`, or
- * undefined if there are none: they were saved or discarded, their time
- * is over, or the name is not one of this device's.
+ * The files that the service worker keeps for the share `id`, for the
+ * person `userId`, whose they are from now on: see sw/shares.ts. Undefined
+ * if there are none for them: they were saved or discarded, their time is
+ * over, they are somebody else's, whom a share screen of this device
+ * showed them to before, or the name is not one of this device's.
  */
-export async function sharedFiles(id: string): Promise<KeptShare | undefined> {
+export async function sharedFiles(
+  id: string,
+  userId: string,
+  now = Date.now(),
+): Promise<KeptShare | undefined> {
   try {
-    return await shares()?.get(id);
+    return await shares()?.claim(id, userId, now - keptShareMs);
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Deletes the files of every share from the device: the person signs out,
+ * and what was shared to them goes with the rest of what the device holds
+ * of them.
+ */
+export async function forgetAllShares(): Promise<void> {
+  try {
+    await shares()?.clear();
+  } catch {
+    // Nothing is kept where nothing can be.
+  }
+}
+
+/**
+ * Deletes the files of the shares that a share screen showed to somebody
+ * other than `userId`, who is signed in on the device now. A share that no
+ * screen has shown yet stays: it came while nobody was signed in, and
+ * waits for whoever signs in, `keepShared`.
+ */
+export async function forgetSharesOfOthers(userId: string): Promise<void> {
+  try {
+    await shares()?.dropOthers(userId);
+  } catch {
+    // Nothing is kept where nothing can be.
   }
 }
 
@@ -237,6 +270,25 @@ export async function sharedImages(
       ],
     };
   }
+  const most = `A post takes ${maxSharedFiles} images, of ${maxSharedFileBytes / 1024 / 1024} MB at most each.`;
+  if (share.tooLarge) {
+    return {
+      images: [],
+      notes: [`What was shared is too large for pigy to read. ${most}`],
+    };
+  }
+  if (share.files.length === 0) {
+    // Every file was too large: the files that are not, up to as many as
+    // a post takes, are kept.
+    return {
+      images: [],
+      notes: [
+        share.left === 1
+          ? `The file that was shared is larger than ${maxSharedFileBytes / 1024 / 1024} MB. ${most}`
+          : `The ${share.left} files that were shared are larger than ${maxSharedFileBytes / 1024 / 1024} MB each. ${most}`,
+      ],
+    };
+  }
   const images: File[] = [];
   const notes: string[] = [];
   for (const { name, type, file } of share.files) {
@@ -247,7 +299,7 @@ export async function sharedImages(
   }
   if (share.left > 0) {
     notes.push(
-      `${share.left} more ${share.left === 1 ? "file was" : "files were"} shared. A post takes ${maxSharedFiles} images, of ${maxSharedFileBytes / 1024 / 1024} MB at most each.`,
+      `${share.left} more ${share.left === 1 ? "file was" : "files were"} shared. ${most}`,
     );
   }
   return { images, notes };

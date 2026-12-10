@@ -43,8 +43,9 @@ import { useMutate } from "@/sync/react";
  * the tab meanwhile and not in the address that the sign-in comes back
  * to, which the server does not keep at any length: `keepShared` of
  * lib/share.ts. The files wait where the service worker keeps them, for
- * an hour. The address is a path of the app's own, and not one of the
- * Worker's: the service worker answers it with the app shell.
+ * an hour, and are the person's whom this screen first shows them to:
+ * `sharedFiles`. The address is a path of the app's own, and not one of
+ * the Worker's: the service worker answers it with the app shell.
  */
 export const Route = createFileRoute("/_app/share")({
   component: Share,
@@ -77,7 +78,7 @@ function Share() {
   const [loaded] = useState(() =>
     shared.files === undefined
       ? Promise.resolve<SharedImages>({ images: [], notes: [] })
-      : sharedFiles(shared.files).then((share) =>
+      : sharedFiles(shared.files, me.user.id).then((share) =>
           sharedImages(share, readFile),
         ),
   );

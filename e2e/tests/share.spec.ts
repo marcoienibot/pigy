@@ -494,3 +494,87 @@ test("images that are shared to somebody who is signed out wait on the device wh
   await uploadedImages(screen, 1);
   await screen.close();
 });
+
+test("images that were shared to one person are not shown to whoever signs in next on the device, through the address in the history", async ({
+  ownPage: page,
+  context,
+  otherEmail,
+  baseURL,
+}) => {
+  await serviceWorkerAnswersFor(page);
+  const origin = new URL(page.url()).origin;
+  const screen = await postShare(context, origin, {}, [
+    file("mine.png", png(64, 64)),
+  ]);
+  // The share screen has shown the image to the person, who closes the
+  // tab without deciding: the files wait for their hour.
+  await expect(pictures(screen)).toHaveCount(1);
+  const address = screen.url();
+  await screen.close();
+  expect(await waitingShares(page)).toBe(1);
+
+  // The session ends without the app having a say, as one that runs out
+  // does, and the window is closed before the app hears of it.
+  const signOut = await page.request.post("/api/auth/sign-out", {
+    headers: { Origin: new URL(baseURL ?? "").origin },
+  });
+  expect(signOut.status()).toBe(204);
+  await page.close();
+
+  // Somebody else signs in on the device, and opens the address of the
+  // share from the history of the browser.
+  const theirs = await context.newPage();
+  await signIn(theirs, otherEmail);
+  await expect(theirs.getByRole("heading", { level: 1 })).toHaveText("Drafts");
+  await expect.poll(() => waitingShares(theirs)).toBe(0);
+  await theirs.goto(address);
+  await expect(
+    theirs.getByText(
+      "The images of this share are no longer on this device. Share them again.",
+    ),
+  ).toBeVisible();
+  await expect(pictures(theirs)).toHaveCount(0);
+  await expect(save(theirs)).toBeDisabled();
+});
+
+test("signing out deletes the images that were shared and not saved", async ({
+  ownPage: page,
+  context,
+}) => {
+  await serviceWorkerAnswersFor(page);
+  const origin = new URL(page.url()).origin;
+  const screen = await postShare(context, origin, {}, [
+    file("mine.png", png(64, 64)),
+  ]);
+  await expect(pictures(screen)).toHaveCount(1);
+  await screen.close();
+  expect(await waitingShares(page)).toBe(1);
+
+  await page
+    .getByRole("button", { name: "Account" })
+    .filter({ visible: true })
+    .click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await page.waitForURL(({ pathname }) => pathname === "/sign-in");
+  expect(await waitingShares(page)).toBe(0);
+});
+
+test("a share of images that are all too large says so, and saves nothing", async ({
+  ownPage: page,
+  context,
+}) => {
+  await serviceWorkerAnswersFor(page);
+  const origin = new URL(page.url()).origin;
+  // Larger than an image may be: what it holds is not looked at.
+  const screen = await postShare(context, origin, {}, [
+    file("large.png", Buffer.alloc(21 * 1024 * 1024)),
+  ]);
+  // The screen, and not the drafts without a word.
+  await expect(
+    screen.getByText(
+      "The file that was shared is larger than 20 MB. A post takes 4 images, of 20 MB at most each.",
+    ),
+  ).toBeVisible();
+  await expect(save(screen)).toBeDisabled();
+  await screen.close();
+});

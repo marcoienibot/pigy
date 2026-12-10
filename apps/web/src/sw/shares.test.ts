@@ -1,7 +1,7 @@
 import { maxImageBytes, maxImagesPerPart } from "@pigy/core";
 import { describe, expect, it } from "vitest";
 import {
-  keptShareMs,
+  maxShareBody,
   maxSharedFileBytes,
   maxSharedFiles,
   memoryShares,
@@ -117,16 +117,63 @@ describe("receiveShare", () => {
     expect(maxSharedFileBytes).toBe(maxImageBytes);
   });
 
-  it("deletes what earlier shares left behind when one comes", async () => {
-    const { store, shareTools } = tools(keptShareMs + 5000);
+  it("keeps one share at a time: the one that comes deletes those before it, also those of a moment ago", async () => {
+    const { store, shareTools } = tools();
     await store.put({ id: "old", at: 4000, files: [], left: 0 });
-    await store.put({ id: "recent", at: 6000, files: [], left: 0 });
-    await receiveShare(
-      share({ [sharedFilesField]: image("new.jpg") }),
+    await store.put({ id: "recent", at: 9000, files: [], left: 0 });
+    // A page that posts the form again and again fills the device with
+    // one share.
+    for (let time = 0; time < 3; time++) {
+      await receiveShare(
+        share({ [sharedFilesField]: image("new.jpg") }),
+        origin,
+        shareTools,
+      );
+    }
+    expect(store.all().map(({ id }) => id)).toEqual(["share-3"]);
+  });
+
+  it("keeps a share of files that are all too large, with their count, for the screen to say so", async () => {
+    const { store, shareTools } = tools();
+    const answer = await receiveShare(
+      share({
+        [sharedFilesField]: [
+          image("large.jpg", maxSharedFileBytes + 1),
+          image("larger.jpg", maxSharedFileBytes + 2),
+        ],
+      }),
       origin,
       shareTools,
     );
-    expect(store.all().map(({ id }) => id)).toEqual(["recent", "share-1"]);
+    // Not a share of nothing, which the screen would leave for the drafts.
+    expect(await whereTo(answer)).toBe(
+      `/share?${sharedFilesParameter}=share-1`,
+    );
+    expect(store.all()).toMatchObject([{ id: "share-1", files: [], left: 2 }]);
+  });
+
+  it("reads no body that is far larger than a share can be, and keeps a share that says so", async () => {
+    const { store, shareTools } = tools();
+    await store.put({ id: "before", at: 9000, files: [], left: 0 });
+    let read = false;
+    const request = new Request(`${origin}/share`, {
+      method: "POST",
+      headers: { "Content-Length": String(maxShareBody + 1) },
+      body: new ReadableStream({
+        pull() {
+          read = true;
+        },
+      }),
+      duplex: "half",
+    } as RequestInit);
+    const answer = await receiveShare(request, origin, shareTools);
+    expect(await whereTo(answer)).toBe(
+      `/share?${sharedFilesParameter}=share-1`,
+    );
+    expect(read).toBe(false);
+    expect(store.all()).toEqual([
+      { id: "share-1", at: 10_000, files: [], left: 0, tooLarge: true },
+    ]);
   });
 
   it("makes a share of nothing of a form that is none", async () => {
@@ -151,5 +198,47 @@ describe("receiveShare", () => {
       shareTools,
     );
     expect(await whereTo(answer)).toBe("/share?text=Hello");
+  });
+});
+
+describe("a kept share", () => {
+  const kept = (id: string, at: number, owner?: string) => ({
+    id,
+    at,
+    files: [],
+    left: 0,
+    ...(owner && { owner }),
+  });
+
+  it("is the person's whom it is first shown to, and nobody else's", async () => {
+    const store = memoryShares();
+    await store.put(kept("share", 5000));
+    expect(await store.claim("share", "ada", 1000)).toMatchObject({
+      owner: "ada",
+    });
+    // Theirs again, after a reload.
+    expect(await store.claim("share", "ada", 1000)).toMatchObject({
+      owner: "ada",
+    });
+    // Somebody else on the device, through the address in the history:
+    // nothing, and it is gone.
+    expect(await store.claim("share", "grace", 1000)).toBeUndefined();
+    expect(store.all()).toEqual([]);
+  });
+
+  it("is nobody's once its time is over", async () => {
+    const store = memoryShares();
+    await store.put(kept("share", 999));
+    expect(await store.claim("share", "ada", 1000)).toBeUndefined();
+    expect(store.all()).toEqual([]);
+  });
+
+  it("goes when somebody else signs in, unless it is nobody's yet", async () => {
+    const store = memoryShares();
+    await store.put(kept("ada's", 5000, "ada"));
+    await store.put(kept("grace's", 5000, "grace"));
+    await store.put(kept("nobody's", 5000));
+    await store.dropOthers("grace");
+    expect(store.all().map(({ id }) => id)).toEqual(["grace's", "nobody's"]);
   });
 });

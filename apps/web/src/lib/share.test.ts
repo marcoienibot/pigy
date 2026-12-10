@@ -136,6 +136,28 @@ describe("sharedImages", () => {
     ]);
   });
 
+  it("says why nothing was taken where every file was too large, or the whole share", async () => {
+    const none = (left: number, tooLarge?: boolean) => ({
+      id: "share",
+      at: 0,
+      files: [],
+      left,
+      ...(tooLarge && { tooLarge }),
+    });
+    expect(await sharedImages(none(1), read)).toEqual({
+      images: [],
+      notes: [
+        "The file that was shared is larger than 20 MB. A post takes 4 images, of 20 MB at most each.",
+      ],
+    });
+    expect((await sharedImages(none(3), read)).notes).toEqual([
+      "The 3 files that were shared are larger than 20 MB each. A post takes 4 images, of 20 MB at most each.",
+    ]);
+    expect((await sharedImages(none(0, true), read)).notes).toEqual([
+      "What was shared is too large for pigy to read. A post takes 4 images, of 20 MB at most each.",
+    ]);
+  });
+
   it("says that the images are gone where the device no longer has them", async () => {
     expect(await sharedImages(undefined, read)).toEqual({
       images: [],

@@ -11,8 +11,16 @@
  * Any website can make a browser post such a form, so nothing here makes a
  * draft or sends anything anywhere: the files wait on the device for the
  * screen, and go when the person has decided, has left the screen, or
- * after `keptShareMs`, whoever looks first. They are nobody's: they came
- * before anybody was asked, as a text in an address does.
+ * after `keptShareMs`, whoever looks first. One share is kept at a time:
+ * the next one deletes it, so that a site that posts the form again and
+ * again fills the device with one share at most, and a body that is far
+ * larger than a share can be is not read at all. A share is nobody's when
+ * it comes, before anybody was asked, as a text in an address is. It is
+ * the person's whom the share screen first shows it to, `owner`, and
+ * nobody else's from then on: an address of the share screen in the
+ * history of the browser leads the next person on the device to nothing.
+ * The files go when the person signs out, and when somebody else signs in
+ * on the device: lib/session.ts.
  *
  * This module is the service worker's and the page's: the worker writes,
  * the page reads and deletes. The two can be of different versions, so
@@ -56,7 +64,17 @@ export const maxSharedFileBytes = 20 * 1024 * 1024;
 /** A file of a share, as it came. Nothing of it is taken for true yet. */
 export type SharedFile = { name: string; type: string; file: Blob };
 
-/** The files of one share. */
+/**
+ * The largest body of a share that is read, in bytes: twice what the
+ * files of a share that is kept can be. A body beyond it is not read, and
+ * the share screen says that what was shared was too large.
+ */
+export const maxShareBody = 2 * maxSharedFiles * maxSharedFileBytes;
+
+/**
+ * The files of one share. `owner` and `tooLarge` are optional: a service
+ * worker of a version before them writes neither.
+ */
 export type KeptShare = {
   id: string;
   /** When it came, in milliseconds since the Unix epoch. */
@@ -64,6 +82,13 @@ export type KeptShare = {
   files: SharedFile[];
   /** How many files came that were not kept: too many, or too large. */
   left: number;
+  /**
+   * The ID of the person whom the share screen first showed the share
+   * to, whose it is from then on. None before that.
+   */
+  owner?: string;
+  /** The body of the share was too large to be read: `maxShareBody`. */
+  tooLarge?: boolean;
 };
 
 /** Where the shares wait. */
@@ -73,6 +98,21 @@ export type ShareStore = {
   delete(id: string): Promise<void>;
   /** Deletes the shares that came before `time`. */
   prune(time: number): Promise<void>;
+  /** Deletes every share. */
+  clear(): Promise<void>;
+  /**
+   * The share `id` for the person `owner`, whose it is from now on if it
+   * was nobody's, or undefined if there is no such share for them: it is
+   * gone, it came before `since`, or it is somebody else's. A share that
+   * is not for them is deleted, all of it in one transaction.
+   */
+  claim(
+    id: string,
+    owner: string,
+    since: number,
+  ): Promise<KeptShare | undefined>;
+  /** Deletes the shares of everybody but `owner`, and leaves nobody's. */
+  dropOthers(owner: string): Promise<void>;
 };
 
 const done = <Result>(request: IDBRequest<Result>) =>
@@ -108,6 +148,24 @@ export function indexedDbShares(factory: IDBFactory): ShareStore {
   };
   const store = async (mode: IDBTransactionMode) =>
     (await database()).transaction("shares", mode).objectStore("shares");
+  /**
+   * Runs `work` on the shares in one transaction that writes, and
+   * resolves with what it says once the transaction is over.
+   */
+  const inOne = async <Result>(
+    work: (shares: IDBObjectStore, result: (value: Result) => void) => void,
+  ): Promise<Result | undefined> => {
+    const shares = await store("readwrite");
+    return new Promise<Result | undefined>((resolve, reject) => {
+      let result: Result | undefined;
+      shares.transaction.oncomplete = () => resolve(result);
+      shares.transaction.onerror = () => reject(shares.transaction.error);
+      shares.transaction.onabort = () => reject(shares.transaction.error);
+      work(shares, (value) => {
+        result = value;
+      });
+    });
+  };
   return {
     put: async (share) => {
       await done((await store("readwrite")).put(share));
@@ -132,8 +190,47 @@ export function indexedDbShares(factory: IDBFactory): ShareStore {
         ),
       );
     },
+    clear: async () => {
+      await done((await store("readwrite")).clear());
+    },
+    claim: (id, owner, since) =>
+      inOne<KeptShare>((shares, result) => {
+        const request = shares.get(id);
+        request.onsuccess = () => {
+          const share: unknown = request.result;
+          if (share === undefined) return;
+          if (!isKeptShare(share) || !forOwner(share, owner, since)) {
+            shares.delete(id);
+            return;
+          }
+          const claimed = { ...share, owner };
+          if (share.owner === undefined) shares.put(claimed);
+          result(claimed);
+        };
+      }),
+    dropOthers: async (owner) => {
+      await inOne<never>((shares) => {
+        const request = shares.openCursor();
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return;
+          const share: unknown = cursor.value;
+          if (!isKeptShare(share) || (share.owner ?? owner) !== owner) {
+            cursor.delete();
+          }
+          cursor.continue();
+        };
+      });
+    },
   };
 }
+
+/**
+ * Whether `share` is for the person `owner`: it came at `since` or after,
+ * and is theirs or nobody's.
+ */
+const forOwner = (share: KeptShare, owner: string, since: number) =>
+  share.at >= since && (share.owner ?? owner) === owner;
 
 /** Shares in memory, for a test. */
 export function memoryShares(): ShareStore & { all(): KeptShare[] } {
@@ -149,6 +246,25 @@ export function memoryShares(): ShareStore & { all(): KeptShare[] } {
     prune: async (time) => {
       for (const [id, share] of shares) {
         if (share.at < time) shares.delete(id);
+      }
+    },
+    clear: async () => {
+      shares.clear();
+    },
+    claim: async (id, owner, since) => {
+      const share = shares.get(id);
+      if (!share) return undefined;
+      if (!forOwner(share, owner, since)) {
+        shares.delete(id);
+        return undefined;
+      }
+      const claimed = { ...share, owner };
+      shares.set(id, claimed);
+      return claimed;
+    },
+    dropOthers: async (owner) => {
+      for (const [id, share] of shares) {
+        if ((share.owner ?? owner) !== owner) shares.delete(id);
       }
     },
     all: () => [...shares.values()],
@@ -167,6 +283,8 @@ function isKeptShare(value: unknown): value is KeptShare {
     typeof share.id === "string" &&
     typeof share.at === "number" &&
     typeof share.left === "number" &&
+    (share.owner === undefined || typeof share.owner === "string") &&
+    (share.tooLarge === undefined || typeof share.tooLarge === "boolean") &&
     Array.isArray(share.files) &&
     share.files.every(
       (file) =>
@@ -193,6 +311,13 @@ export type ShareTools = {
  * kept files. A file is kept as it came: the screen reads its bytes
  * before it shows it as an image.
  *
+ * Every share that was kept before is deleted first: one is kept at a
+ * time. A share with files of which none can be kept, because each is too
+ * large, is kept as a share of no files that says how many came, and so
+ * is one whose body is too large to be read at all, `maxShareBody`: the
+ * screen says why nothing was taken, where it would otherwise lead to the
+ * drafts without a word.
+ *
  * A form that is no share, or that cannot be read, is a share of nothing,
  * whose screen leads to the drafts. Files that cannot be kept, because
  * the device has no room, are as good as not shared: the screen shows
@@ -204,6 +329,21 @@ export async function receiveShare(
   origin: string,
   { store, now, newId }: ShareTools,
 ): Promise<Response> {
+  const length = Number(request.headers.get("Content-Length") ?? 0);
+  if (length > maxShareBody) {
+    // Not read: the bytes of a share that large are not what pigy takes.
+    await request.body?.cancel().catch(() => {});
+    return redirectToShare(
+      origin,
+      await keep(store, {
+        id: newId(),
+        at: now(),
+        files: [],
+        left: 0,
+        tooLarge: true,
+      }),
+    );
+  }
   let form: FormData | undefined;
   try {
     form = await request.formData();
@@ -221,28 +361,52 @@ export async function receiveShare(
   const kept = files
     .filter((file) => file.size <= maxSharedFileBytes)
     .slice(0, maxSharedFiles);
-  if (kept.length > 0) {
-    const at = now();
-    const id = newId();
-    try {
-      // What was left behind by a screen that was never shown, or by a
-      // tab that was closed on it.
-      await store.prune(at - keptShareMs).catch(() => {});
-      await store.put({
-        id,
-        at,
-        files: kept.map((file) => ({
-          name: file.name,
-          type: file.type,
-          file,
-        })),
-        left: files.length - kept.length,
-      });
-      query.set(sharedFilesParameter, id);
-    } catch {
-      // No room on the device: the text goes on alone.
-    }
+  if (files.length > 0) {
+    const id = await keep(store, {
+      id: newId(),
+      at: now(),
+      files: kept.map((file) => ({
+        name: file.name,
+        type: file.type,
+        file,
+      })),
+      left: files.length - kept.length,
+    });
+    if (id !== undefined) query.set(sharedFilesParameter, id);
   }
+  return redirectToShare(origin, undefined, query);
+}
+
+/**
+ * Keeps `share` in the place of every share before it, and returns its ID,
+ * or undefined where the device has no room for it.
+ */
+async function keep(
+  store: ShareStore,
+  share: KeptShare,
+): Promise<string | undefined> {
+  try {
+    // One share at a time: what was left behind by a screen that was
+    // never shown, or by a tab that was closed on it, goes too.
+    await store.clear().catch(() => {});
+    await store.put(share);
+    return share.id;
+  } catch {
+    // No room on the device: the text goes on alone.
+    return undefined;
+  }
+}
+
+/**
+ * Sends the browser on to the share screen with `query`, and with the
+ * kept share `files` where there is one.
+ */
+function redirectToShare(
+  origin: string,
+  files: string | undefined,
+  query = new URLSearchParams(),
+): Response {
+  if (files !== undefined) query.set(sharedFilesParameter, files);
   const search = query.toString();
   // A redirect after a POST, which the browser follows with a GET: going
   // back to the screen, or loading it again, sends nothing a second time.
