@@ -228,6 +228,7 @@ function threaded({ accounts, posts }: WorldContents): SandboxFeed {
     entities,
     card,
     images,
+    video,
   } of posts) {
     entries.set(key(network, id), {
       id,
@@ -246,6 +247,15 @@ function threaded({ accounts, posts }: WorldContents): SandboxFeed {
         width,
         height,
       })),
+      video: video
+        ? {
+            id: video.blob,
+            alt: video.alt,
+            width: video.width,
+            height: video.height,
+            duration: video.duration,
+          }
+        : null,
       replies: [],
     });
   }
@@ -287,9 +297,10 @@ function threaded({ accounts, posts }: WorldContents): SandboxFeed {
 }
 
 /**
- * The bytes of an image that was published in the world of the sandbox
- * `workspace`, by the name that the feed has for it, or null if the world
- * does not keep them, or never had them.
+ * The bytes of an image or a video that was published in the world of
+ * the sandbox `workspace`, by the name that the feed has for it, or null
+ * if the world does not keep them, or never had them. A video is
+ * `maxWorldVideoBytes` at most, so it crosses out of the object whole.
  */
 export async function worldImage(
   namespace: Bindings["SIM_WORLD"],

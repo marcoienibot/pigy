@@ -6,13 +6,14 @@ import {
   sandboxFeedMarks,
   sandboxFeedSchema,
 } from "@pigy/core";
-import { imageInfo } from "@pigy/simulators/world";
+import { imageInfo, videoInfo } from "@pigy/simulators/world";
 import { drizzle } from "drizzle-orm/d1";
 import { type Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { requireUser } from "../auth/guards.ts";
 import type { AppDependencies, AppEnv } from "../env.ts";
 import { handleNotFound, InvalidField, parseJsonBody } from "../errors.ts";
+import { rangeOf } from "../media/routes.ts";
 import { imagePolicy } from "../security-headers.ts";
 import type { WorkspaceIdentity } from "../workspace/store.ts";
 import { workspacesOf } from "../workspace/workspaces.ts";
@@ -186,6 +187,41 @@ export function sandboxRoutes(dependencies: AppDependencies): Hono<AppEnv> {
         "Cross-Origin-Resource-Policy": "same-origin",
       },
     });
+  });
+
+  // The video of a post of the feed, the same way, in the range that a
+  // `<video>` asks for. The world hands it out whole: it is small enough,
+  // `maxWorldVideoBytes`.
+  app.get("/videos/:id", async (c) => {
+    const sandbox = await ownSandbox(c, dependencies);
+    const bytes = await worldImage(c.env.SIM_WORLD, sandbox, c.req.param("id"));
+    const info = bytes && videoInfo(bytes);
+    if (!bytes || !info) return handleNotFound(c);
+    const headers = new Headers({
+      "Content-Type": info.type,
+      "Accept-Ranges": "bytes",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Disposition": "attachment",
+      "Content-Security-Policy": imagePolicy,
+      "Cross-Origin-Resource-Policy": "same-origin",
+    });
+    const range = rangeOf(c.req.header("Range"), bytes.length);
+    if (range === "unsatisfiable") {
+      headers.set("Content-Range", `bytes */${bytes.length}`);
+      return new Response(null, { status: 416, headers });
+    }
+    if (!range) {
+      return new Response(bytes as Uint8Array<ArrayBuffer>, { headers });
+    }
+    const { offset, length } = range;
+    headers.set(
+      "Content-Range",
+      `bytes ${offset}-${offset + length - 1}/${bytes.length}`,
+    );
+    return new Response(
+      bytes.subarray(offset, offset + length) as Uint8Array<ArrayBuffer>,
+      { status: 206, headers },
+    );
   });
 
   app.get("/faults", async (c) => {

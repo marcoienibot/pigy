@@ -99,6 +99,9 @@ export const sandboxImage = "https://example.test/images/sunset.png";
  * - `GET /api/sandbox/images/<id>` answers with the bytes of an image of
  *   a post of the feed, by the `id` that the post has for it, or with a
  *   404 once the world no longer keeps them.
+ * - `GET /api/sandbox/videos/<id>` does the same for the video of a post,
+ *   in the range of bytes that a `Range` header asks for, as a `<video>`
+ *   asks: `sandboxVideoPath`.
  * - `GET /api/sandbox/faults` answers with `SandboxFaults`: the ways each
  *   simulated network can be made to fail, and the faults that are armed.
  * - `POST /api/sandbox/faults` takes a `SandboxFault` and arms it: the next
@@ -141,6 +144,11 @@ export type SandboxPost = {
    * Left out by a server from before the simulated networks took images.
    */
   images?: SandboxImage[] | undefined;
+  /**
+   * The video of the post, or null for one without. Left out by a server
+   * from before the simulated networks took videos.
+   */
+  video?: SandboxVideo | null | undefined;
   /** The replies of the same account, oldest first. A thread is a chain. */
   replies: SandboxPost[];
 };
@@ -158,6 +166,19 @@ export type SandboxImage = {
   width: number;
   height: number;
 };
+
+/** The video of a post on a simulated network. */
+export type SandboxVideo = SandboxImage & {
+  /** How long it plays, in milliseconds. */
+  duration: number;
+};
+
+/**
+ * The address of a video of a post of the sandbox of whoever asks, by the
+ * `id` of its `SandboxVideo`.
+ */
+export const sandboxVideoPath = (id: string) =>
+  `/api/sandbox/videos/${encodeURIComponent(id)}`;
 
 /** The address of an image of a post of the sandbox of whoever asks. */
 export const sandboxImagePath = (id: string) =>
@@ -208,6 +229,16 @@ export const sandboxPostSchema: z.ZodType<SandboxPost> = z.object({
         height: z.number().int().positive(),
       }),
     )
+    .optional(),
+  video: z
+    .object({
+      id: z.string().min(1).max(100),
+      alt: z.string(),
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+      duration: z.number().int().positive(),
+    })
+    .nullable()
     .optional(),
   get replies() {
     return z.array(sandboxPostSchema);
