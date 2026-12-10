@@ -187,6 +187,17 @@ describe.each(["live", "sandbox"] as const)(
 
       const sent = await api.ended(post.id);
       expect(sent.status).toBe("sent");
+      // The alarm reads the stats as soon as the post has gone out, which
+      // can be before this answer or after it: none yet, or nobody's yet.
+      const metrics = sent.targets[0]?.metrics ?? null;
+      if (metrics !== null) {
+        expect(metrics).toMatchObject({
+          status: "counted",
+          likes: 0,
+          reposts: 0,
+          replies: 0,
+        });
+      }
       expect(sent.targets).toEqual([
         {
           channelId: channel,
@@ -203,7 +214,7 @@ describe.each(["live", "sandbox"] as const)(
           error: null,
           disconnected: false,
           sentAt: expect.any(String),
-          metrics: null,
+          metrics,
         },
       ]);
       expect(await published(context, environment)).toEqual(["Shared now"]);
