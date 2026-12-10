@@ -23,7 +23,9 @@ import {
   type Browser,
   entriesOf,
   expectErrors,
+  expectWarnings,
   invite,
+  saidBy,
   signedIn,
 } from "./helpers.ts";
 import {
@@ -672,6 +674,46 @@ it("looks through the bucket again for bytes that a deletion left while a look w
   test.advance(24 * 60 * 60 * 1000);
   await look(workspaceId);
   expect(await kept(workspaceId)).toEqual([]);
+});
+
+it("leaves the small picture of an image whose bytes it let go of alone, look after look, and says nothing of it", async () => {
+  const { test, browser, workspaces } = await started();
+  const workspaceId = workspaces.sandbox;
+  const { channel = "" } = await connectInSandbox(browser, workspaceId);
+  const client = new SyncClient();
+  await client.connect(browser, workspaceId);
+  const image = await upload(browser, client, workspaceId, await photo());
+  const post = await writeDraft(client, workspaceId, "Sent");
+  await attach(client, post.partIds[0] ?? "", image.id);
+  await publishTo(client, post.postId, channel);
+  expect(await endedWithImages(client, post.postId)).toMatchObject({
+    status: "sent",
+  });
+  // The bytes go, and the small picture stays, by the row. The person
+  // uses pigy in the meantime: a session lasts 30 days from its last use.
+  test.advance(originalLifetimeMs / 2);
+  expect((await browser.fetch("/api/workspaces")).status).toBe(200);
+  test.advance(originalLifetimeMs / 2 + 1000);
+  await look(workspaceId);
+  expect(await kept(workspaceId)).toEqual([`${image.id}/thumbnail`]);
+
+  // A look a day later, and the next that another deletion asks for, find
+  // the small picture, which is the row's: each would say, and delete
+  // what it takes for bytes that no row names.
+  const warnings = expectWarnings();
+  for (let looks = 0; looks < 2; looks++) {
+    test.advance(24 * 60 * 60 * 1000);
+    await look(workspaceId);
+    expect(await sweepOf(workspaceId)).toEqual({ at: null, after: null });
+    // A socket lasts five minutes by the clock of the test.
+    const later = new SyncClient();
+    await later.connect(browser, workspaceId);
+    await upload(browser, later, workspaceId, await photo(8, 8));
+    test.advance(unattachedMs + 1000);
+    await look(workspaceId);
+  }
+  expect(await kept(workspaceId)).toEqual([`${image.id}/thumbnail`]);
+  expect(saidBy(warnings)).toEqual([]);
 });
 
 it("keeps the image of a post that did not arrive everywhere, for another try", async () => {

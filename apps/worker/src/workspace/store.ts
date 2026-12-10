@@ -1674,12 +1674,17 @@ export class WorkspaceStore {
   }
 
   /**
-   * Of the images `ids`, which the bucket has bytes of, those whose bytes
-   * no row names, and which of them: all of them where there is no row
-   * or the row says that the upload failed, which is for good, and the
-   * bytes where the row says that they are gone.
+   * Of the images that the bucket has `files` of, by the ID of each and
+   * the names of its files under its prefix, those whose files no row
+   * names, and which of them: all of them where there is no row or the
+   * row says that the upload failed, which is for good, and the bytes
+   * where the row says that they are gone and the bucket has a file of
+   * the image that is not its small picture, which stays with the row.
    */
-  unnamedMedia(ids: readonly string[]): Map<string, Unnamed> {
+  unnamedMedia(
+    files: ReadonlyMap<string, readonly string[]>,
+  ): Map<string, Unnamed> {
+    const ids = [...files.keys()];
     const rows = new Map<string, { status: string; goneAt: number | null }>();
     // A statement of a Durable Object binds 100 values at most.
     for (let from = 0; from < ids.length; from += 90) {
@@ -1699,7 +1704,12 @@ export class WorkspaceStore {
     for (const id of ids) {
       const row = rows.get(id);
       if (!row || row.status === "failed") unnamed.set(id, "all");
-      else if (row.goneAt !== null) unnamed.set(id, "bytes");
+      else if (
+        row.goneAt !== null &&
+        files.get(id)?.some((file) => file !== "thumbnail")
+      ) {
+        unnamed.set(id, "bytes");
+      }
     }
     return unnamed;
   }

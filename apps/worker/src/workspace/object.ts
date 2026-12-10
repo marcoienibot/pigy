@@ -1223,9 +1223,10 @@ export function workspaceObject(
      * no row names, when that is asked for, `mediaSweep` of the store,
      * and deletes them: of an image that has no row any more, or whose
      * upload failed, everything, and of one whose row says that its bytes
-     * are gone, those bytes. The alarm claims a row first and deletes from
-     * the bucket after, so a bucket that fails in between leaves such
-     * bytes: every deletion asks for a look, a day later, `askForSweep`.
+     * are gone, those bytes, and not its small picture, which stays with
+     * the row. The alarm claims a row first and deletes from the bucket
+     * after, so a bucket that fails in between leaves such bytes: every
+     * deletion asks for a look, a day later, `askForSweep`.
      *
      * One list of the bucket in a look, `mediaSweepList` names at most,
      * and the next look goes on after the last of them: the bucket of a
@@ -1252,14 +1253,16 @@ export function workspaceObject(
         limit: mediaSweepList,
         ...(after !== "" && { startAfter: after }),
       });
-      const ids = [
-        ...new Set(
-          listed.objects.map(
-            ({ key }) => key.slice(prefix.length).split("/")[0] ?? "",
-          ),
-        ),
-      ].filter((id) => id !== "");
-      for (const [mediaId, what] of this.#store.unnamedMedia(ids)) {
+      // The files of each image, by the names under its prefix.
+      const files = new Map<string, string[]>();
+      for (const { key } of listed.objects) {
+        const name = key.slice(prefix.length);
+        const slash = name.indexOf("/");
+        if (slash <= 0) continue;
+        const id = name.slice(0, slash);
+        files.set(id, [...(files.get(id) ?? []), name.slice(slash + 1)]);
+      }
+      for (const [mediaId, what] of this.#store.unnamedMedia(files)) {
         const keys = mediaKeys(workspaceId, mediaId);
         log.warn(
           "media",
