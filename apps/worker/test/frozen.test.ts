@@ -879,13 +879,23 @@ it("opens no socket for a session that was found good before the workspace was f
   expect(await frozenInObject(live)).not.toBeNull();
 });
 
-it("refuses every change of a client while it holds the workspace for frozen", async () => {
-  const { client, channelId, memberWorkspaces } = await memberWithChannel();
+it("processes no change of a client while it holds the workspace for frozen, and closes its socket: the change waits on the device for the thaw", async () => {
+  const {
+    member: browser,
+    client,
+    channelId,
+    memberWorkspaces,
+  } = await memberWithChannel();
+  const live = memberWorkspaces.live;
   const draft = await writeDraft(client, "", "Now");
   // A socket that is open all the same: the object closes every socket
   // where it finds the workspace frozen, so the test freezes it alone.
-  await runInDurableObject(objectOf(memberWorkspaces.live), (_, state) => {
+  await runInDurableObject(objectOf(live), (_, state) => {
     state.storage.sql.exec("update workspace set frozen_at = 1");
+  });
+  let closed: unknown;
+  void client.closed.then((how) => {
+    closed = how;
   });
 
   const add = client.mutation("target.add", {
@@ -895,12 +905,31 @@ it("refuses every change of a client while it holds the workspace for frozen", a
   });
   const publish = client.mutation("post.publish", { id: draft.postId });
   client.send({ type: "mutate", mutations: [add, publish] });
-  const { rejected } = await client.patch();
 
-  expect(rejected).toEqual([
-    { id: add.id, code: "frozen", message: expect.any(String) },
-    { id: publish.id, code: "frozen", message: expect.any(String) },
-  ]);
+  // Nothing is processed, and nothing is said of the changes: a
+  // rejection would be final, and the client would drop them, where its
+  // owner may be back within the hour.
+  await vi.waitFor(
+    () =>
+      expect(closed).toEqual({
+        code: syncCloseCodes.reconnect,
+        reason: "Connect again",
+      }),
+    patience,
+  );
+  expect(client.unread).toBe(0);
+
+  // The workspace has thawed, here in D1 alone: the object reads it when
+  // the client connects again. The changes were not processed, and go
+  // through when the client sends them again.
+  const again = await client.connect(browser, live);
+  expect(again.lastMutationId).toBeLessThan(add.id);
+  client.send({ type: "mutate", mutations: [add, publish] });
+  expect(await client.patch()).toMatchObject({
+    lastMutationId: publish.id,
+    rejected: [],
+  });
+  expect(await frozenInObject(live)).toBeNull();
 });
 
 it("goes by the read of D1 that began last, whichever answers last", async () => {

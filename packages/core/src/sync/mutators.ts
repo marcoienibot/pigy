@@ -94,11 +94,6 @@ export const rejectionCodeSchema = z.enum([
   "not_current",
   /** The mutation is one that only the server runs. */
   "not_allowed",
-  /**
-   * The workspace is frozen: its owner has lost their access to pigy, and
-   * it takes no change from a client until they have signed in again.
-   */
-  "frozen",
   /** The server failed. The details are in its logs. */
   "internal_error",
 ]);

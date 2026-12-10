@@ -2099,6 +2099,19 @@ export function workspaceObject(
       // What was processed before is skipped: the client sends a mutation
       // again when it does not know whether the first time arrived.
       const fresh = mutations.filter((mutation) => mutation.id > processed);
+      if (fresh.length > 0 && this.#store.frozenAt !== null) {
+        // A frozen workspace takes no change from a client: its owner has
+        // lost their access, and their sessions with it. The object
+        // closes the sockets of a workspace that it finds frozen, and
+        // opens none, so this is a socket that is open all the same. The
+        // message is not processed, and nothing is said of it: a
+        // rejection would be final, and the client would drop the change,
+        // where the owner may be back within the hour. The client keeps
+        // it, and sends it again on the socket that it opens next, which
+        // its session lets it open once the workspace has thawed.
+        socket.close(syncCloseCodes.reconnect, "Connect again");
+        return;
+      }
       if (
         fresh.length > 0 &&
         this.#store.rejectionCount(clientId) >= maxRejectionsKept

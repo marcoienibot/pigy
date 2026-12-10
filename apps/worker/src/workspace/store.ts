@@ -120,12 +120,6 @@ type Requester = { source: PublishSource; apiKeyId: string | null };
 /** Why a mutation was refused. */
 export type Refusal = { code: RejectionCode; message: string };
 
-/** Why a client has its mutations refused while the workspace is frozen. */
-const frozenRefusal: Refusal = {
-  code: "frozen",
-  message: "Your access to pigy has ended",
-};
-
 /** The result of a mutation that did not come from a client. */
 export type MutationOutcome = { ok: true } | ({ ok: false } & Refusal);
 
@@ -2245,14 +2239,9 @@ export class WorkspaceStore {
     const last = mutations.at(-1);
     if (!last) return [];
     return this.storage.transactionSync(() => {
-      // A frozen workspace takes no change from a client: its owner has
-      // lost their access, and the sessions with it. The object closes the
-      // sockets of a workspace that it finds frozen, and opens none, so
-      // this is for a socket that is open all the same.
-      const outcomes: (Refusal | null)[] =
-        this.frozenAt === null
-          ? this.run(mutations, now, "client")
-          : mutations.map(() => frozenRefusal);
+      // Never while the workspace is frozen: the object does not hand
+      // over a change of a client then, `#mutate` of object.ts.
+      const outcomes = this.run(mutations, now, "client");
       const rejected = mutations.flatMap(({ id }, index) => {
         const refusal = outcomes[index];
         return refusal ? [{ id, ...refusal }] : [];
