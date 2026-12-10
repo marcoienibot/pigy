@@ -1409,6 +1409,42 @@ describe("images", () => {
     });
     expect(test.requests.filter(publishes)).toHaveLength(1);
   });
+
+  it("looks for a part of text with the fields that it asked for before it published images, and for one with images with what they show", async () => {
+    const test = await withImages("Shown");
+    const fieldsOfLooks = () =>
+      test.requests
+        .filter(
+          (request) =>
+            asked(request) === "GET /v1.0/me/threads" &&
+            new URL(request.url).searchParams
+              .get("fields")
+              ?.includes("is_reply_owned_by_me"),
+        )
+        .map((request) => new URL(request.url).searchParams.get("fields"));
+    const plainStep = (progress: PublishProgress | null) =>
+      test.provider.publishStep({
+        credentials: test.credentials,
+        content: { parts: [{ text: "Plain" }] },
+        key: "target-1",
+        progress,
+      });
+    const looked = [];
+    for (const run of [plainStep, test.imageStep]) {
+      const made = await run(null);
+      test.simulator.arm({ kind: "lost-response", operation: "publish" });
+      await expect(run(made)).rejects.toMatchObject({ kind: "retry" });
+      test.requests.length = 0;
+      expect((await run(made)).done).toBe(true);
+      looked.push(fieldsOfLooks());
+    }
+    const [[plain] = [], [shown] = []] = looked;
+    // A field that Threads might refuse is not asked for a part of text:
+    // looking for it would fail where it worked before.
+    expect(plain).not.toMatch(/alt_text|children/);
+    expect(shown).toContain("alt_text");
+    expect(shown).toContain("children{");
+  });
 });
 
 describe("reading and deleting", () => {

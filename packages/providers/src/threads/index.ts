@@ -315,13 +315,20 @@ const lookSeconds = 10;
  * video, a quote or a poll that a person posted with the same words is
  * none of pigy's own. `media_type`, `is_quote_post` and `children` are
  * documented. GUESS, PLAN.md section 19: that a post says a poll with
- * `poll_attachment`, that it says what an image shows with `alt_text`,
- * and what each item of a carousel shows when `children` is asked for
- * with the fields of an item in braces, and that a field which a post has
- * nothing for is left out and not refused.
+ * `poll_attachment`, and that a field which a post has nothing for is
+ * left out and not refused.
  */
-const shapeFields =
-  "media_type,is_quote_post,poll_attachment,alt_text,children{media_type,alt_text}";
+const plainFields = "media_type,is_quote_post,poll_attachment";
+
+/**
+ * The same for a part with images. GUESS, PLAN.md section 19: that a
+ * post says what an image shows with `alt_text`, and what each item of a
+ * carousel shows when `children` is asked for with the fields of an item
+ * in braces. Asked only for a part with images, so that a part of text
+ * is looked for as it was before pigy published images, with fields that
+ * are documented or have been asked for since.
+ */
+const imageFields = `${plainFields},alt_text,children{media_type,alt_text}`;
 
 const shaped = (media: Media, images: readonly ContentImage[]) => {
   if (media.is_quote_post === true || media.poll_attachment != null) {
@@ -1061,7 +1068,9 @@ export function createThreadsProvider({
        * would publish after none.
        */
       const find = async (): Promise<readonly PublishedPart[] | "unknown"> => {
-        const fields = `id,text,permalink,timestamp,is_reply_owned_by_me,${shapeFields}`;
+        const fields = `id,text,permalink,timestamp,is_reply_owned_by_me,${
+          images.length > 0 ? imageFields : plainFields
+        }`;
         const since = state.after;
         const sinceTime = timeOf(since?.timestamp);
         let unreadable = false;
