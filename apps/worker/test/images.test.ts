@@ -594,7 +594,7 @@ it("looks the bucket through a day after it let go of bytes, and deletes what no
     ].sort(),
   );
   // And none after it until bytes are let go of again.
-  expect(await sweepAt(workspaceId)).toBeNull();
+  expect(await sweepOf(workspaceId)).toEqual({ at: null, after: null });
 });
 
 it("goes through the bucket in as many looks as it takes, after where the look before stopped", async () => {
@@ -615,11 +615,63 @@ it("goes through the bucket in as many looks as it takes, after where the look b
   await look(workspaceId);
   // One list of names: what is left is after it.
   expect(await kept(workspaceId)).toHaveLength(10);
-  expect(await sweepAt(workspaceId)).not.toBeNull();
+  expect(await sweepOf(workspaceId)).toEqual({
+    at: null,
+    after: expect.stringContaining(workspaceId),
+  });
   test.advance(60 * 1000);
   await look(workspaceId);
   expect(await kept(workspaceId)).toEqual([]);
-  expect(await sweepAt(workspaceId)).toBeNull();
+  expect(await sweepOf(workspaceId)).toEqual({ at: null, after: null });
+});
+
+it("looks through the bucket again for bytes that a deletion left while a look was under way, behind where the look had come", async () => {
+  const { test, browser, workspaces } = await started();
+  const workspaceId = workspaces.sandbox;
+  const client = new SyncClient();
+  await client.connect(browser, workspaceId);
+  // An image in a draft, whose names come first in the bucket, and one in
+  // no part, whose deletion asks for the look.
+  const first = await upload(browser, client, workspaceId, await photo(8, 8));
+  const draft = await writeDraft(client, workspaceId, "Kept for now");
+  const attached = await attach(client, draft.partIds[0] ?? "", first.id);
+  test.advance(1000);
+  await upload(browser, client, workspaceId, await photo(8, 8));
+  // More names than one look lists, after those of the first image.
+  test.advance(1000);
+  const orphans = Array.from({ length: mediaSweepList + 10 }, () => newId());
+  for (const id of orphans) {
+    await env.MEDIA.put(`${workspaceId}/${id}/original`, "bytes");
+  }
+  test.advance(unattachedMs + 1000);
+  await look(workspaceId);
+  test.advance(24 * 60 * 60 * 1000);
+  await look(workspaceId);
+  // The look is under way, and has passed the first image.
+  expect(await kept(workspaceId)).toHaveLength(2 + 12);
+  expect((await sweepOf(workspaceId)).after).not.toBeNull();
+
+  // The first image leaves its draft, and is deleted in the alarm that
+  // takes the look on to its end. The deletion of its original fails in
+  // the bucket after its row is gone: the original comes back.
+  // A socket lasts five minutes by the clock of the test.
+  const later = new SyncClient();
+  await later.connect(browser, workspaceId);
+  later.mutate("media.detach", { id: attached });
+  expect((await later.patch()).rejected).toEqual([]);
+  test.advance(unattachedMs + 1000);
+  await look(workspaceId);
+  expect(await kept(workspaceId)).toEqual([]);
+  await env.MEDIA.put(`${workspaceId}/${first.id}/original`, "bytes");
+
+  // The deletion asked for another look, which comes a day later.
+  expect(await sweepOf(workspaceId)).toEqual({
+    at: expect.any(Number),
+    after: null,
+  });
+  test.advance(24 * 60 * 60 * 1000);
+  await look(workspaceId);
+  expect(await kept(workspaceId)).toEqual([]);
 });
 
 it("keeps the image of a post that did not arrive everywhere, for another try", async () => {
@@ -738,15 +790,18 @@ it("shares a draft with images through the public API to LinkedIn and Threads, w
   ]);
 });
 
-/** When the bucket of a workspace is to be looked through, or null. */
-function sweepAt(workspaceId: string): Promise<number | null> {
-  return runInDurableObject(
-    objectOf(workspaceId),
-    (_, state) =>
-      state.storage.sql
-        .exec<{ at: number | null }>(
-          "select media_sweep_at as at from workspace",
-        )
-        .one().at,
-  );
+/**
+ * When the bucket of a workspace is to be looked through, or null, and
+ * where the look under way goes on, or null.
+ */
+function sweepOf(
+  workspaceId: string,
+): Promise<{ at: number | null; after: string | null }> {
+  return runInDurableObject(objectOf(workspaceId), (_, state) => ({
+    ...state.storage.sql
+      .exec<{ at: number | null; after: string | null }>(
+        "select media_sweep_at as at, media_sweep_after as after from workspace",
+      )
+      .one(),
+  }));
 }

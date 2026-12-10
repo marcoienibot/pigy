@@ -1622,8 +1622,11 @@ export class WorkspaceStore {
 
   /**
    * When the bucket is to be looked through for bytes that no row names,
-   * and where a look that stopped at its limit goes on: `mediaSweepAt`
-   * and `mediaSweepAfter` of the schema.
+   * `at`, and where a look that is under way goes on, `after`, which is
+   * empty for one that has begun and listed nothing yet: `mediaSweepAt`
+   * and `mediaSweepAfter` of the schema. A look that is asked for while
+   * one is under way is the next one: the one under way may have passed
+   * the names of the bytes that it is asked for.
    */
   get mediaSweep(): { at: number | null; after: string | null } {
     const record = this.db
@@ -1639,30 +1642,35 @@ export class WorkspaceStore {
   /**
    * Asks for the bucket to be looked through `mediaSweepAfterMs` after
    * `now`, the time at which the alarm lets go of bytes: unless a look is
-   * asked for already, which is not put off.
+   * asked for already, which is not put off. A look that is under way
+   * stays as it is, and this one comes after it.
    */
   askForSweep(now: number): void {
     if (this.mediaSweep.at !== null) return;
     this.db
       .update(workspaceRecord)
-      .set({ mediaSweepAt: now + mediaSweepAfterMs, mediaSweepAfter: null })
+      .set({ mediaSweepAt: now + mediaSweepAfterMs })
       .run();
   }
 
   /**
-   * Notes how far a look through the bucket has come: the name after
-   * which the next goes on, or null when it got to the end, which asks
-   * for no look until bytes are let go of again.
+   * Begins the look that was asked for, from the first name of the
+   * bucket: what asks for a look from now on asks for the next one. A
+   * look that fails on its way is under way all the same, and goes on.
    */
-  sweptTo(after: string | null): void {
+  beginSweep(): void {
     this.db
       .update(workspaceRecord)
-      .set(
-        after === null
-          ? { mediaSweepAt: null, mediaSweepAfter: null }
-          : { mediaSweepAfter: after },
-      )
+      .set({ mediaSweepAt: null, mediaSweepAfter: "" })
       .run();
+  }
+
+  /**
+   * Notes how far the look under way has come: the name after which it
+   * goes on, or null when it got to the end.
+   */
+  sweptTo(after: string | null): void {
+    this.db.update(workspaceRecord).set({ mediaSweepAfter: after }).run();
   }
 
   /**

@@ -1229,21 +1229,28 @@ export function workspaceObject(
      *
      * One list of the bucket in a look, `mediaSweepList` names at most,
      * and the next look goes on after the last of them: the bucket of a
-     * workspace is gone through in as many looks as it takes. An image
+     * workspace is gone through in as many looks as it takes. A look that
+     * is asked for while one is under way begins when that one is over,
+     * from the first name: the one under way may have passed the names of
+     * the bytes that it is asked for. An image
      * has no bytes without its row, which an upload asks the object for
      * before it sends any, so nothing is deleted that a row is about to
      * name.
      */
     async #sweepMedia(): Promise<void> {
-      const { at, after } = this.#store.mediaSweep;
-      if (at === null || at > now().getTime()) return;
+      let { at, after } = this.#store.mediaSweep;
+      if (after === null) {
+        if (at === null || at > now().getTime()) return;
+        this.#store.beginSweep();
+        after = "";
+      }
       const { id: workspaceId } = this.#store.identity;
       const bucket = this.env.MEDIA;
       const prefix = `${workspaceId}/`;
       const listed = await bucket.list({
         prefix,
         limit: mediaSweepList,
-        ...(after !== null && { startAfter: after }),
+        ...(after !== "" && { startAfter: after }),
       });
       const ids = [
         ...new Set(
@@ -1352,7 +1359,8 @@ export function workspaceObject(
      *   work.
      * - The bucket is to be looked through for bytes that no row names,
      *   `mediaSweep` of the store: at that time, and in
-     *   `deliveryWatchMs` at the earliest, for the same reasons.
+     *   `deliveryWatchMs` at the earliest, for the same reasons. A look
+     *   that is under way goes on in `deliveryWatchMs`.
      * - The stats of a delivery are to be read: at their time, which is
      *   at once for a delivery that has just been sent. While a pass over
      *   the stats is under way, or the last one stopped short of what was
@@ -1430,9 +1438,11 @@ export function workspaceObject(
       if (images !== null) {
         waits.push(Math.max(deliveryWatchMs, images - time));
       }
-      const sweep = this.#store.mediaSweep.at;
-      if (sweep !== null) {
-        waits.push(Math.max(deliveryWatchMs, sweep - time));
+      const sweep = this.#store.mediaSweep;
+      if (sweep.after !== null) {
+        waits.push(deliveryWatchMs);
+      } else if (sweep.at !== null) {
+        waits.push(Math.max(deliveryWatchMs, sweep.at - time));
       }
       const metricsAt = this.#store.nextMetricsAt;
       if (metricsAt !== null) {
