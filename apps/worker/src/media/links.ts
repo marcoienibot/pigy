@@ -14,7 +14,9 @@ import { contentImageKey } from "./keys.ts";
  * result of a step, not in a log. It names one file of one image of one
  * workspace and the time at which it ends, and is signed over exactly
  * those: another image, another file of the image or a later time is
- * another signature.
+ * another signature. Its query holds the time and the signature and
+ * nothing else, each of which a provider takes out of a message by
+ * itself, as `MediaSource.link` of `@pigy/providers` has it.
  *
  * The key that signs is made of the keys that seal credentials,
  * `CREDENTIAL_KEYS`, so a pigy that can publish can sign, with nothing

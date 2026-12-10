@@ -199,8 +199,12 @@ export type MediaSource = {
    * is a secret for that time: whoever has it gets the image. So it is
    * made when a step is about to hand it to the network, and it is put
    * nowhere else: not into the progress, not into the message of an
-   * error. A provider names it among the secrets of its request, for
-   * `quotable`.
+   * error. What lets in is in its query, and each value there is a
+   * secret by itself: a provider names among the secrets of its request,
+   * for `quotable`, the link, the link without its scheme and host, and
+   * each value of its query. So a caller puts nothing into the query that
+   * a message could hold for another reason, and nothing that lets in
+   * anywhere else in the link.
    */
   link(id: string): Promise<string>;
 };

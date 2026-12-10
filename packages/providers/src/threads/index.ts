@@ -352,13 +352,48 @@ const shaped = (media: Media, images: readonly ContentImage[]) => {
 };
 
 /**
- * What Threads says, without an address: a container of an image has the
- * link that Threads fetched it from, which is good for whoever has it
- * until it expires, and Threads may repeat it as it was sent, in a form,
- * where it is percent-encoded.
+ * What Threads says, without what may be left of the link of an image: a
+ * container of an image has the link that Threads fetched it from, which
+ * is good for whoever has it until it expires. Threads may repeat it as
+ * it was sent, in a form, where it is percent-encoded, or without its
+ * scheme and host, or say what lets in by itself, which is the signature
+ * in the query of a link of pigy's. A request names those among its
+ * secrets, `secretsOfLink`. What Threads says of a container in a later
+ * step, `unprepared`, comes when the request is gone, so this takes out
+ * whatever has the shape of one: every address, also a path that begins
+ * with "/" and its percent-encoded form, and every run of 32 or more of
+ * the letters, digits, "-" and "_" that a token is written with, as a
+ * signature of 256 bits is. A message of Threads has no other reason to
+ * hold such a run.
  */
-const withoutAddresses = (said: string) =>
-  said.replaceAll(/\b[a-z][a-z0-9+.-]*(?::\/\/|%3a%2f%2f)\S+/gi, "an address");
+const withoutLinks = (said: string) =>
+  said
+    .replaceAll(/\b[a-z][a-z0-9+.-]*(?::\/\/|%3a%2f%2f)\S+/gi, "an address")
+    .replaceAll(/(?<![\w%/.~-])(?:\/|%2f)[\w%.~-]\S*/gi, "an address")
+    .replaceAll(/[A-Za-z0-9_-]{32,}/g, "[removed]");
+
+/**
+ * What of the link of an image a request names among its secrets: the
+ * link, the link without its scheme and host, and each value of its
+ * query, which is where what lets in is, `MediaSource.link`, each also as
+ * a form writes it. Taken from the link that the request sends, and not
+ * from what pigy's links look like.
+ */
+function secretsOfLink(link: string): string[] {
+  const inForm = (value: string) =>
+    new URLSearchParams({ v: value }).toString().slice(2);
+  let url: URL;
+  try {
+    url = new URL(link);
+  } catch {
+    return [link, inForm(link)];
+  }
+  return [
+    link,
+    `${url.pathname}${url.search}`,
+    ...url.searchParams.values(),
+  ].flatMap((secret) => [secret, inForm(secret)]);
+}
 
 /** `value` as `schema` describes it. Fails if Threads sent other. */
 const understood = understanding(
@@ -412,7 +447,7 @@ export function createThreadsProvider({
   /** What Threads says in an answer that refuses, without a secret. */
   function saidIn({ json }: HttpAnswer, { token, secrets = [] }: Call) {
     const body = errorSchema.safeParse(json).data;
-    return withoutAddresses(
+    return withoutLinks(
       quotable(body?.error?.message ?? body?.error_message ?? "", [
         ...secrets,
         appSecret,
@@ -818,14 +853,10 @@ export function createThreadsProvider({
             method: "POST",
             token,
             params,
-            // The link as it was sent, in the form, and as it is: in
-            // any other form, `saidIn` takes out every address.
-            ...(link !== undefined && {
-              secrets: [
-                link,
-                new URLSearchParams({ link }).toString().slice(5),
-              ],
-            }),
+            // The link and what lets in by itself, also as the form had
+            // them: anything else of it that Threads says, `saidIn`
+            // takes out by its shape.
+            ...(link !== undefined && { secrets: secretsOfLink(link) }),
           }),
           "Threads",
         ).id;
@@ -905,9 +936,13 @@ export function createThreadsProvider({
         return understood(containerSchema, answer.json, "Threads");
       };
 
-      /** Fails for a container that Threads could not prepare. */
+      /**
+       * Fails for a container that Threads could not prepare. The link of
+       * its image was handed over in a step before, and is known no more:
+       * what Threads says of it is taken out by its shape, `withoutLinks`.
+       */
       const unprepared = (said: string | undefined) => {
-        const quoted = withoutAddresses(quotable(said ?? "", [token]));
+        const quoted = withoutLinks(quotable(said ?? "", [token]));
         return new ProviderError(
           "fail",
           `Threads could not prepare the post${quoted ? `: ${quoted}` : "."}`,

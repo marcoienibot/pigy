@@ -1,4 +1,9 @@
-import type { ContentImage, Fetch, PostContent } from "@pigy/core";
+import {
+  type ContentImage,
+  type Fetch,
+  type PostContent,
+  toBase64Url,
+} from "@pigy/core";
 import { pngFile } from "@pigy/core/test-images";
 import {
   createThreadsSimulator,
@@ -1133,8 +1138,14 @@ describe("images", () => {
       read: async () => {
         throw new Error("Threads takes no bytes");
       },
+      // A link of the form of pigy's: a time at which it ends and a
+      // signature of 256 bits.
       link: async (id) => {
-        const link = `https://pigy.example/api/media-links/${id}?signature=${crypto.randomUUID()}`;
+        const signature = toBase64Url(
+          crypto.getRandomValues(new Uint8Array(32)),
+        );
+        const expires = world.now().getTime() + 15 * 60 * 1000;
+        const link = `https://pigy.example/api/media-links/workspace/${id}?expires=${expires}&signature=${signature}`;
         links.push(link);
         served.set(link, bytesOf.get(id) ?? new Uint8Array());
         return link;
@@ -1163,6 +1174,15 @@ describe("images", () => {
     };
     return { ...test, credentials, links, fetched, images, imageStep, all };
   }
+
+  /** The signature of `link`, and the link without its scheme and host. */
+  const partsOf = (link: string) => {
+    const url = new URL(link);
+    return {
+      signature: url.searchParams.get("signature") ?? "",
+      relative: `${url.pathname}${url.search}`,
+    };
+  };
 
   it("hands Threads a link to an image that it makes in the step that hands it over, and keeps it nowhere", async () => {
     const test = await withImages("A harbour");
@@ -1489,6 +1509,58 @@ describe("images", () => {
     expect(signature).not.toBe("");
     expect(error.message).not.toContain(signature);
     expect(error.message).toContain("Invalid parameter image_url=");
+  });
+
+  it("names neither the link of an image without its host nor its signature by itself in a refusal of Threads", async () => {
+    const test = await withImages("Echoed");
+    test.hooks.intercept = (request) => {
+      const link = test.links.at(-1);
+      if (!contains(request) || !link) return undefined;
+      const { relative, signature } = partsOf(link);
+      return Response.json(
+        {
+          error: {
+            message: `Could not fetch ${relative}, and signature ${signature} is not one`,
+            type: "OAuthException",
+            code: 100,
+          },
+        },
+        { status: 400 },
+      );
+    };
+    const error = await failure(() => test.all());
+    const { relative, signature } = partsOf(test.links.at(-1) ?? "");
+    expect(error.message).not.toContain(signature);
+    expect(error.message).not.toContain(relative);
+    // The path alone is no secret, and is taken out with the rest.
+    expect(error.message).not.toContain("/api/media-links");
+    expect(error.message).toContain("Could not fetch");
+  });
+
+  it("names neither when Threads says later what was wrong with the image of a container, and no longer has the request to go by", async () => {
+    const test = await withImages("Later");
+    test.hooks.intercept = (request) => {
+      const link = test.links.at(-1);
+      if (
+        request.method !== "GET" ||
+        !/\/v1\.0\/\d+$/.test(new URL(request.url).pathname) ||
+        !link
+      ) {
+        return undefined;
+      }
+      const { relative, signature } = partsOf(link);
+      return Response.json({
+        status: "ERROR",
+        error_message: `Could not fetch ${relative}: ${signature} has expired`,
+      });
+    };
+    const error = await failure(() => test.all());
+    const { relative, signature } = partsOf(test.links.at(-1) ?? "");
+    expect(signature).not.toBe("");
+    expect(error.message).not.toContain(signature);
+    expect(error.message).not.toContain(relative);
+    expect(error.message).toContain("Could not fetch");
+    expect(error.message).toContain("has expired");
   });
 });
 
