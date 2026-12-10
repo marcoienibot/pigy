@@ -352,12 +352,13 @@ const shaped = (media: Media, images: readonly ContentImage[]) => {
 };
 
 /**
- * What Threads says went wrong with a container, without an address: a
- * container of an image has the link that Threads fetched it from, which
- * is good for whoever has it until it expires.
+ * What Threads says, without an address: a container of an image has the
+ * link that Threads fetched it from, which is good for whoever has it
+ * until it expires, and Threads may repeat it as it was sent, in a form,
+ * where it is percent-encoded.
  */
 const withoutAddresses = (said: string) =>
-  said.replaceAll(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "an address");
+  said.replaceAll(/\b[a-z][a-z0-9+.-]*(?::\/\/|%3a%2f%2f)\S+/gi, "an address");
 
 /** `value` as `schema` describes it. Fails if Threads sent other. */
 const understood = understanding(
@@ -411,11 +412,13 @@ export function createThreadsProvider({
   /** What Threads says in an answer that refuses, without a secret. */
   function saidIn({ json }: HttpAnswer, { token, secrets = [] }: Call) {
     const body = errorSchema.safeParse(json).data;
-    return quotable(body?.error?.message ?? body?.error_message ?? "", [
-      ...secrets,
-      appSecret,
-      ...(token ? [token] : []),
-    ]);
+    return withoutAddresses(
+      quotable(body?.error?.message ?? body?.error_message ?? "", [
+        ...secrets,
+        appSecret,
+        ...(token ? [token] : []),
+      ]),
+    );
   }
 
   /** What an answer that is not a success means for the caller. */
@@ -815,7 +818,14 @@ export function createThreadsProvider({
             method: "POST",
             token,
             params,
-            ...(link !== undefined && { secrets: [link] }),
+            // The link as it was sent, in the form, and as it is: in
+            // any other form, `saidIn` takes out every address.
+            ...(link !== undefined && {
+              secrets: [
+                link,
+                new URLSearchParams({ link }).toString().slice(5),
+              ],
+            }),
           }),
           "Threads",
         ).id;

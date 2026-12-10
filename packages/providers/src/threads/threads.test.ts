@@ -1465,6 +1465,31 @@ describe("images", () => {
     expect(test.requests.filter(lists)).toHaveLength(before);
     expect(progress.state).toMatchObject({ after: noted });
   });
+
+  it("takes no address out of a refusal of Threads that repeats the link of an image as the form had it", async () => {
+    const test = await withImages("Encoded");
+    test.hooks.intercept = async (request) => {
+      if (!contains(request)) return undefined;
+      const form = await request.clone().text();
+      const sent = form.match(/image_url=([^&]+)/)?.[1] ?? "";
+      return Response.json(
+        {
+          error: {
+            message: `Invalid parameter image_url=${sent}`,
+            type: "OAuthException",
+            code: 100,
+          },
+        },
+        { status: 400 },
+      );
+    };
+    const error = await failure(() => test.all());
+    const [link = ""] = test.links;
+    const signature = new URL(link).searchParams.get("signature") ?? "";
+    expect(signature).not.toBe("");
+    expect(error.message).not.toContain(signature);
+    expect(error.message).toContain("Invalid parameter image_url=");
+  });
 });
 
 describe("reading and deleting", () => {
