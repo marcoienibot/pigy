@@ -132,7 +132,9 @@ export async function initializeUpload(
     value: {
       // GUESS: for how long the address takes the bytes.
       uploadUrlExpiresAt: now + 24 * 60 * 60 * 1000,
-      uploadUrl: `https://www.linkedin.com${uploadPath}${key}?ut=${image.uploadToken}`,
+      // In the form of the example of the documentation, whose query has
+      // values besides the token that are words and numbers of LinkedIn's.
+      uploadUrl: `https://www.linkedin.com${uploadPath}${key}/uploaded-image/0?ca=vector_feedshare&cn=uploads&sync=0&v=beta&ut=${image.uploadToken}`,
       image: image.id,
     },
   });
@@ -150,7 +152,7 @@ export async function uploadBytes(
   slow: boolean,
 ): Promise<Response> {
   const url = new URL(request.url);
-  const key = url.pathname.slice(uploadPath.length);
+  const key = url.pathname.slice(uploadPath.length).split("/")[0] ?? "";
   const image = state.images.get(`urn:li:image:${key}`);
   // GUESS: an address that LinkedIn did not hand out, or one whose token
   // is not the image's, is one that it has nothing at.

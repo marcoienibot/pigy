@@ -448,7 +448,11 @@ export function createLinkedInProvider({
       method: "PUT",
       token: accessToken,
       bytes: { data: bytes, type: image.type },
-      secrets: [value.uploadUrl, ...address.searchParams.values()],
+      // The address, and its token of the upload, `ut`, which is what
+      // lets the bytes in. GUESS: that nothing else in it does. The other
+      // values of its query are words such as "uploads" and "0", which
+      // would be taken out of every message wherever they stand.
+      secrets: [value.uploadUrl, address.searchParams.get("ut") ?? ""],
     });
     return value.image;
   }

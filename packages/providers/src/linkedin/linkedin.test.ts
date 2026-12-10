@@ -893,6 +893,33 @@ describe("images", () => {
     expect(test.requests.filter(posts)).toHaveLength(1);
   });
 
+  it("names no part of the address of an upload in a message, and nothing else of LinkedIn's words", async () => {
+    const test = setup();
+    const { credentials } = await connect(test);
+    const images = [await imageOf("one", "Refused upload")];
+    const content: PostContent = {
+      parts: [{ text: "Refused", media: [images[0]?.image as ContentImage] }],
+    };
+    // The upload is refused with the address repeated, and with words of
+    // its own that the values of the address also are.
+    test.hooks.intercept = (request) =>
+      request.method === "PUT"
+        ? Response.json(
+            {
+              message: `0 uploads of 10485760 bytes refused at ${request.url} (${new URL(request.url).searchParams.get("ut")})`,
+              status: 400,
+            },
+            { status: 400 },
+          )
+        : undefined;
+    const error = await failure(() =>
+      stepsOf(test, credentials, content, sourceOf(images)),
+    );
+    expect(error.message).toBe(
+      "LinkedIn refused the request: 0 uploads of 10485760 bytes refused at [removed] ([removed])",
+    );
+  });
+
   it("sends the bytes and the token to no host but LinkedIn's", async () => {
     const test = setup();
     const { credentials } = await connect(test);
