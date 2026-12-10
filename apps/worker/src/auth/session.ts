@@ -7,6 +7,8 @@ import {
   isNull,
   lte,
   ne,
+  not,
+  or,
   type SQL,
 } from "drizzle-orm";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
@@ -38,25 +40,28 @@ const renewAfterMs = dayMs;
 
 const encoder = new TextEncoder();
 
-/** Starts a session and returns the token for the cookie. */
-export async function createSession(
-  db: DrizzleD1Database,
-  userId: string,
-  now: Date,
-): Promise<{ token: string; expiresAt: Date }> {
+/**
+ * A new session: the token for the cookie, and the statement that starts
+ * it, for a batch.
+ */
+async function newSession(db: DrizzleD1Database, userId: string, now: Date) {
   const id = randomHex(16);
   // 256 bits from the system's random source: not guessable. That also makes
   // a fast hash enough, unlike for a password.
   const secret = randomHex(32);
   const expiresAt = new Date(now.getTime() + lifetimeMs);
-  await db.insert(sessions).values({
+  return {
     id,
-    secretHash: await sha256Hex(secret),
-    userId,
-    createdAt: now,
+    token: `${id}.${secret}`,
     expiresAt,
-  });
-  return { token: `${id}.${secret}`, expiresAt };
+    insert: db.insert(sessions).values({
+      id,
+      secretHash: await sha256Hex(secret),
+      userId,
+      createdAt: now,
+      expiresAt,
+    }),
+  };
 }
 
 /**
@@ -181,53 +186,51 @@ const freezeWorkspacesOf = (
     .returning(identity);
 
 /**
- * Thaws the workspaces of the account `userId`, which signs in with
- * `email`, and returns the ones that were frozen, for their objects to be
- * told. For a sign-in that succeeds: Google has just said who the account
- * is, and that is somebody who is invited. Not for an invitation, which
+ * Thaws the workspaces of the accounts that `accounts` selects, and
+ * returns the ones that were frozen, for their objects to be told. A
+ * statement for the batch of a sign-in that succeeds, `admitAtSignIn`:
+ * Google has just said who the account is. Not for an invitation, which
  * says nothing about who has the address by now: the account that was
  * stored with it may have lost it.
- *
- * The statement asks again for the access that the sign-in found, which
- * is an address of `adminEmails` or one on the allowlist: an admin can
- * remove the address while the sign-in is on its way, after it has
- * looked. D1 runs one statement at a time, so either the removal comes
- * first, and this finds no invitation and thaws nothing, or it comes
- * after, and freezes the workspaces again. Asked in a statement before
- * this one, the removal could fall in between, and the workspaces of
- * somebody who is no longer invited would stay thawed for good.
  */
-export async function thawWorkspacesOf(
-  db: DrizzleD1Database,
-  userId: string,
-  email: string,
-  adminEmails: ReadonlySet<string>,
-): Promise<WorkspaceIdentity[]> {
-  return db
+const thawWorkspacesOf = (db: DrizzleD1Database, accounts: SQL | undefined) =>
+  db
     .update(workspaces)
     .set({ frozenAt: null })
     .where(
       and(
-        eq(workspaces.ownerId, userId),
         isNotNull(workspaces.frozenAt),
-        // An admin of the configuration is no invitation, and no route
-        // takes it away: `roleOf` of access.ts.
-        adminEmails.has(email)
-          ? undefined
-          : exists(
-              db
-                .select({ email: allowedEmails.email })
-                .from(allowedEmails)
-                .where(eq(allowedEmails.email, email)),
-            ),
+        inArray(workspaces.ownerId, idsOf(db, accounts)),
       ),
     )
     .returning(identity);
+
+/**
+ * Whether the address that an account is stored with lets it in, for a
+ * statement: an address of `adminEmails`, or one on the allowlist, as
+ * `roleOf` of access.ts asks it. An admin of the configuration is no
+ * invitation, and no route takes it away.
+ */
+function letIn(db: DrizzleD1Database, adminEmails: ReadonlySet<string>): SQL {
+  const onList = exists(
+    db
+      .select({ email: allowedEmails.email })
+      .from(allowedEmails)
+      .where(eq(allowedEmails.email, users.email)),
+  );
+  if (adminEmails.size === 0) return onList;
+  return or(inArray(users.email, [...adminEmails]), onList) ?? onList;
 }
 
-/** Ends the sessions of the accounts that `accounts` selects. */
+/**
+ * Ends the sessions of the accounts that `accounts` selects, and returns
+ * the ones that it ended.
+ */
 const endSessionsOf = (db: DrizzleD1Database, accounts: SQL | undefined) =>
-  db.delete(sessions).where(inArray(sessions.userId, idsOf(db, accounts)));
+  db
+    .delete(sessions)
+    .where(inArray(sessions.userId, idsOf(db, accounts)))
+    .returning({ id: sessions.id });
 
 /**
  * Ends the access of the accounts that `accounts` selects to pigy, at
@@ -249,6 +252,54 @@ export const endAccessOf = (
     revokeKeysOf(db, accounts, now),
     freezeWorkspacesOf(db, accounts, now),
   ] as const;
+
+/**
+ * What a sign-in that succeeds does last, in one batch, once the account
+ * `userId` is stored with the address that Google has verified for it
+ * today: it starts a session, thaws the workspaces of the account if they
+ * were frozen, and ends its access again, `endAccessOf`, if the address
+ * that the account is stored with does not let it in any more.
+ *
+ * The sign-in found the address invited before it stored the account, and
+ * an admin can remove the address in between. A removal ends the access of
+ * the accounts that are stored with the address, which misses an account
+ * that signs in with a new address and is not stored with it yet. So the
+ * batch asks again, of the address as it is stored now, and its two halves
+ * ask the same question. D1 runs one statement or batch at a time, and a
+ * batch as one transaction: a removal comes either before the batch, which
+ * then ends the access, the session that it has just started with it, or
+ * after it, and finds the account stored with the address. Asked in a
+ * statement of its own, the removal could fall between the question and
+ * the thaw, and the workspaces of somebody who is not invited would stay
+ * thawed, or never be frozen, for good: they would renew and publish.
+ *
+ * Returns the session, or null where the access ended, and the workspaces
+ * that were thawed or frozen, for their objects to be told.
+ */
+export async function admitAtSignIn(
+  db: DrizzleD1Database,
+  userId: string,
+  adminEmails: ReadonlySet<string>,
+  now: Date,
+): Promise<{
+  session: { token: string; expiresAt: Date } | null;
+  changed: WorkspaceIdentity[];
+}> {
+  const session = await newSession(db, userId, now);
+  const account = eq(users.id, userId);
+  const invited = letIn(db, adminEmails);
+  const [thawed, , ended, , frozen] = await db.batch([
+    thawWorkspacesOf(db, and(account, invited)),
+    session.insert,
+    ...endAccessOf(db, and(account, not(invited)), now),
+  ]);
+  return {
+    session: ended.some(({ id }) => id === session.id)
+      ? null
+      : { token: session.token, expiresAt: session.expiresAt },
+    changed: [...thawed, ...frozen],
+  };
+}
 
 /**
  * The accounts that are stored with `email` and are not the Google account

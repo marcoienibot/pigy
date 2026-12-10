@@ -22,16 +22,15 @@ import {
 } from "./google.ts";
 import { requireSameOrigin, requireUser } from "./guards.ts";
 import {
+  admitAtSignIn,
   clearSessionCookie,
   cookieName,
-  createSession,
   deleteExpiredSessions,
   isSecure,
   readSessionCookie,
   revokeAccessAtRefusedSignIn,
   revokeAccessOfOtherAccountsWith,
   revokeSession,
-  thawWorkspacesOf,
   writeSessionCookie,
 } from "./session.ts";
 
@@ -223,22 +222,24 @@ export function authRoutes(dependencies: AppDependencies): Hono<AppEnv> {
       identity.sub,
       time,
     );
-    // The account that signs in has its access, so its workspaces thaw,
-    // if they were frozen, before it has a session: the first thing that
-    // the app does with one is to open a workspace. Only if it still has
-    // the access, which the statement asks again: `thawWorkspacesOf`.
-    const thawed = await thawWorkspacesOf(db, user.id, email, adminEmails);
-    c.executionCtx.waitUntil(
-      reviewFreezeOf(c.env.WORKSPACE, [...frozen, ...thawed]),
-    );
-
     // The session a browser had before this sign-in ends here. The new one
     // gets a token that never left the server before, so nobody can have
     // planted it in this browser in advance.
     const previous = readSessionCookie(c);
     if (previous) await revokeSession(db, previous);
     await deleteExpiredSessions(db, user.id, time);
-    const session = await createSession(db, user.id, time);
+    // The account that signs in has its access, so its workspaces thaw,
+    // if they were frozen, with its session: the first thing that the app
+    // does with one is to open a workspace. Only if the address that it is
+    // stored with by now still lets it in, which the batch asks again, and
+    // its access ends there if not: an admin can have removed the address
+    // since `roleOf` looked. `admitAtSignIn`.
+    const admitted = await admitAtSignIn(db, user.id, adminEmails, time);
+    c.executionCtx.waitUntil(
+      reviewFreezeOf(c.env.WORKSPACE, [...frozen, ...admitted.changed]),
+    );
+    if (!admitted.session) return c.redirect("/invite-only");
+    const { session } = admitted;
     writeSessionCookie(c, session.token, session.expiresAt, time);
     // Checked here, where it is used, and not before it went into the
     // cookie: what comes back in a cookie is the browser's word.

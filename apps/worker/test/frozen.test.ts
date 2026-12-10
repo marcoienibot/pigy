@@ -7,6 +7,7 @@ import {
   allowedEmails,
   workspaces as workspaceTable,
 } from "../src/db/schema.ts";
+import { apiClient, makeKey } from "./api.ts";
 import { connectBlueskyLive, connectThreadsLive } from "./channels.ts";
 import {
   adminEmail,
@@ -292,7 +293,9 @@ it("leaves the workspaces frozen when the address is removed while a sign-in is 
     () => remove(test, browser, member.email),
   );
   const late = test.browser();
-  expect(locationOf(await signIn(test, late, member))).toBe("/");
+  // The sign-in asked again once it had stored the account, and found no
+  // invitation: it says so, and ends the session that it began.
+  expect(locationOf(await signIn(test, late, member))).toBe("/invite-only");
   expect(removal()).toBeDefined();
   await Promise.all(test.keptAlive);
 
@@ -303,8 +306,46 @@ it("leaves the workspaces frozen when the address is removed while a sign-in is 
     expect(await frozenInD1(test, id)).not.toBeNull();
     expect(await frozenInObject(id)).not.toBeNull();
   }
-  // The session that the sign-in made lets nobody in either.
   expect(await me(late)).toBeNull();
+});
+
+it("freezes the workspaces of an account that signs in with a new address and revokes its keys, when the new address is removed while the sign-in is on its way", async () => {
+  const { test, browser } = await started();
+  await invite(test, member.email);
+  const before = await signedIn(test, member);
+  const { live, sandbox } = await workspaceIds(before);
+  const key = await makeKey(before, live);
+  // Google reports another address for the account today, which is
+  // invited too.
+  const renamed = { email: "renamed@example.com", sub: member.sub };
+  await invite(test, renamed.email);
+
+  // The sign-in finds the new address invited. The admin removes it before
+  // the sign-in stores the account with it: the removal finds no account
+  // that is stored with the address, and so freezes nothing.
+  const removal = overtake(
+    (sql) => sql.startsWith('insert into "user"'),
+    () => remove(test, browser, renamed.email),
+  );
+  const late = test.browser();
+  const answer = await signIn(test, late, renamed);
+  expect(removal()).toBeDefined();
+  await Promise.all(test.keptAlive);
+
+  // The sign-in looked at the invitation again once the account was stored
+  // with the new address, and found none. Not frozen, the workspaces of
+  // somebody who is not invited would renew and publish for good, and
+  // nothing would freeze them: the address is not on the list any more.
+  for (const id of [live, sandbox]) {
+    expect(await frozenInD1(test, id)).not.toBeNull();
+    expect(await frozenInObject(id)).not.toBeNull();
+  }
+  expect(locationOf(answer)).toBe("/invite-only");
+  expect(await me(late)).toBeNull();
+  // The key is revoked: it does not come back with a new invitation of the
+  // address, which by then may be somebody else's.
+  await invite(test, renamed.email);
+  expect((await apiClient(test, key.secret).call("/account")).status).toBe(401);
 });
 
 it("finds the freeze in D1 when the word of it was lost, before it renews an access", async () => {
