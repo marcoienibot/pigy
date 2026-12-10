@@ -1,6 +1,6 @@
 import type { Fetch } from "@pigy/core";
-import { publicUrl } from "./host.ts";
-import { redirects, timeLimit } from "./http.ts";
+import { askableUrl } from "./host.ts";
+import { following, redirects, timeLimit } from "./http.ts";
 
 /**
  * Fetches the file at an address that a request of the public API names
@@ -9,9 +9,10 @@ import { redirects, timeLimit } from "./http.ts";
  * so the request is guarded as the one for the card of a link is, card.ts:
  *
  * - **Where it goes.** Only to an HTTPS address at a public host,
- *   `publicUrl` of host.ts: no address of a private network, no IP
+ *   `askableUrl` of host.ts: no address of a private network, no IP
  *   address, no port, and none of pigy's own hosts. It may be sent on a
- *   few times, and only to such an address again.
+ *   few times, and only to such an address again, `following` of
+ *   http.ts. Both as the card of a link is read.
  * - **What it carries.** Nothing: no credentials, no cookie, nothing of
  *   the person or of the post. It is a `GET`.
  * - **How long.** The whole way, the bytes included, has the time of one
@@ -53,6 +54,11 @@ export type AssetOptions = {
    * `CardOptions` of card.ts.
    */
   ownHosts?: readonly string[];
+  /**
+   * Gives up the way, at once and wherever it is, with the reason of the
+   * signal: for a caller whose own caller has gone.
+   */
+  signal?: AbortSignal | undefined;
 };
 
 /**
@@ -66,31 +72,27 @@ export async function fetchAsset(
   address: string,
   limits: AssetLimits,
   sink: (piece: Uint8Array) => Promise<void>,
-  { ownHosts = [] }: AssetOptions = {},
+  { ownHosts = [], signal: gone }: AssetOptions = {},
 ): Promise<number> {
-  let first: URL;
-  try {
-    first = new URL(address);
-  } catch {
-    throw new AssetRefused("This is not an address.");
-  }
-  // What stands after "#" is for the browser, and is not sent.
-  first.hash = "";
-  const asks = (url: string | null): url is string =>
-    url !== null && !ownHosts.includes(new URL(url).host);
-  const start = publicUrl(first.href);
-  if (!asks(start)) {
+  const start = askableUrl(address, ownHosts);
+  if (start === null) {
     throw new AssetRefused(
       "pigy fetches an image only at an HTTPS address of a public host, without a port.",
     );
   }
+  gone?.throwIfAborted();
   const deadline = timeLimit(limits.timeoutMs);
+  const signal = gone
+    ? AbortSignal.any([deadline.signal, gone])
+    : deadline.signal;
   const late = () =>
     new AssetRefused(
       `The image did not arrive within ${limits.timeoutMs / 1000} seconds.`,
     );
   /** What failed on the way, as the other end's or as it is. */
   const failed = (cause: unknown) => {
+    // Nobody waits for the file any more: no failure of the other end.
+    if (gone?.aborted) return gone.reason;
     // A `fetch` that gets no answer fails with a TypeError, and when the
     // time is up, with whatever the runtime makes of the signal.
     if (deadline.signal.aborted) return late();
@@ -100,85 +102,82 @@ export async function fetchAsset(
     return cause;
   };
   try {
-    let at = start;
-    for (let hop = 0; ; hop++) {
-      let response: Response;
-      try {
-        response = await fetch(at, {
-          method: "GET",
-          headers: { Accept: "image/*", "User-Agent": "pigy (image)" },
-          // Followed here, where each address is looked at.
-          redirect: "manual",
-          signal: deadline.signal,
-        });
-      } catch (cause) {
-        throw failed(cause);
-      }
-      if (redirects(response.status)) {
-        await response.body?.cancel().catch(() => {});
-        const location = response.headers.get("Location");
-        let next: string | null = null;
+    const response = await following(
+      start,
+      async (at) => {
+        let response: Response;
         try {
-          next =
-            location === null ? null : publicUrl(new URL(location, at).href);
-        } catch {
-          next = null;
+          response = await fetch(at, {
+            method: "GET",
+            headers: { Accept: "image/*", "User-Agent": "pigy (image)" },
+            // Followed by `following`, which looks at each address.
+            redirect: "manual",
+            signal,
+          });
+        } catch (cause) {
+          throw failed(cause);
         }
-        if (!asks(next) || hop >= limits.hops) {
-          throw new AssetRefused(
+        if (redirects(response.status)) {
+          await response.body?.cancel().catch(() => {});
+        }
+        return response;
+      },
+      {
+        hops: limits.hops,
+        follows: (next) => askableUrl(next, ownHosts) !== null,
+        refuse: () =>
+          new AssetRefused(
             `The address sends pigy on to an address that it does not follow: an HTTPS address of a public host, ${limits.hops} times at most.`,
-          );
-        }
-        at = next;
-        continue;
-      }
-      if (response.status !== 200) {
-        await response.body?.cancel().catch(() => {});
-        throw new AssetRefused(
-          `The address answered with the status ${response.status}, and not with a file.`,
-        );
-      }
-      const tooLarge = () =>
-        new AssetRefused(
-          `The file is larger than ${limits.maxBytes / 1024 / 1024} MiB.`,
-        );
-      // The header is a hint that spares the reading. The count below is
-      // what holds, also for a server that sends no header or a wrong one.
-      if (Number(response.headers.get("Content-Length")) > limits.maxBytes) {
-        await response.body?.cancel().catch(() => {});
-        throw tooLarge();
-      }
-      const reader = response.body?.getReader();
-      let bytes = 0;
-      if (reader) {
-        for (;;) {
-          let read: ReadableStreamReadResult<Uint8Array>;
-          try {
-            read = await reader.read();
-          } catch (cause) {
-            // A body that breaks off, or takes too long.
-            throw failed(cause);
-          }
-          if (read.done) break;
-          bytes += read.value.byteLength;
-          if (bytes > limits.maxBytes) {
-            await reader.cancel().catch(() => {});
-            throw tooLarge();
-          }
-          if (read.value.byteLength > 0) await sink(read.value);
-          // A sink that is slower than the time: what it was handed is
-          // its own, and the rest is not read.
-          if (deadline.signal.aborted) {
-            await reader.cancel().catch(() => {});
-            throw late();
-          }
-        }
-      }
-      if (bytes === 0) {
-        throw new AssetRefused("The address answered with no file.");
-      }
-      return bytes;
+          ),
+      },
+    );
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => {});
+      throw new AssetRefused(
+        `The address answered with the status ${response.status}, and not with a file.`,
+      );
     }
+    const tooLarge = () =>
+      new AssetRefused(
+        `The file is larger than ${limits.maxBytes / 1024 / 1024} MiB.`,
+      );
+    // The header is a hint that spares the reading. The count below is
+    // what holds, also for a server that sends no header or a wrong one.
+    if (Number(response.headers.get("Content-Length")) > limits.maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    const reader = response.body?.getReader();
+    let bytes = 0;
+    if (reader) {
+      for (;;) {
+        let read: ReadableStreamReadResult<Uint8Array>;
+        try {
+          read = await reader.read();
+        } catch (cause) {
+          // A body that breaks off, or takes too long.
+          throw failed(cause);
+        }
+        if (read.done) break;
+        bytes += read.value.byteLength;
+        if (bytes > limits.maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw tooLarge();
+        }
+        if (read.value.byteLength > 0) await sink(read.value);
+        // A sink that is slower than the time, or a caller that has
+        // gone: what the sink was handed is its own, and the rest is not
+        // read.
+        if (signal.aborted) {
+          await reader.cancel().catch(() => {});
+          throw failed(signal.reason);
+        }
+      }
+    }
+    if (bytes === 0) {
+      throw new AssetRefused("The address answered with no file.");
+    }
+    return bytes;
   } finally {
     deadline.clear();
   }

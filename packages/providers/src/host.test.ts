@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { publicHost, publicOrigin, publicUrl } from "./host.ts";
+import { askableUrl, publicHost, publicOrigin, publicUrl } from "./host.ts";
 
 describe("publicHost", () => {
   it.each([
@@ -83,5 +83,24 @@ describe("publicUrl and publicOrigin", () => {
   it("take a server alone for an origin, without a path or a query", () => {
     expect(publicOrigin("https://pds.bsky.test/xrpc")).toBeNull();
     expect(publicOrigin("https://pds.bsky.test/?x=1")).toBeNull();
+  });
+});
+
+describe("askableUrl", () => {
+  it("asks a public HTTPS address without what is after #, which is the browser's", () => {
+    expect(askableUrl("https://example.com/a.png#top")).toBe(
+      "https://example.com/a.png",
+    );
+  });
+
+  it.each([
+    "not an address",
+    "http://example.com/a.png",
+    "https://127.0.0.1/a.png",
+    "https://example.com:8443/a.png",
+    // pigy itself, as the card reader and the fetch of an image are told.
+    "https://pigy.example/api/v1/posts",
+  ])("asks nothing at %s", (link) => {
+    expect(askableUrl(link, ["pigy.example"])).toBeNull();
   });
 });

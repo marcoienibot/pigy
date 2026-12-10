@@ -154,36 +154,67 @@ export async function sendFollowing(
 ): Promise<HttpAnswer> {
   const deadline = timeLimit(limits.timeoutMs);
   try {
-    let at = url;
-    for (let hop = 0; ; hop++) {
-      const { host } = new URL(at);
-      const answer = await exchange(
-        fetch,
-        host,
-        at,
-        init,
-        limits,
-        deadline.signal,
-      );
-      if (!redirects(answer.status)) return answer;
-      const location = answer.headers.get("Location");
-      let next: string | null = null;
-      try {
-        next = location === null ? null : publicUrl(new URL(location, at).href);
-      } catch {
-        next = null;
-      }
-      if (next === null || !follows(next) || hop >= hops) {
-        throw new ProviderError(
-          "fail",
-          `${host} sends pigy on to an address that it does not follow.`,
-          { status: answer.status },
-        );
-      }
-      at = next;
-    }
+    return await following(
+      url,
+      (at) =>
+        exchange(fetch, new URL(at).host, at, init, limits, deadline.signal),
+      {
+        hops,
+        follows,
+        refuse: (answer, at) =>
+          new ProviderError(
+            "fail",
+            `${new URL(at).host} sends pigy on to an address that it does not follow.`,
+            { status: answer.status },
+          ),
+      },
+    );
   } finally {
     deadline.clear();
+  }
+}
+
+/**
+ * Asks `url` with `ask`, and where the answer sends the request on, the
+ * address that it names: only an address that pigy may ask, `publicUrl`,
+ * that `follows` takes, and `hops` times at most. Returns the first answer
+ * that sends nothing on. One that sends the request where it is not
+ * followed is not followed: what `refuse` makes of it, and of the address
+ * that answered with it, is thrown. `ask` lets go of the body of an answer
+ * that sends the request on, and gives the whole way its time: the way of
+ * the request for a file, `fetchAsset` of asset.ts, and of `sendFollowing`
+ * above, which the card of a link is read with.
+ */
+export async function following<
+  Answer extends { status: number; headers: Headers },
+>(
+  url: string,
+  ask: (url: string) => Promise<Answer>,
+  {
+    hops,
+    follows = () => true,
+    refuse,
+  }: {
+    hops: number;
+    follows?: (url: string) => boolean;
+    refuse: (answer: Answer, at: string) => Error;
+  },
+): Promise<Answer> {
+  let at = url;
+  for (let hop = 0; ; hop++) {
+    const answer = await ask(at);
+    if (!redirects(answer.status)) return answer;
+    const location = answer.headers.get("Location");
+    let next: string | null = null;
+    try {
+      next = location === null ? null : publicUrl(new URL(location, at).href);
+    } catch {
+      next = null;
+    }
+    if (next === null || !follows(next) || hop >= hops) {
+      throw refuse(answer, at);
+    }
+    at = next;
   }
 }
 

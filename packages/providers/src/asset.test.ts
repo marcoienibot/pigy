@@ -316,4 +316,45 @@ describe("fetchAsset", () => {
       }),
     ).rejects.toThrow("The bucket failed");
   });
+
+  it("asks nothing once the request that it fetches for has gone, and stops a file on its way then, with the reason of its going", async () => {
+    const gone = new DOMException("The client has gone", "AbortError");
+    const { fetch, asked } = web({
+      "https://files.example/a.png": (_request, signal) =>
+        file(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array(10));
+              signal?.addEventListener("abort", () =>
+                controller.error(signal.reason),
+              );
+            },
+          }),
+        ),
+    });
+    const before = new AbortController();
+    before.abort(gone);
+    await expect(
+      fetchAsset(fetch, "https://files.example/a.png", limits, async () => {}, {
+        signal: before.signal,
+      }),
+    ).rejects.toBe(gone);
+    expect(asked).toEqual([]);
+
+    // Gone while the file is on its way: what it was handed is all.
+    const during = new AbortController();
+    const handed: number[] = [];
+    const fetching = fetchAsset(
+      fetch,
+      "https://files.example/a.png",
+      limits,
+      async (piece) => {
+        handed.push(piece.byteLength);
+        during.abort(gone);
+      },
+      { signal: during.signal },
+    );
+    await expect(fetching).rejects.toBe(gone);
+    expect(handed).toEqual([10]);
+  });
 });

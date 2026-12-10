@@ -94,6 +94,31 @@ export function publicUrl(value: unknown): string | null {
 }
 
 /**
+ * The address `link` as pigy asks it where somebody else has named what is
+ * there, as the page of a link or the file of an image: without what
+ * stands after "#", which is the browser's, at an HTTPS address of a
+ * public host, `publicUrl`, and at none of `ownHosts`, the hosts of pigy
+ * itself as `URL.host` writes them. pigy has nothing to learn from an
+ * address of its own, and a request of a Worker to the zone that it is
+ * deployed on is not always one from outside, as the top of this file
+ * says. Null if pigy asks nothing there.
+ */
+export function askableUrl(
+  link: string,
+  ownHosts: readonly string[] = [],
+): string | null {
+  let address: URL;
+  try {
+    address = new URL(link);
+  } catch {
+    return null;
+  }
+  address.hash = "";
+  const url = publicUrl(address.href);
+  return url !== null && !ownHosts.includes(new URL(url).host) ? url : null;
+}
+
+/**
  * The origin of `value` if it is the address of a server: HTTPS, at a
  * public host, with no port, credentials, path, query or fragment. Null
  * otherwise.

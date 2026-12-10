@@ -1,6 +1,6 @@
 import { type Fetch, type LinkCard, linkCardSchema } from "@pigy/core";
 import { ProviderError } from "./errors.ts";
-import { publicUrl } from "./host.ts";
+import { askableUrl } from "./host.ts";
 import { decodeEntities } from "./html.ts";
 import { sendFollowing } from "./http.ts";
 
@@ -516,17 +516,9 @@ export async function fetchLinkCard(
   link: string,
   { limits = cardLimits, ownHosts = [] }: CardOptions = {},
 ): Promise<LinkCard | null> {
-  let address: URL;
-  try {
-    address = new URL(link);
-  } catch {
-    return null;
-  }
-  // What stands after "#" is for the browser, and is not sent.
-  address.hash = "";
-  const url = publicUrl(address.href);
+  const url = askableUrl(link, ownHosts);
+  if (url === null) return null;
   const foreign = (at: string) => !ownHosts.includes(new URL(at).host);
-  if (url === null || !foreign(url)) return null;
   try {
     const answer = await sendFollowing(
       fetch,
