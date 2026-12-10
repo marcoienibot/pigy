@@ -4,6 +4,7 @@ import {
   clientMessageSchema,
   type HelloMessage,
   helloVersionsSchema,
+  idSchema,
   type MutateMessage,
   type MutatorArgs,
   type PatchMessage,
@@ -20,6 +21,7 @@ import {
 } from "@pigy/core";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import { z } from "zod";
 import { workspaces } from "../db/schema.ts";
 import type { Bindings } from "../env.ts";
 import { type LogKind, log } from "../log.ts";
@@ -47,6 +49,7 @@ import {
   type DeliveryRun,
   type DisconnectChannelOutcome,
   type DueMedia,
+  dropUploadForMs,
   type FinishedUpload,
   type MediaUpload,
   type MutationOutcome,
@@ -571,6 +574,55 @@ export function workspaceObject(
     }
 
     /**
+     * Notes that a request of the public API begins to take in the images
+     * `ids`, before it writes a byte of them into the bucket: `beginIntake`
+     * of the store. The alarm deletes what the bucket has of one whose row
+     * is not made within `intakeLifetimeMs`, so it is set for that.
+     * Returns nothing if `workspace` is not the one that the object holds.
+     */
+    async beginIntake(
+      workspace: WorkspaceIdentity,
+      ids: string[],
+    ): Promise<true | undefined> {
+      if (!this.#store.bind(workspaceIdentitySchema.parse(workspace))) {
+        return undefined;
+      }
+      this.#store.beginIntake(z.array(idSchema).parse(ids), now().getTime());
+      // If this fails, the next change or the next alarm sets it.
+      await this.#setNextAlarm().catch((error: unknown) =>
+        log.error(
+          "alarm",
+          "The next look at a workspace was not set",
+          this.#store.where,
+          error,
+        ),
+      );
+      return true;
+    }
+
+    /**
+     * Notes the upload in several parts that the bytes of the image `id`,
+     * which a request of the public API is taking in, go through: the
+     * alarm has the bucket drop its parts where the request does not.
+     * False if the request may write no more of the image, which the
+     * alarm has taken from it, and nothing if `workspace` is not the one
+     * that the object holds.
+     */
+    noteIntakeUpload(
+      workspace: WorkspaceIdentity,
+      id: string,
+      uploadId: string,
+    ): boolean | undefined {
+      if (!this.#store.bind(workspaceIdentitySchema.parse(workspace))) {
+        return undefined;
+      }
+      return this.#store.intakeUpload(
+        idSchema.parse(id),
+        z.string().min(1).max(1024).parse(uploadId),
+      );
+    }
+
+    /**
      * How far the upload of an image has come, with how many bytes of
      * images the workspace holds, or null if there is no such image.
      * Returns nothing if `workspace` is not the one that the object
@@ -1073,6 +1125,8 @@ export function workspaceObject(
      *   loses its bytes, what was made of them for the networks and the
      *   file as it was sent, if a completion left that, and keeps its
      *   small picture: PLAN.md section 10.
+     * - What a request of the public API was taking in and made no row
+     *   of is deleted from the bucket: `#sweepIntakes`.
      *
      * The row first and the bucket after, and each image only once it is
      * claimed: `claimMedia` of the store looks at it again in the
@@ -1216,6 +1270,61 @@ export function workspaceObject(
         await bucket.delete([keys.original, keys.upload]);
         await deleteUnder(bucket, keys.variants);
       });
+      await this.#sweepIntakes(workspaceId, bucket);
+    }
+
+    /**
+     * Deletes what the bucket has of the images that requests of the
+     * public API were taking in and made no rows of within
+     * `intakeLifetimeMs`, `intakesDue` of the store, and has the bucket
+     * drop the parts of their uploads: of a request that was refused, or
+     * answered as a repeat, which deleted what it wrote itself unless its
+     * client had gone and the runtime ended it first, and of one that
+     * stopped on its way. Each image is taken from its request first,
+     * `claimIntake`, which can make no row of it from then on. A bucket
+     * that fails is asked again an hour later, for `dropUploadForMs`.
+     */
+    async #sweepIntakes(workspaceId: string, bucket: R2Bucket): Promise<void> {
+      for (const id of this.#store.intakesDue(now().getTime())) {
+        const where = { ...this.#store.where, mediaId: id };
+        let claimed: { uploadId: string | null; beganAt: number } | null = null;
+        try {
+          claimed = this.#store.claimIntake(id, now().getTime());
+          if (!claimed) continue;
+          const keys = mediaKeys(workspaceId, id);
+          if (claimed.uploadId !== null) {
+            try {
+              await bucket
+                .resumeMultipartUpload(keys.upload, claimed.uploadId)
+                .abort();
+            } catch (error) {
+              // Completed by its request, or dropped before.
+              if (!noSuchUpload(error)) throw error;
+            }
+          }
+          if ((await deleteUnder(bucket, keys.prefix)) > 0) {
+            log.warn(
+              "media",
+              "A request of the public API left bytes of an image in the bucket that no row names: they are deleted now",
+              where,
+            );
+          }
+          this.#store.intakeSwept(id);
+        } catch (error) {
+          const givenUp =
+            claimed !== null &&
+            now().getTime() >= claimed.beganAt + dropUploadForMs;
+          if (givenUp) this.#store.intakeSwept(id);
+          log.error(
+            "media",
+            givenUp
+              ? "What a request of the public API left of an image in the bucket was not deleted in eight days, and is not asked for again"
+              : "What a request of the public API left of an image in the bucket was not deleted, and is asked for again in an hour",
+            where,
+            error,
+          );
+        }
+      }
     }
 
     /**
@@ -1359,7 +1468,8 @@ export function workspaceObject(
      *   to let go of. At that time, and in `deliveryWatchMs` at the
      *   earliest, which is when the rest is taken where a look has done
      *   as many as it does, and when it is tried again if it did not
-     *   work.
+     *   work. The same for what a request of the public API was taking
+     *   in and made no row of, `nextIntakeAt`.
      * - The bucket is to be looked through for bytes that no row names,
      *   `mediaSweep` of the store: at that time, and in
      *   `deliveryWatchMs` at the earliest, for the same reasons. A look
@@ -1440,6 +1550,10 @@ export function workspaceObject(
       const images = this.#store.nextMediaAt;
       if (images !== null) {
         waits.push(Math.max(deliveryWatchMs, images - time));
+      }
+      const intake = this.#store.nextIntakeAt;
+      if (intake !== null) {
+        waits.push(Math.max(deliveryWatchMs, intake - time));
       }
       const sweep = this.#store.mediaSweep;
       if (sweep.after !== null) {

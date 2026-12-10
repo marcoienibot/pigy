@@ -169,13 +169,17 @@ export async function forgetUpload(
  *
  * For a file that pigy is handed in one go and whose length it does not
  * know before the end: the body of a request of the public API, and an
- * image that it fetches from an address.
+ * image that it fetches from an address. `begins` is told of the upload
+ * in several parts, as the bucket names it, before the first part is
+ * written, for whoever has to have the bucket drop the parts where the
+ * writer does not get to: what it throws ends the writing.
  */
 export function fileWriter(
   bucket: R2Bucket,
   workspaceId: string,
   mediaId: string,
   maxBytes: number,
+  begins: (uploadId: string) => Promise<void> = async () => {},
 ) {
   const key = mediaKeys(workspaceId, mediaId).upload;
   const part = new Uint8Array(uploadChunkBytes);
@@ -184,7 +188,10 @@ export function fileWriter(
   let upload: R2MultipartUpload | undefined;
   const parts: R2UploadedPart[] = [];
   const send = async (bytes: Uint8Array) => {
-    upload ??= await bucket.createMultipartUpload(key);
+    if (!upload) {
+      upload = await bucket.createMultipartUpload(key);
+      await begins(upload.uploadId);
+    }
     parts.push(await upload.uploadPart(parts.length + 1, bytes));
   };
   return {

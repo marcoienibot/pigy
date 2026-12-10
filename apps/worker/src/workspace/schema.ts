@@ -461,6 +461,37 @@ export const publishRecords = sqliteTable(
 );
 
 /**
+ * The images that a request of the public API is taking in: from before
+ * it writes the first byte of one into the bucket until the call that
+ * makes its row, `POST /media` and a post that names images by their
+ * addresses. Their bytes are in the bucket before any row names them, and
+ * the request that wrote them can stop before it has cleaned up after
+ * itself: the runtime ends a request whose client has gone, and a Worker
+ * can stop. So the alarm deletes what the bucket has of an image that is
+ * still a record here `intakeLifetimeMs` after its request began, with the
+ * parts of its upload, and the call that makes the rows of the images
+ * deletes their records in its transaction: store.ts and object.ts.
+ */
+export const apiIntakes = sqliteTable("api_intake", {
+  /** The ID of the image, which its row is made with. */
+  mediaId: text("media_id").primaryKey(),
+  /** When the request began to take it in. */
+  beganAt: integer("began_at").notNull(),
+  /**
+   * The upload in several parts that its bytes go through, as the bucket
+   * names it, once it has one: a file that is larger than one part.
+   */
+  uploadId: text("upload_id"),
+  /**
+   * When the alarm took the image from its request, which can no longer
+   * make its row then, or null before. The record stays until the bucket
+   * has done what the alarm asked of it, which it asks again an hour after
+   * a failure.
+   */
+  sweptAt: integer("swept_at"),
+});
+
+/**
  * A single row: which workspace this object holds, and how far its changes
  * have come.
  */

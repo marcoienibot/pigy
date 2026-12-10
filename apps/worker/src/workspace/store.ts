@@ -72,6 +72,7 @@ import {
 import { contentFor } from "./content.ts";
 import migrations from "./migrations/migrations.js";
 import {
+  apiIntakes,
   changeLog,
   channels,
   clientMutations,
@@ -448,6 +449,25 @@ export type Unnamed =
    * are gone, and keeps the small picture.
    */
   | "bytes";
+
+/**
+ * How long a request of the public API has to take an image in, from
+ * before its first byte goes into the bucket to the call that makes its
+ * row, in milliseconds: an hour. Fetching the images at the addresses of
+ * a post takes a few minutes at most, and a file of `POST /media` that
+ * takes longer to arrive is refused. Then the alarm deletes what the
+ * bucket has of it: see `apiIntakes` of schema.ts.
+ */
+export const intakeLifetimeMs = 60 * 60 * 1000;
+
+/**
+ * What the store throws where a call of the public API would make the row
+ * of an image that the alarm has taken from its request: the bytes are
+ * being deleted, or are gone. Nothing of the call is kept then.
+ */
+class IntakeGone extends Error {
+  override name = "IntakeGone";
+}
 
 /** The credentials of a channel after a refresh, sealed, with their times. */
 export type RenewedChannelAccess = ChannelAccess & {
@@ -1926,6 +1946,121 @@ export class WorkspaceStore {
   }
 
   /**
+   * Notes that a request of the public API begins at `now` to take in the
+   * images `ids`, before it writes a byte of them into the bucket: see
+   * `apiIntakes` of schema.ts.
+   */
+  beginIntake(ids: readonly string[], now: number): void {
+    if (ids.length === 0) return;
+    this.db
+      .insert(apiIntakes)
+      .values(ids.map((mediaId) => ({ mediaId, beganAt: now })))
+      .onConflictDoNothing()
+      .run();
+  }
+
+  /**
+   * Notes the upload in several parts that the bytes of the image `id` go
+   * through, `uploadId`, before its first part is written. Returns false
+   * if the image is no longer its request's to take in: the alarm has
+   * taken it, or there is no record of it.
+   */
+  intakeUpload(id: string, uploadId: string): boolean {
+    const [noted] = this.db
+      .update(apiIntakes)
+      .set({ uploadId })
+      .where(and(eq(apiIntakes.mediaId, id), isNull(apiIntakes.sweptAt)))
+      .returning({ id: apiIntakes.mediaId })
+      .all();
+    return noted !== undefined;
+  }
+
+  // Whether the alarm turns to what a request was taking in by `now`: an
+  // image that it has been taking in for `intakeLifetimeMs`, and one that
+  // the bucket failed to delete an hour ago.
+  private intakeDue(now: number) {
+    return or(
+      and(
+        isNull(apiIntakes.sweptAt),
+        lte(apiIntakes.beganAt, now - intakeLifetimeMs),
+      ),
+      lte(apiIntakes.sweptAt, now - dropUploadAgainMs),
+    );
+  }
+
+  /** The images that `claimIntake` takes from their requests by `now`. */
+  intakesDue(now: number): string[] {
+    return this.db
+      .select({ id: apiIntakes.mediaId })
+      .from(apiIntakes)
+      .where(this.intakeDue(now))
+      .limit(mediaPerPass)
+      .all()
+      .map(({ id }) => id);
+  }
+
+  /**
+   * Takes the image `id` from the request that was taking it in, if that
+   * is due by `now`, for the alarm to delete what the bucket has of it:
+   * its request can make no row of it from now on, `api`. Returns the
+   * upload that its bytes went through, if they went through one, and
+   * when the request began, or null if there is nothing to delete. A row
+   * of the image means that its request made it: then the record goes,
+   * and nothing is deleted.
+   */
+  claimIntake(
+    id: string,
+    now: number,
+  ): { uploadId: string | null; beganAt: number } | null {
+    return this.storage.transactionSync(() => {
+      if (readRow(this.db, "media", id)) {
+        this.intakeSwept(id);
+        return null;
+      }
+      const [claimed] = this.db
+        .update(apiIntakes)
+        .set({ sweptAt: now })
+        .where(and(eq(apiIntakes.mediaId, id), this.intakeDue(now)))
+        .returning({
+          uploadId: apiIntakes.uploadId,
+          beganAt: apiIntakes.beganAt,
+        })
+        .all();
+      return claimed ?? null;
+    });
+  }
+
+  /**
+   * Forgets what a request was taking in of the image `id`: the bucket has
+   * none of it any more, or is not asked again.
+   */
+  intakeSwept(id: string): void {
+    this.db.delete(apiIntakes).where(eq(apiIntakes.mediaId, id)).run();
+  }
+
+  /**
+   * When the alarm next turns to what a request of the public API was
+   * taking in, in milliseconds since the epoch, or null if nothing is
+   * being taken in: see `intakeDue`.
+   */
+  get nextIntakeAt(): number | null {
+    const taking = this.db
+      .select({ at: min(apiIntakes.beganAt) })
+      .from(apiIntakes)
+      .where(isNull(apiIntakes.sweptAt))
+      .get();
+    const again = this.db
+      .select({ at: min(apiIntakes.sweptAt) })
+      .from(apiIntakes)
+      .get();
+    const times = [
+      ...(taking?.at == null ? [] : [taking.at + intakeLifetimeMs]),
+      ...(again?.at == null ? [] : [again.at + dropUploadAgainMs]),
+    ];
+    return times.length > 0 ? Math.min(...times) : null;
+  }
+
+  /**
    * Records how far a delivery has come: the parts that are published,
    * through the mutator `target.progress`, which clients hear of, and the
    * progress that the next attempt goes on from, next to the row. Both in
@@ -2017,6 +2152,11 @@ export class WorkspaceStore {
    * key, which is refused and changes nothing. A call that failed, which
    * is one that threw, has not happened and is carried out when it is
    * repeated.
+   *
+   * A call that makes the rows of images that the Worker has taken in
+   * deletes their records, `apiIntakes` of schema.ts, in its transaction,
+   * and is refused with a 408, which is not kept, where the alarm has
+   * taken one of them from the request: see `claimIntake`.
    */
   api(
     call: ApiCall,
@@ -2049,24 +2189,71 @@ export class WorkspaceStore {
       },
     };
     const carried: { out?: ApiAnswer } = {};
-    const kept = this.once(repeat?.key, now, () => {
-      let answer: ApiAnswer;
-      try {
-        // A transaction within the transaction, for what a refusal undoes:
-        // the refusal is kept under the key all the same.
-        answer = this.storage.transactionSync(() => carryOut(call, bench));
-      } catch (error) {
-        if (!(error instanceof ApiRefusal)) throw error;
-        answer = error.answer;
-      }
-      carried.out = answer;
+    // The images that the Worker has taken in for the call, whose rows it
+    // makes: their records go with the rows, `apiIntakes` of schema.ts.
+    const taken =
+      call.op === "createMedia"
+        ? [call.image.id]
+        : call.op === "createPost" || call.op === "updatePost"
+          ? (call.images?.taken.map(({ id }) => id) ?? [])
+          : [];
+    const run = () =>
+      this.once(repeat?.key, now, () => {
+        if (taken.length > 0) {
+          const open = this.db
+            .select({ id: apiIntakes.mediaId })
+            .from(apiIntakes)
+            .where(
+              and(
+                inArray(apiIntakes.mediaId, taken),
+                isNull(apiIntakes.sweptAt),
+              ),
+            )
+            .all();
+          // The alarm has begun to delete the bytes of one of them.
+          if (open.length !== new Set(taken).size) throw new IntakeGone();
+        }
+        let answer: ApiAnswer;
+        try {
+          // A transaction within the transaction, for what a refusal
+          // undoes: the refusal is kept under the key all the same, and
+          // the records of the images stay, for the alarm to delete what
+          // the bucket has of them where the Worker does not.
+          answer = this.storage.transactionSync(() => {
+            const made = carryOut(call, bench);
+            if (taken.length > 0) {
+              this.db
+                .delete(apiIntakes)
+                .where(inArray(apiIntakes.mediaId, taken))
+                .run();
+            }
+            return made;
+          });
+        } catch (error) {
+          if (!(error instanceof ApiRefusal)) throw error;
+          answer = error.answer;
+        }
+        carried.out = answer;
+        return {
+          ok: true,
+          fingerprint: repeat?.fingerprint ?? null,
+          // Nothing is kept of a call without a key.
+          answer: repeat ? keptOf(call, answer) : null,
+        };
+      });
+    let kept: ReturnType<typeof run>;
+    try {
+      kept = run();
+    } catch (error) {
+      if (!(error instanceof IntakeGone)) throw error;
+      // Not kept under the key: the same request, sent again, is taken in
+      // anew and carried out.
       return {
-        ok: true,
-        fingerprint: repeat?.fingerprint ?? null,
-        // Nothing is kept of a call without a key.
-        answer: repeat ? keptOf(call, answer) : null,
+        ok: false,
+        status: 408,
+        message: `pigy was taking the images of this request in for longer than it waits, ${intakeLifetimeMs / 60_000} minutes: send it again.`,
       };
-    });
+    }
     // Carried out now, and answered with what it did.
     if (carried.out) return carried.out;
     if (repeat && kept.fingerprint !== repeat.fingerprint) {

@@ -3,25 +3,44 @@ import { env } from "cloudflare:workers";
 import {
   type Environment,
   type Fetch,
+  maxAltLength,
   maxImageBytes,
+  maxImagesPerPart,
+  maxParts,
+  maxPartTextLength,
   maxWorkspaceMediaBytes,
   sandboxFeedSchema,
   sandboxImage,
   uploadRequestsPerMinute,
 } from "@pigy/core";
-import { type ApiPost, apiMediaSchema, apiPostSchema } from "@pigy/core/api";
+import {
+  type ApiPost,
+  apiImageWeight,
+  apiMediaSchema,
+  apiPostListSchema,
+  apiPostSchema,
+  maxApiAnswerTextLength,
+} from "@pigy/core/api";
 import { pngFile } from "@pigy/core/test-images";
 import { webImages } from "@pigy/simulators/web";
 import { feed } from "@pigy/simulators/world";
 import { drizzle } from "drizzle-orm/d1";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { uploadUses } from "../src/db/schema.ts";
+import { intakeLifetimeMs, WorkspaceStore } from "../src/workspace/store.ts";
 import { type ApiClient, apiClient, makeKey, startedApi } from "./api.ts";
 import { connectInSandbox, connectLinkedInInSandbox } from "./channels.ts";
-import { type Browser, type TestSetup, urlOf } from "./helpers.ts";
-import { gpsText, holds, kept, photo, served } from "./media.ts";
+import {
+  type Browser,
+  expectErrors,
+  expectWarnings,
+  saidBy,
+  type TestSetup,
+  urlOf,
+} from "./helpers.ts";
+import { gpsText, holds, kept, look, photo, served } from "./media.ts";
 import { connectAccount, patience } from "./publishing.ts";
-import { objectOf, SyncClient } from "./sync-client.ts";
+import { newId, objectOf, SyncClient } from "./sync-client.ts";
 
 /**
  * Images through the public API: a file that a script uploads with
@@ -365,19 +384,18 @@ it("says what a sandbox can fetch when a post names an address of the internet",
   expect(test.network.requests).toEqual([]);
 });
 
-/** Answers in place of the internet at `host`, and passes the rest on. */
+/**
+ * Answers in place of the internet at `host`, and passes the rest on, where
+ * the requests are listed in `test.network.requests`.
+ */
 const answerAt =
   (host: string, answer: (url: string, signal?: AbortSignal) => Response) =>
   (network: Fetch): Fetch =>
   async (input, init) => {
     const url = urlOf(input);
     if (new URL(url).host !== host) return network(input, init);
-    test?.network.requests.push(`GET ${url}`);
     return answer(url, init?.signal ?? undefined);
   };
-
-// For `answerAt`, which runs before `ready` has made the test.
-let test: TestSetup | undefined;
 
 /** A post that names the image at `url`, refused with its reason. */
 async function refusedImage(api: ApiClient, url: string) {
@@ -409,7 +427,6 @@ describe("an address of a live workspace that leads to no image", () => {
           }),
       ),
     });
-    test = context.test;
     expect(
       await refusedImage(context.api, "https://images.example.com/a.png"),
     ).toContain("does not follow");
@@ -659,13 +676,12 @@ it("gives the channels of a service images of their own, or the post's where it 
   ]);
 });
 
-it("does not send a post with an image to LinkedIn, which pigy publishes no images to yet", async () => {
-  const { test, browser, workspaces, api } = await ready("sandbox");
+it("does not send a post with an image to LinkedIn, which pigy publishes no images to yet, and keeps nothing of the image that it fetched", async () => {
+  const { browser, workspaces, api } = await ready("sandbox");
   const { channel } = await connectLinkedInInSandbox(
     browser,
     workspaces.sandbox,
   );
-  void test;
   expect(
     await api.refused(
       "/posts",
@@ -684,6 +700,11 @@ it("does not send a post with an image to LinkedIn, which pigy publishes no imag
     field: "text",
     message: expect.stringContaining("LinkedIn"),
   });
+  // The image was fetched and taken in before the workspace refused the
+  // post: it is deleted after the answer.
+  await vi.waitFor(async () => {
+    expect(await kept(workspaces.sandbox)).toEqual([]);
+  }, patience);
 });
 
 it("needs the scope media:write to upload, which a key of the posts alone does not have", async () => {
@@ -794,4 +815,413 @@ it("refuses an image that would take a workspace past the bytes of images that i
       (await kept(workspace)).filter((key) => !key.startsWith("01939c2e")),
     ).toEqual([]);
   }, patience);
+});
+
+it("refuses an Idempotency-Key that is no key before it fetches an image", async () => {
+  const { test, api } = await ready("live");
+  const before = test.network.requests.length;
+  const response = await api.call("/posts", {
+    method: "POST",
+    json: {
+      text: "x",
+      saveToDraft: true,
+      assets: [{ image: { url: sandboxImage } }],
+    },
+    headers: { "Idempotency-Key": "two words" },
+  });
+  expect(response.status).toBe(400);
+  // A request that is refused for its header asks nobody for anything.
+  expect(test.network.requests.slice(before)).toEqual([]);
+});
+
+it("deletes what it fetched for a post that the workspace refuses, and for one that repeats a post", async () => {
+  const { workspace, api } = await ready("live");
+  const body = {
+    text: "x",
+    saveToDraft: true,
+    assets: [{ image: { url: sandboxImage } }],
+  };
+  const first = await api.create(body, { "Idempotency-Key": "post-1" });
+  const made = first.assets[0]?.image.mediaId;
+  // Fetched again, and answered with the post of the first request.
+  const again = await api.call("/posts", {
+    method: "POST",
+    json: body,
+    headers: { "Idempotency-Key": "post-1" },
+  });
+  expect(again.status).toBe(201);
+  expect(again.headers.get("Idempotent-Replayed")).toBe("true");
+  // Fetched, and refused by the workspace, which has no such channel.
+  expect(
+    await api.refused(
+      "/posts",
+      {
+        method: "POST",
+        json: {
+          ...body,
+          channelIds: ["01939c2e-0000-7000-8000-000000000000"],
+        },
+      },
+      400,
+    ),
+  ).toMatchObject({ field: "channelIds" });
+  await vi.waitFor(async () => {
+    expect(await kept(workspace)).toEqual([
+      `${made}/original`,
+      `${made}/thumbnail`,
+    ]);
+  }, patience);
+});
+
+it("takes a file of more than 5 MiB in, uploaded and at an address", async () => {
+  // Noise, which does not compress: a file of several chunks of the
+  // bucket, which goes into it as an upload of several parts.
+  const large = await pngFile(1400, 1300, { noise: true });
+  expect(large.length).toBeGreaterThan(5 * 1024 * 1024);
+  const { browser, workspace, api } = await ready("live", {
+    interceptNetwork: answerAt(
+      "images.example.com",
+      () =>
+        new Response(large as Uint8Array<ArrayBuffer>, {
+          headers: { "Content-Type": "image/png" },
+        }),
+    ),
+  });
+  const response = await upload(api, large);
+  expect(response.status).toBe(201);
+  const uploaded = apiMediaSchema.parse(await response.json());
+  const post = await api.create({
+    text: "x",
+    saveToDraft: true,
+    assets: [{ image: { url: "https://images.example.com/large.png" } }],
+  });
+  const fetched = post.assets[0]?.image.mediaId ?? "";
+  const { media } = await rowsOf(browser, workspace);
+  expect(media.map(({ id }) => id).sort()).toEqual(
+    [uploaded.id, fetched].sort(),
+  );
+  for (const row of media) {
+    expect(row).toMatchObject({
+      status: "ready",
+      type: "image/png",
+      width: 1400,
+      height: 1300,
+    });
+    // The row says how large the copy is that the server keeps.
+    expect((await served(browser, workspace, row.id)).byteLength).toBe(
+      row.size,
+    );
+  }
+  await vi.waitFor(async () => {
+    expect(await kept(workspace)).toEqual(
+      [uploaded.id, fetched]
+        .flatMap((id) => [`${id}/original`, `${id}/thumbnail`])
+        .sort(),
+    );
+  }, patience);
+});
+
+it("takes the assets of a post back as an answer says them", async () => {
+  const { api } = await ready("live");
+  const image = apiMediaSchema.parse(
+    await (await upload(api, await photo())).json(),
+  );
+  const asset = { image: { mediaId: image.id, metadata: { altText: "One" } } };
+  const post = await api.create({
+    text: "x",
+    saveToDraft: true,
+    assets: [asset],
+    metadata: { thread: [{ text: "y", assets: [asset] }] },
+  });
+  const read = await api.post(post.id);
+  // As a script that changes one thing sends the rest back: with what
+  // the answer says of each image, `status` included.
+  const changed = apiPostSchema.parse(
+    await api.ok(`/posts/${post.id}`, {
+      method: "PATCH",
+      json: {
+        text: "Changed",
+        assets: read.assets,
+        metadata: { thread: read.metadata.thread },
+      },
+    }),
+  );
+  expect(changed.text).toBe("Changed");
+  expect(changed.assets).toEqual(read.assets);
+  expect(changed.metadata.thread).toEqual(read.metadata.thread);
+});
+
+it("counts the descriptions of the images of a post in the budget of an answer", async () => {
+  const { browser, workspace, api, channel } = await ready("live");
+  // As many parts as a post has, and a channel with a text of its own.
+  const heavy = await api.create({
+    text: "x",
+    saveToDraft: true,
+    channelIds: [channel],
+    metadata: {
+      thread: Array.from({ length: maxParts - 1 }, () => ({ text: "x" })),
+      mastodon: { text: "Own" },
+    },
+  });
+  const client = new SyncClient();
+  await client.connect(browser, workspace);
+  const parts = [...client.copy.post_part.values()].filter(
+    ({ postId, targetId }) => postId === heavy.id && targetId === null,
+  );
+  expect(parts).toHaveLength(maxParts);
+  // Each part as long as a part may be, with as many images as a part may
+  // have, each described as long as a description may be: the post alone
+  // is as long as an answer may be. The rows are written as the app
+  // writes them, in messages that the protocol takes.
+  const images = Array.from({ length: maxImagesPerPart }, () => newId());
+  const mutations = [
+    ...images.map((id) =>
+      client.mutation("media.create", {
+        id,
+        name: "image",
+        type: "image/png",
+        width: 10,
+        height: 10,
+        animated: false,
+        size: 100,
+      }),
+    ),
+    ...parts.flatMap(({ id: partId }) => [
+      client.mutation("part.setText", {
+        id: partId,
+        text: "x".repeat(maxPartTextLength),
+      }),
+      ...images.map((mediaId) =>
+        client.mutation("media.attach", {
+          id: newId(),
+          partId,
+          mediaId,
+          alt: "a".repeat(maxAltLength),
+        }),
+      ),
+    ]),
+  ];
+  for (let index = 0; index < mutations.length; index += 20) {
+    client.send({
+      type: "mutate",
+      mutations: mutations.slice(index, index + 20),
+    });
+    expect((await client.patch()).rejected).toEqual([]);
+  }
+  expect(
+    maxParts *
+      (maxPartTextLength + maxImagesPerPart * (maxAltLength + apiImageWeight)),
+  ).toBe(maxApiAnswerTextLength);
+
+  // No room is left for the text of the channel, which is said to be left
+  // out, and is there in full where it is asked for alone.
+  expect((await api.post(heavy.id)).targets).toMatchObject([
+    { customized: true, textOmitted: true, text: null },
+  ]);
+  const alone = await api.call(`/posts/${heavy.id}/targets/${channel}`);
+  expect(alone.status).toBe(200);
+  expect(await alone.json()).toMatchObject({
+    text: "Own",
+    textOmitted: false,
+  });
+  // A page ends before the post that would take it past the budget.
+  const light = await api.create({ text: "Light", saveToDraft: true });
+  const page = apiPostListSchema.parse(await api.ok("/posts"));
+  expect(page.posts.map(({ id }) => id)).toEqual([light.id]);
+  expect(page.pageInfo.hasNextPage).toBe(true);
+});
+
+describe("what a request leaves in the bucket", () => {
+  /**
+   * The uploads in several parts that the bucket begins, and whether the
+   * bucket still has one and bills its parts. With `aborts: false` the
+   * request cannot drop the parts itself, as one that the runtime ended
+   * before it got to that.
+   */
+  function watchUploads({ aborts = true } = {}) {
+    const bucket = Object.getPrototypeOf(env.MEDIA) as R2Bucket;
+    const create = bucket.createMultipartUpload;
+    const begun: R2MultipartUpload[] = [];
+    const spy = vi
+      .spyOn(bucket, "createMultipartUpload")
+      .mockImplementation(async function (this: R2Bucket, key, options) {
+        const upload = await create.call(this, key, options);
+        begun.push(upload);
+        return {
+          key: upload.key,
+          uploadId: upload.uploadId,
+          uploadPart: (...args) => upload.uploadPart(...args),
+          complete: (...args) => upload.complete(...args),
+          abort: async () => {
+            if (aborts) await upload.abort();
+          },
+        };
+      });
+    onTestFinished(() => spy.mockRestore());
+    const billed = async () => {
+      const [upload] = begun;
+      if (!upload) throw new Error("No upload was begun");
+      try {
+        await env.MEDIA.resumeMultipartUpload(
+          upload.key,
+          upload.uploadId,
+        ).uploadPart(99, new Uint8Array(8));
+        return true;
+      } catch (error) {
+        // NoSuchUpload: the parts are dropped.
+        expect(String(error)).toContain("(10024)");
+        return false;
+      }
+    };
+    return { begun, billed };
+  }
+
+  /**
+   * A body of a file of `POST /media` that gives 6 MiB, more than the
+   * bucket takes in one part, and then fails as the body of a client that
+   * has gone does, when `go` is called.
+   */
+  function leavingBody() {
+    let go = () => {};
+    const gone = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(6 * 1024 * 1024));
+      },
+      async pull(controller) {
+        await gone;
+        controller.error(new TypeError("The client has gone"));
+      },
+    });
+    return { body, go };
+  }
+
+  const uploadRequest = (secret: string, body: ReadableStream<Uint8Array>) =>
+    new Request("https://pigy.test/api/v1/media", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${secret}` },
+      body,
+      duplex: "half",
+    } as RequestInit);
+
+  it("goes on with an upload whose client has gone, until its parts are dropped", async () => {
+    const { test, workspace, secret } = await ready("live");
+    const { begun, billed } = watchUploads();
+    const { body, go } = leavingBody();
+    const before = test.keptAlive.length;
+    expectErrors();
+    const answer = test.browser().send(uploadRequest(secret, body));
+    // The first part is in the bucket.
+    await vi.waitFor(() => expect(begun).toHaveLength(1), patience);
+    // The work of the request was handed to the runtime before the route
+    // waited for it: a runtime that ends a request whose client has gone
+    // ends nothing of it then.
+    expect(test.keptAlive.length).toBeGreaterThan(before);
+    go();
+    expect((await answer).status).toBe(500);
+    await Promise.all(test.keptAlive.slice(before));
+    expect(await billed()).toBe(false);
+    expect(await kept(workspace)).toEqual([]);
+  });
+
+  it("has the alarm drop the parts of an upload that its request did not get to", async () => {
+    const { test, workspace, secret } = await ready("live");
+    const { begun, billed } = watchUploads({ aborts: false });
+    const { body, go } = leavingBody();
+    expectErrors();
+    const answer = test.browser().send(uploadRequest(secret, body));
+    await vi.waitFor(() => expect(begun).toHaveLength(1), patience);
+    go();
+    expect((await answer).status).toBe(500);
+    await Promise.all(test.keptAlive);
+    expect(await billed()).toBe(true);
+
+    test.advance(intakeLifetimeMs);
+    await look(workspace);
+    expect(await billed()).toBe(false);
+  });
+
+  it("has the alarm delete what a request left where the workspace failed to make its row", async () => {
+    const { test, workspace, api } = await ready("live");
+    const failing = vi
+      .spyOn(WorkspaceStore.prototype, "api")
+      .mockImplementationOnce(() => {
+        throw new Error("The database is gone");
+      });
+    onTestFinished(() => failing.mockRestore());
+    expectErrors();
+    expect((await upload(api, await photo())).status).toBe(500);
+    await Promise.all(test.keptAlive);
+    // For all that the Worker knows, the row may have been made: it
+    // deletes nothing.
+    expect(await kept(workspace)).not.toEqual([]);
+    // The workspace has its alarm set for that, within the hour.
+    const alarm = await runInDurableObject(objectOf(workspace), (_, state) =>
+      state.storage.getAlarm(),
+    );
+    expect((alarm ?? Number.POSITIVE_INFINITY) - Date.now()).toBeLessThan(
+      intakeLifetimeMs + 1000,
+    );
+
+    const warnings = expectWarnings();
+    test.advance(intakeLifetimeMs);
+    await look(workspace);
+    expect(await kept(workspace)).toEqual([]);
+    expect(saidBy(warnings)).toEqual([
+      "A request of the public API left bytes of an image in the bucket that no row names: they are deleted now",
+    ]);
+  });
+
+  it("answers with a 408 a request whose image the alarm has taken, and keeps nothing of it under its key", async () => {
+    const { workspace, api } = await ready("live");
+    const original = WorkspaceStore.prototype.api;
+    const late = vi
+      .spyOn(WorkspaceStore.prototype, "api")
+      .mockImplementationOnce(function (
+        this: WorkspaceStore,
+        call,
+        now,
+        repeat,
+      ) {
+        // The alarm turns to the image first, as to that of a request
+        // that has taken longer than it waits.
+        const id = call.op === "createMedia" ? call.image.id : "";
+        expect(this.claimIntake(id, now + intakeLifetimeMs)).not.toBeNull();
+        this.intakeSwept(id);
+        return original.call(this, call, now, repeat);
+      });
+    onTestFinished(() => late.mockRestore());
+    const file = await photo();
+    const refused = await upload(api, file, { "Idempotency-Key": "late-1" });
+    expect(refused.status).toBe(408);
+    // The same request again is carried out, and not answered as a repeat.
+    const again = await upload(api, file, { "Idempotency-Key": "late-1" });
+    expect(again.status).toBe(201);
+    expect(again.headers.get("Idempotent-Replayed")).toBeNull();
+    const made = apiMediaSchema.parse(await again.json());
+    await vi.waitFor(async () => {
+      expect(await kept(workspace)).toEqual([
+        `${made.id}/original`,
+        `${made.id}/thumbnail`,
+      ]);
+    }, patience);
+  });
+
+  it("refuses a file that does not arrive in time, and keeps nothing of it", async () => {
+    const { test, workspace, secret } = await ready("live", {
+      fileArrivalMs: 200,
+    });
+    // Some bytes, and then nothing more.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(10));
+      },
+    });
+    const response = await test.browser().send(uploadRequest(secret, body));
+    expect(response.status).toBe(408);
+    await Promise.all(test.keptAlive);
+    expect(await kept(workspace)).toEqual([]);
+  });
 });

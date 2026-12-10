@@ -112,6 +112,12 @@ export type AppDependencies = {
    * of @pigy/core/api unless a test says otherwise.
    */
   assetTimeoutMs?: number | undefined;
+  /**
+   * How long the file of `POST /media` of the public API may take to
+   * arrive, in milliseconds: `fileArrivalMs` of @pigy/core/api unless a
+   * test says otherwise.
+   */
+  fileArrivalMs?: number | undefined;
 };
 
 /** Who is making the request. */

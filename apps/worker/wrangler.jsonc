@@ -10,7 +10,14 @@
   // past both. pigy asks hosts that people name, for the card of a link
   // above all, and every host that it asks is a public one: see
   // packages/providers/src/host.ts.
-  "compatibility_flags": ["global_fetch_strictly_public"],
+  //
+  // With `enable_request_signal`, the signal of a request is aborted when
+  // its client goes: a route of the public API that fetches images begins
+  // no new request then, src/api/media.ts.
+  "compatibility_flags": [
+    "global_fetch_strictly_public",
+    "enable_request_signal"
+  ],
   "version_metadata": {
     "binding": "VERSION"
   },

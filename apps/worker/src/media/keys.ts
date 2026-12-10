@@ -57,17 +57,22 @@ export function contentImageKey(
   return `${mediaKeys(workspaceId, mediaId).prefix}${file}`;
 }
 
-/** Deletes everything that the bucket has under `prefix`. */
+/**
+ * Deletes everything that the bucket has under `prefix`, and returns how
+ * many objects that was.
+ */
 export async function deleteUnder(
   bucket: R2Bucket,
   prefix: string,
-): Promise<void> {
+): Promise<number> {
+  let deleted = 0;
   for (;;) {
     // What is listed is deleted, so the next list begins anew.
     const listed = await bucket.list({ prefix, limit: 500 });
-    if (listed.objects.length === 0) return;
+    if (listed.objects.length === 0) return deleted;
     await bucket.delete(listed.objects.map(({ key }) => key));
-    if (!listed.truncated) return;
+    deleted += listed.objects.length;
+    if (!listed.truncated) return deleted;
   }
 }
 

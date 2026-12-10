@@ -11,7 +11,7 @@ import type {
   CreatePostRequest,
   UpdatePostRequest,
 } from "@pigy/core/api";
-import { publicUrl } from "@pigy/providers";
+import { askableUrl } from "@pigy/providers";
 import { AssetRefused, fetchAsset } from "@pigy/providers/asset";
 import { InvalidField } from "../errors.ts";
 import { fileWriter, readIn } from "../media/intake.ts";
@@ -34,6 +34,13 @@ import type { TakenImage, TakenImages } from "../workspace/api.ts";
  * file as it came when the workspace made the rows. Where the call to the
  * workspace failed, nothing is deleted: the change may have been made,
  * and its rows name what is there.
+ *
+ * Before a byte of an image goes into the bucket the workspace is told
+ * that the request is taking it in, `begin` of the `Intake`, and so is it
+ * of the upload in several parts that its bytes go through: the alarm of
+ * the workspace deletes what a request leaves in the bucket without a
+ * row, whatever became of the request, `apiIntakes` of
+ * src/workspace/schema.ts.
  */
 
 /** Why a file was not taken, in words for whoever sent it. */
@@ -42,8 +49,11 @@ export class FileRefused extends Error {
 
   constructor(
     message: string,
-    /** 413 for a file that is too large, 400 for any other. */
-    readonly status: 400 | 413 = 400,
+    /**
+     * 413 for a file that is too large, 408 for one that took too long
+     * to arrive, 400 for any other.
+     */
+    readonly status: 400 | 408 | 413 = 400,
   ) {
     super(message);
   }
@@ -55,7 +65,64 @@ export type Intake = {
   transformer: ImageTransformer;
   workspaceId: string;
   now: Date;
+  /**
+   * Tells the workspace that the request begins to take in the images
+   * `ids`, before a byte of them goes into the bucket.
+   */
+  begin(ids: string[]): Promise<void>;
+  /**
+   * Tells the workspace the upload in several parts that the bytes of the
+   * image `id` go through, before its first part goes into the bucket.
+   * False if the request may write no more of the image: the alarm has
+   * taken it, because the request has taken too long.
+   */
+  noteUpload(id: string, uploadId: string): Promise<boolean>;
+  /**
+   * Aborted when the client of the request has gone: nothing is begun
+   * after that, and the files on their way are given up.
+   */
+  signal?: AbortSignal | undefined;
 };
+
+/**
+ * Hands the pieces of `body` to `write` as they come, and refuses the file
+ * with a 408 when it has not arrived within `timeoutMs`: `fileArrivalMs`
+ * of @pigy/core/api for the file of `POST /media`.
+ */
+export async function readBody(
+  body: ReadableStream<Uint8Array> | null,
+  timeoutMs: number,
+  write: (piece: Uint8Array) => Promise<void>,
+): Promise<void> {
+  if (!body) return;
+  const reader = body.getReader();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new FileRefused(
+            `The file did not arrive within ${timeoutMs / 60_000} minutes: send it again.`,
+            408,
+          ),
+        ),
+      timeoutMs,
+    );
+  });
+  // Refused also while a piece is being written: the next read says so.
+  late.catch(() => {});
+  try {
+    for (;;) {
+      const { done, value } = await Promise.race([reader.read(), late]);
+      if (done) return;
+      await write(value);
+    }
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    // Whoever stops reading early lets go of the body.
+    await reader.cancel().catch(() => {});
+  }
+}
 
 const tooLarge = () =>
   new FileRefused(
@@ -64,19 +131,33 @@ const tooLarge = () =>
   );
 
 /**
- * Takes in the file that `feed` hands over, a piece at a time, as an
- * image of the workspace: stores it and reads it. Returns the image, for
- * the workspace to make its row, or throws a `FileRefused` and keeps
- * nothing of it. What `feed` throws comes out as it is, and nothing of
- * the file is kept then either.
+ * Takes in the file that `feed` hands over, a piece at a time, as the
+ * image `id` of the workspace, which the workspace has been told of with
+ * `begin`: stores it and reads it. Returns the image, for the workspace to
+ * make its row, or throws a `FileRefused` and keeps nothing of it. What
+ * `feed` throws comes out as it is, and nothing of the file is kept then
+ * either.
  */
 export async function takeFile(
   intake: Intake,
+  id: string,
   feed: (write: (piece: Uint8Array) => Promise<void>) => Promise<void>,
 ): Promise<TakenImage> {
   const { bucket, transformer, workspaceId } = intake;
-  const id = uuidv7(intake.now);
-  const writer = fileWriter(bucket, workspaceId, id, maxImageBytes);
+  const writer = fileWriter(
+    bucket,
+    workspaceId,
+    id,
+    maxImageBytes,
+    async (uploadId) => {
+      if (!(await intake.noteUpload(id, uploadId))) {
+        throw new FileRefused(
+          "The file took longer to arrive than pigy waits for one: send it again.",
+          408,
+        );
+      }
+    },
+  );
   let size: number;
   try {
     await feed(async (piece) => {
@@ -156,20 +237,6 @@ export function addressesOf(
 }
 
 /**
- * `url` as pigy would ask it, without what stands after "#", which is
- * the browser's, or null if pigy asks nothing there: `publicUrl`.
- */
-function askable(url: string): string | null {
-  try {
-    const address = new URL(url);
-    address.hash = "";
-    return publicUrl(address.href);
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Fetches the images that `body` names by their addresses, with `fetch`,
  * and takes each in. An address that is named twice is fetched once, and
  * the two name one image. Throws an `InvalidField` for the first that
@@ -198,10 +265,9 @@ export async function takeAddresses(
     );
   }
   // What no request is sent for is refused before any is: an address
-  // that pigy would not ask.
+  // that pigy would not ask, as `fetchAsset` would refuse it.
   for (const [url, field] of fields) {
-    const address = askable(url);
-    if (address === null || ownHosts.includes(new URL(address).host)) {
+    if (askableUrl(url, ownHosts) === null) {
       throw new InvalidField(
         field,
         `${field}: pigy fetches an image only at an HTTPS address of a public host, without a port.`,
@@ -209,14 +275,22 @@ export async function takeAddresses(
     }
   }
 
+  // Each image has its ID before anything is fetched, and the workspace
+  // is told of all of them at once.
+  const ids = new Map(
+    [...fields.keys()].map((url) => [url, uuidv7(intake.now)]),
+  );
+  await intake.begin([...ids.values()]);
+
   const waiting = [...fields];
   let refusal: InvalidField | undefined;
   let failure: { error: unknown } | undefined;
   const fetchOne = async ([url, field]: [string, string]) => {
     try {
-      const image = await takeFile(intake, (write) =>
+      const image = await takeFile(intake, ids.get(url) ?? "", (write) =>
         fetchAsset(fetch, url, { ...limits, maxBytes: maxImageBytes }, write, {
           ownHosts,
+          signal: intake.signal,
         }).then(() => {}),
       );
       images.taken.push(image);
@@ -241,16 +315,20 @@ export async function takeAddresses(
       }
     }
   };
-  // A few at a time, and none begins after one has failed.
+  // A few at a time, and none begins after one has failed, or once the
+  // client of the request has gone.
   await Promise.all(
     Array.from({ length: limits.atOnce }, async () => {
       for (;;) {
         const next = waiting.shift();
-        if (!next || refusal || failure) return;
+        if (!next || refusal || failure || intake.signal?.aborted) return;
         await fetchOne(next);
       }
     }),
   );
+  if (!refusal && !failure && intake.signal?.aborted) {
+    failure = { error: intake.signal.reason };
+  }
   if (refusal || failure) {
     await dropImages(
       intake.bucket,

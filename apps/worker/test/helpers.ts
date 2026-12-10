@@ -157,6 +157,11 @@ export function setup(
      */
     assetTimeoutMs?: number;
     /**
+     * How long the file of `POST /media` may take to arrive, for a test of
+     * one that never does: `fileArrivalMs` of @pigy/core/api otherwise.
+     */
+    fileArrivalMs?: number;
+    /**
      * Counts the requests of the keys of the public API in place of the
      * limiter of the local runtime, for a test that is about the limit.
      */
@@ -303,6 +308,7 @@ export function setup(
     // is not what the tests here go through: theirs is behind `fetch`.
     simulatedPush: undefined,
     assetTimeoutMs: options.assetTimeoutMs,
+    fileArrivalMs: options.fileArrivalMs,
   });
   const secrets = {
     ADMIN_EMAILS: adminEmail,

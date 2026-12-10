@@ -363,6 +363,42 @@ export async function callWorkspaceApi(
 }
 
 /**
+ * Tells `workspace` that a request of the public API begins to take in
+ * the images `ids`, before a byte of them goes into the bucket: what the
+ * request leaves there without a row is deleted by the alarm of the
+ * workspace then, whatever becomes of the request.
+ */
+export async function beginIntake(
+  namespace: Bindings["WORKSPACE"],
+  workspace: WorkspaceIdentity,
+  ids: string[],
+): Promise<void> {
+  const begun = await namespace
+    .getByName(workspace.id)
+    .beginIntake(workspace, ids);
+  if (!begun) throw foreign(workspace);
+}
+
+/**
+ * Tells `workspace` the upload in several parts that the bytes of the
+ * image `id`, which a request of the public API is taking in, go through,
+ * before the first part goes into the bucket. False if the request may
+ * write no more of the image.
+ */
+export async function noteIntakeUpload(
+  namespace: Bindings["WORKSPACE"],
+  workspace: WorkspaceIdentity,
+  id: string,
+  uploadId: string,
+): Promise<boolean> {
+  const noted = await namespace
+    .getByName(workspace.id)
+    .noteIntakeUpload(workspace, id, uploadId);
+  if (noted === undefined) throw foreign(workspace);
+  return noted;
+}
+
+/**
  * How far the upload of the image `mediaId` of `workspace` has come, and
  * how many bytes of images the workspace holds, or null if the workspace
  * has no such image.
