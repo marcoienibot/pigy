@@ -1,23 +1,31 @@
 import {
+  blobBytes,
   type ContentImage,
+  type ContentVideo,
   chunksOf,
   type ImageFacts,
   ImageRefused,
   imageTypes,
   inReadingOrder,
+  isVideoType,
   type Limits,
   type MutatorArgs,
   type MutatorName,
   maxImageBytes,
   maxImagesPerPart,
+  maxVideoBytes,
   mediaFilePath,
   mediaLimitsOf,
   type Row,
   mediaRowLimits as rowLimits,
   scanImage,
+  scanVideo,
   type Tables,
   uuidv7,
+  type VideoFacts,
+  VideoRefused,
   variantFor,
+  videoTypes,
 } from "@pigy/core";
 import { fetchImage, uploadRequest } from "@/lib/api";
 import { networkInfo } from "@/lib/networks";
@@ -26,23 +34,28 @@ import { type RowState, Uploads } from "@/lib/uploads";
 import { openStore } from "@/sync/workspace-sync";
 
 /**
- * The images of the parts of a post, as a screen shows them: what the
- * synced tables `media` and `part_media` say, and what the editor does
- * with a file. SYNC.md, "Images", has the rows.
+ * The images and the videos of the parts of a post, as a screen shows
+ * them: what the synced tables `media` and `part_media` say, and what the
+ * editor does with a file. SYNC.md, "Images", has the rows. A part has
+ * images, or one video and nothing else.
  */
 
-/** An image in a part. */
+/** An image or a video in a part. */
 export type PartImage = {
-  /** The ID of the row that puts the image into the part. */
+  /** The ID of the row that puts the image or the video into the part. */
   id: string;
   /** What it shows, for whoever cannot see it. */
   alt: string;
   /**
-   * The image, or undefined if its row is gone: the server has deleted
-   * an image that was in no part for a day, and an Undo came later.
+   * The image or the video, or undefined if its row is gone: the server
+   * has deleted one that was in no part for a day, and an Undo came
+   * later.
    */
   media: Row<"media"> | undefined;
 };
+
+/** Whether `image` is the video of its part. */
+export const isVideo = (image: PartImage) => image.media?.kind === "video";
 
 /** The images of every part that has some, in the order they are shown in. */
 export type PartImages = ReadonlyMap<string, readonly PartImage[]>;
@@ -94,14 +107,19 @@ export function selectPartImages(tables: Tables): PartImages {
 }
 
 /**
- * The images of every part as `validateContent` judges them, by the ID
- * of the part: what `compose` of lib/publish.ts takes.
+ * The images and the video of every part as `validateContent` judges
+ * them, by the ID of the part: what `compose` of lib/publish.ts takes.
  */
 export function contentImagesOf(
   images: PartImages,
-): ReadonlyMap<string, readonly ContentImage[]> {
+): ReadonlyMap<string, readonly (ContentImage | ContentVideo)[]> {
   return new Map(
-    [...images].map(([partId, ofPart]) => [partId, ofPart.map(contentImage)]),
+    [...images].map(([partId, ofPart]) => [
+      partId,
+      ofPart.map((image) =>
+        isVideo(image) ? contentVideo(image) : contentImage(image),
+      ),
+    ]),
   );
 }
 
@@ -125,25 +143,46 @@ export function selectMediaIds(tables: Tables): string {
   return [...tables.media.keys()].sort().join(" ");
 }
 
+/** Why the file of `media` cannot go out as things are, if it cannot. */
+const missingOf = (media: Row<"media"> | undefined) =>
+  !media || media.originalGoneAt !== null
+    ? "gone"
+    : media.status === "ready"
+      ? undefined
+      : media.status;
+
 /**
  * An image of a part as `validateContent` of @pigy/core judges it for an
  * account: what its row says of it, and whether it can go out as things
  * are.
  */
 export function contentImage({ id, alt, media }: PartImage): ContentImage {
-  const missing =
-    !media || media.originalGoneAt !== null
-      ? "gone"
-      : media.status === "ready"
-        ? undefined
-        : media.status;
+  const missing = missingOf(media);
   return {
     id,
-    type: media?.type ?? "image/jpeg",
+    type: media && !isVideoType(media.type) ? media.type : "image/jpeg",
     size: media?.size ?? 1,
     width: media?.width ?? 1,
     height: media?.height ?? 1,
     ...(media?.animated && { animated: true }),
+    alt,
+    ...(missing && { missing }),
+  };
+}
+
+/** The same for the video of a part. */
+export function contentVideo({ id, alt, media }: PartImage): ContentVideo {
+  const missing = missingOf(media);
+  return {
+    id,
+    type: media?.type === "video/quicktime" ? "video/quicktime" : "video/mp4",
+    size: media?.size ?? 1,
+    width: media?.width ?? 1,
+    height: media?.height ?? 1,
+    duration: media?.duration ?? 1,
+    frameRate: media?.frameRate ?? null,
+    videoCodec: media?.videoCodec ?? "h264",
+    audioCodec: media?.audioCodec ?? null,
     alt,
     ...(missing && { missing }),
   };
@@ -171,6 +210,38 @@ export function imageNotes(
 ): string[] {
   if (images.length === 0) return [];
   const notes: string[] = [];
+  const names = (networks: Limits["network"][]) =>
+    [...new Set(networks)]
+      .sort()
+      .map((network) => networkInfo[network].label)
+      .join(" and ");
+  // A network that shows the card of a link only if it is sent one is
+  // sent the images or the video in its place: a post has one or the
+  // other. For LinkedIn the link may be in another part.
+  const noCard = limits
+    .map(({ network }) => network)
+    .filter(
+      (network) =>
+        (network === "bluesky" && hasLink) ||
+        (network === "linkedin" && (hasLink || post.joinedCard)),
+    );
+  const shows = new Set(noCard).size === 1 ? "shows" : "show";
+  const [video] = images.filter(isVideo);
+  if (video) {
+    // Nothing is made of a video for a network: what one takes, it takes
+    // as it is, and what it does not, it refuses, which `compose` says.
+    if (video.alt.trim() === "") {
+      notes.push(
+        "The video has no description. People who use a screen reader hear nothing of it.",
+      );
+    }
+    if (hasLink && noCard.length > 0) {
+      notes.push(
+        `${names(noCard)} ${shows} the video and no card for the link: a post has one or the other there.`,
+      );
+    }
+    return notes;
+  }
   const undescribed = images.filter(({ alt }) => alt.trim() === "").length;
   if (undescribed > 0) {
     notes.push(
@@ -179,24 +250,9 @@ export function imageNotes(
         : `${undescribed === images.length ? "The images have" : undescribed === 1 ? "One image has" : `${undescribed} images have`} no description. People who use a screen reader hear nothing of ${undescribed === 1 ? "it" : "them"}.`,
     );
   }
-  const names = (networks: Limits["network"][]) =>
-    [...new Set(networks)]
-      .sort()
-      .map((network) => networkInfo[network].label)
-      .join(" and ");
-  // A network that shows the card of a link only if it is sent one is
-  // sent the images in its place: a post has one or the other. Where the
-  // parts are one post, the link may be in another part.
   const joined = limits
     .map(({ network }) => network)
     .filter((network) => networkInfo[network].thread === "joined");
-  const noCard = limits
-    .map(({ network }) => network)
-    .filter(
-      (network) =>
-        (network === "bluesky" && hasLink) ||
-        (network === "linkedin" && (hasLink || post.joinedCard)),
-    );
   if (post.parts > 1 && joined.length > 0) {
     notes.push(
       `${names(joined)} ${new Set(joined).size === 1 ? "gets" : "get"} the parts as one post, with these images and those of the other parts together.`,
@@ -204,14 +260,14 @@ export function imageNotes(
   }
   if (noCard.length > 0) {
     notes.push(
-      `${names(noCard)} ${new Set(noCard).size === 1 ? "shows" : "show"} the images and no card for the link: a post has one or the other there.`,
+      `${names(noCard)} ${shows} the images and no card for the link: a post has one or the other there.`,
     );
   }
   const still = limits.filter((of) =>
     images.some(
-      ({ media }) =>
-        media?.animated &&
-        variantFor(mediaLimitsOf(of), media) !== null &&
+      (image) =>
+        image.media?.animated &&
+        variantFor(mediaLimitsOf(of), contentImage(image)) !== null &&
         !mediaLimitsOf(of).animated,
     ),
   );
@@ -222,10 +278,10 @@ export function imageNotes(
   }
   const smaller = limits.filter((of) =>
     images.some(
-      ({ media }) =>
-        media &&
-        !media.animated &&
-        variantFor(mediaLimitsOf(of), media) !== null,
+      (image) =>
+        image.media &&
+        !image.media.animated &&
+        variantFor(mediaLimitsOf(of), contentImage(image)) !== null,
     ),
   );
   if (smaller.length > 0) {
@@ -236,15 +292,29 @@ export function imageNotes(
   return notes;
 }
 
-/** What a file is, as the device reads it, or why pigy does not take it. */
+/**
+ * What a file is, as the device reads it, or why pigy does not take it:
+ * an image, or else a video. What the device says the file is decides
+ * nothing: the bytes are read, as the server reads them again.
+ */
 export async function readFile(
   file: Blob,
+): Promise<
+  { facts: ImageFacts } | { video: VideoFacts } | { refused: string }
+> {
+  const image = await readImage(file);
+  if (!("refused" in image) || image.refused !== notAnImage) return image;
+  return readVideo(file);
+}
+
+const notAnImage =
+  "is not a JPEG, PNG, WebP or GIF image, or an MP4 or QuickTime video";
+
+async function readImage(
+  file: Blob,
 ): Promise<{ facts: ImageFacts } | { refused: string }> {
-  if (file.size > maxImageBytes) {
-    return {
-      refused: `is larger than ${maxImageBytes / 1024 / 1024} MB, which is the most that pigy takes`,
-    };
-  }
+  // Larger than any image: a video, if anything.
+  if (file.size > maxImageBytes) return { refused: notAnImage };
   try {
     return { facts: await scanImage(chunksOf(file.stream())) };
   } catch (error) {
@@ -255,7 +325,7 @@ export async function readFile(
       return { refused: "could not be read" };
     switch (error.code) {
       case "not_an_image":
-        return { refused: "is not a JPEG, PNG, WebP or GIF image" };
+        return { refused: notAnImage };
       case "damaged":
         return { refused: "is damaged: it is not a complete image" };
       case "too_many_pixels":
@@ -266,8 +336,43 @@ export async function readFile(
   }
 }
 
+async function readVideo(
+  file: Blob,
+): Promise<{ video: VideoFacts } | { refused: string }> {
+  try {
+    // A video is read where its boxes are, and never whole: it can be
+    // hundreds of megabytes.
+    const { facts } = await scanVideo(blobBytes(file));
+    return { video: facts };
+  } catch (error) {
+    if (!(error instanceof VideoRefused)) {
+      return { refused: "could not be read" };
+    }
+    switch (error.code) {
+      case "not_a_video":
+        return { refused: notAnImage };
+      case "too_large":
+        return {
+          refused: `is larger than ${maxVideoBytes / 1024 / 1024} MB, which is the most that pigy takes of a video`,
+        };
+      case "damaged":
+      case "unsupported": {
+        // The words of the reader, which say what it found, without the
+        // subject that the name of the file takes.
+        const [, reason = ""] = /: (.*)\.$/.exec(error.message) ?? [];
+        return {
+          refused:
+            error.code === "damaged"
+              ? `is damaged: it is not a complete video${reason && ` (${reason})`}`
+              : `is a video that pigy does not take${reason && `: ${reason}`}`,
+        };
+      }
+    }
+  }
+}
+
 /** The types of file that the picker of the device offers. */
-export const acceptedTypes = imageTypes.join(",");
+export const acceptedTypes = [...imageTypes, ...videoTypes].join(",");
 
 type Mutate = <Name extends MutatorName>(
   name: Name,
@@ -275,24 +380,34 @@ type Mutate = <Name extends MutatorName>(
 ) => void;
 
 /**
- * Puts `files` into the part `partId`, which has `has` images: makes the
+ * Puts `files` into the part `partId`, which has `has` in it: makes the
  * row of each with what the device reads in it, puts it into the part,
  * and hands the file to the uploads of the tab. Returns what to tell the
  * person of the files that were not taken, one line for each.
+ *
+ * A part has images, up to `maxImagesPerPart`, or one video and nothing
+ * else: no network takes both in a post.
  */
 export async function attachFiles(
   files: readonly File[],
   partId: string,
-  has: number,
+  has: readonly PartImage[],
   workspaceId: string,
   mutate: Mutate,
   uploads: Uploads,
 ): Promise<string[]> {
   const refusals: string[] = [];
-  let room = maxImagesPerPart - has;
+  let images = has.filter((image) => !isVideo(image)).length;
+  let video = has.some(isVideo);
   for (const file of files) {
-    const name = file.name || "The image";
-    if (room <= 0) {
+    const name = file.name || "The file";
+    if (video) {
+      refusals.push(
+        `${name} was not added: a part with a video has nothing else in it.`,
+      );
+      continue;
+    }
+    if (images >= maxImagesPerPart) {
       refusals.push(
         `${name} was not added: a part has ${maxImagesPerPart} images at most.`,
       );
@@ -303,18 +418,35 @@ export async function attachFiles(
       refusals.push(`${name} ${read.refused}.`);
       continue;
     }
-    room -= 1;
-    const { type, width, height, animated } = read.facts;
     const mediaId = uuidv7(new Date());
-    mutate("media.create", {
-      id: mediaId,
-      name: file.name.slice(0, rowLimits.nameLength),
-      type,
-      size: file.size,
-      width,
-      height,
-      animated,
-    });
+    const fileName = file.name.slice(0, rowLimits.nameLength);
+    if ("video" in read) {
+      if (images > 0) {
+        refusals.push(
+          `${name} was not added: a part with images has no video. Put the video into a part of its own.`,
+        );
+        continue;
+      }
+      video = true;
+      mutate("media.create", {
+        id: mediaId,
+        kind: "video",
+        name: fileName,
+        ...read.video,
+      });
+    } else {
+      images += 1;
+      const { type, width, height, animated } = read.facts;
+      mutate("media.create", {
+        id: mediaId,
+        name: fileName,
+        type,
+        size: file.size,
+        width,
+        height,
+        animated,
+      });
+    }
     mutate("media.attach", {
       id: uuidv7(new Date()),
       partId,

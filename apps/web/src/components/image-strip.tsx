@@ -1,9 +1,17 @@
-import { type SandboxImage, sandboxImagePath } from "@pigy/core";
+import {
+  formatDuration,
+  mediaFilePath,
+  type SandboxImage,
+  type SandboxVideo,
+  sandboxImagePath,
+  sandboxVideoPath,
+} from "@pigy/core";
 import { useRouteContext } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import {
   fetchedUrl,
   imagesOf,
+  isVideo,
   type PartImage,
   selectPartImages,
   thumbnailUrl,
@@ -14,6 +22,13 @@ import { useSynced } from "@/sync/react";
  * Pictures in a row, for reading: the images of a post on the Sent
  * screen, and those of a post of a simulated feed. Each is fetched by the
  * page, as the owner of the workspace, and kept in its memory alone.
+ *
+ * A video is played from the address of the API where it is served, in
+ * the ranges that the player asks for: it can be hundreds of megabytes,
+ * which no page fetches to hold. The browser sends the cookie of the
+ * session with them, as with every request to the API, and nothing keeps
+ * them: the answers say `no-store`, and the service worker leaves the API
+ * alone. Nothing is fetched before somebody plays it.
  */
 
 /** The address in memory of one picture, once the page has fetched it. */
@@ -86,12 +101,83 @@ function Strip({
   );
 }
 
-/** The images of the parts `partIds` of a post of the workspace on screen. */
+/** A video, to play where it is: what it shows, and how long it plays. */
+function Video({
+  src,
+  alt,
+  duration,
+  width,
+  height,
+}: {
+  src: string;
+  alt: string;
+  duration: number | null;
+  width: number | null;
+  height: number | null;
+}) {
+  const name = alt.trim() === "" ? "Video" : `Video: ${alt}`;
+  return (
+    <figure className="my-1 flex max-w-sm flex-col gap-0.5">
+      {/* biome-ignore lint/a11y/useMediaCaption: pigy has no captions of a video to give it; what the video shows is its description, said next to it. */}
+      <video
+        src={src}
+        controls
+        // Nothing of it is fetched before somebody plays it.
+        preload="none"
+        aria-label={name}
+        width={width ?? undefined}
+        height={height ?? undefined}
+        className="h-auto max-h-64 w-full rounded border bg-muted"
+      />
+      <figcaption className="text-[0.65rem] text-muted-foreground">
+        {duration !== null && (
+          <span className="tabular-nums">{formatDuration(duration)}</span>
+        )}
+        {duration !== null && alt.trim() !== "" && " · "}
+        {alt}
+      </figcaption>
+    </figure>
+  );
+}
+
+/**
+ * The images or the videos of the parts `partIds` of a post of the
+ * workspace on screen.
+ */
 export function PostImages({ partIds }: { partIds: readonly string[] }) {
   const { workspace } = useRouteContext({ from: "/_app" });
   const all = useSynced(selectPartImages);
-  const images = partIds.flatMap((partId) => imagesOf(all, partId));
-  if (images.length === 0) return null;
+  const attached = partIds.flatMap((partId) => imagesOf(all, partId));
+  const videos = attached.filter(isVideo);
+  const images = attached.filter((image) => !isVideo(image));
+  if (attached.length === 0) return null;
+  return (
+    <>
+      {videos.map(({ id, alt, media }) =>
+        media && media.originalGoneAt === null ? (
+          <Video
+            key={id}
+            src={mediaFilePath(workspace.id, media.id, "original")}
+            alt={alt}
+            duration={media.duration}
+            width={media.width}
+            height={media.height}
+          />
+        ) : (
+          <p key={id} className="my-1 text-xs text-muted-foreground">
+            {alt.trim() === ""
+              ? "A video, which pigy no longer keeps."
+              : `A video, which pigy no longer keeps: ${alt}`}
+          </p>
+        ),
+      )}
+      {images.length > 0 && <PostPictures images={images} />}
+    </>
+  );
+}
+
+function PostPictures({ images }: { images: readonly PartImage[] }) {
+  const { workspace } = useRouteContext({ from: "/_app" });
   return (
     <Strip label="Images of the post">
       {images.map(({ id, alt, media }: PartImage) => (
@@ -106,6 +192,24 @@ export function PostImages({ partIds }: { partIds: readonly string[] }) {
         />
       ))}
     </Strip>
+  );
+}
+
+/** The video of a post on a simulated network, if it has one. */
+export function SandboxVideoPlayer({
+  video,
+}: {
+  video: SandboxVideo | null | undefined;
+}) {
+  if (!video) return null;
+  return (
+    <Video
+      src={sandboxVideoPath(video.id)}
+      alt={video.alt}
+      duration={video.duration}
+      width={video.width}
+      height={video.height}
+    />
   );
 }
 

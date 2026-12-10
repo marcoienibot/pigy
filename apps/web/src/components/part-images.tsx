@@ -1,11 +1,12 @@
 import {
+  formatDuration,
   type Limits,
   maxAltLength,
   maxImagesPerPart,
   type SyncStore,
 } from "@pigy/core";
 import { useRouteContext } from "@tanstack/react-router";
-import { ArrowLeft, ArrowRight, ImagePlus, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Film, ImagePlus, X } from "lucide-react";
 import {
   type ChangeEvent,
   useEffect,
@@ -21,6 +22,7 @@ import {
   acceptedTypes,
   attachFiles,
   imageNotes,
+  isVideo,
   type PartImage,
   selectMediaIds,
   selectUploading,
@@ -96,9 +98,9 @@ function WorkspaceUploads({
 /**
  * Puts files into a part, as the editor does for files that were chosen,
  * dropped or pasted, and tells the person of the ones that were not
- * taken.
+ * taken. `has` is what the part has in it already.
  */
-export function useAttach(partId: string, has: number) {
+export function useAttach(partId: string, has: readonly PartImage[]) {
   const { workspace } = useRouteContext({ from: "/_app" });
   const uploads = useUploads();
   const mutate = useMutate();
@@ -116,10 +118,13 @@ export function useAttach(partId: string, has: number) {
   });
 }
 
-/** The image files among what was dropped or pasted. */
+/**
+ * The files among what was dropped or pasted that may be images or
+ * videos: what each is, is read from its bytes.
+ */
 export function filesOf(transfer: DataTransfer | null): File[] {
-  return [...(transfer?.files ?? [])].filter((file) =>
-    file.type.startsWith("image/"),
+  return [...(transfer?.files ?? [])].filter(
+    (file) => file.type.startsWith("image/") || file.type.startsWith("video/"),
   );
 }
 
@@ -132,11 +137,13 @@ export function filesOf(transfer: DataTransfer | null): File[] {
  */
 function usePicture(image: PartImage, uploads: Uploads): string | undefined {
   const { workspace } = useRouteContext({ from: "/_app" });
+  // A video has no picture: its tile says how long it plays.
+  const video = isVideo(image);
   const local = useSyncExternalStore(uploads.subscribe, () =>
-    image.media ? uploads.url(image.media.id) : undefined,
+    image.media && !video ? uploads.url(image.media.id) : undefined,
   );
   const [fetched, setFetched] = useState<string>();
-  const ready = image.media?.status === "ready";
+  const ready = image.media?.status === "ready" && !video;
   const mediaId = image.media?.id;
   useEffect(() => {
     if (!ready || !mediaId) return;
@@ -205,7 +212,9 @@ function Tile({
   const picture = usePicture(image, uploads);
   const status = useStatus(image, uploads);
   const failed = image.media?.status === "failed" || !image.media;
-  const name = `image ${index + 1} of ${label}`;
+  const video = isVideo(image);
+  const name = video ? `video of ${label}` : `image ${index + 1} of ${label}`;
+  const duration = video ? image.media?.duration : null;
   return (
     <li
       data-image={image.id}
@@ -216,6 +225,17 @@ function Tile({
           // Described by the field next to it, which is where the
           // description is written.
           <img src={picture} alt="" className="size-full object-cover" />
+        )}
+        {video && (
+          <span className="flex size-full flex-col items-center justify-center gap-0.5 text-muted-foreground">
+            <Film aria-hidden="true" className="size-6" />
+            {duration != null && (
+              <span className="text-xs tabular-nums">
+                <span className="sr-only">Plays </span>
+                {formatDuration(duration)}
+              </span>
+            )}
+          </span>
         )}
         {status && (
           <span
@@ -232,7 +252,7 @@ function Tile({
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <textarea
           aria-label={`Description of ${name}`}
-          placeholder="Describe the image for people who cannot see it"
+          placeholder={`Describe the ${video ? "video" : "image"} for people who cannot see it`}
           value={image.alt}
           maxLength={maxAltLength}
           rows={2}
@@ -242,24 +262,29 @@ function Tile({
           }
         />
         <div className="flex items-center justify-end gap-0.5">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`Move ${name} earlier`}
-            disabled={index === 0}
-            onClick={() => onMove(-1)}
-          >
-            <ArrowLeft aria-hidden="true" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`Move ${name} later`}
-            disabled={index === count - 1}
-            onClick={() => onMove(1)}
-          >
-            <ArrowRight aria-hidden="true" />
-          </Button>
+          {/* A video is alone in its part: it has no place to move to. */}
+          {!video && (
+            <>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Move ${name} earlier`}
+                disabled={index === 0}
+                onClick={() => onMove(-1)}
+              >
+                <ArrowLeft aria-hidden="true" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Move ${name} later`}
+                disabled={index === count - 1}
+                onClick={() => onMove(1)}
+              >
+                <ArrowRight aria-hidden="true" />
+              </Button>
+            </>
+          )}
           <Button
             variant="ghost"
             size="icon-sm"
@@ -275,10 +300,10 @@ function Tile({
 }
 
 /**
- * The images of a part in the editor: each with its picture, where its
- * upload stands, its description, and the buttons that move and remove
- * it, and under them the button that adds more, with what the editor has
- * to say about them.
+ * The images of a part in the editor, or its video: each with its
+ * picture, or how long the video plays, where its upload stands, its
+ * description, and the buttons that move and remove it, and under them
+ * the button that adds more, with what the editor has to say about them.
  */
 export function PartImagesField({
   partId,
@@ -305,10 +330,11 @@ export function PartImagesField({
   joinedCard: boolean;
 }) {
   const mutate = useMutate();
-  const attach = useAttach(partId, images.length);
+  const attach = useAttach(partId, images);
   const input = useRef<HTMLInputElement>(null);
   const notes = imageNotes(images, limits, hasLink, { parts, joinedCard });
-  const full = images.length >= maxImagesPerPart;
+  const video = images.some(isVideo);
+  const full = video || images.length >= maxImagesPerPart;
 
   const choose = (event: ChangeEvent<HTMLInputElement>) => {
     const files = [...(event.target.files ?? [])];
@@ -331,7 +357,10 @@ export function PartImagesField({
   return (
     <div className="flex flex-col gap-2 px-4 pb-1 md:px-6">
       {images.length > 0 && (
-        <ul aria-label={`Images of ${label}`} className="flex flex-wrap gap-2">
+        <ul
+          aria-label={video ? `Video of ${label}` : `Images of ${label}`}
+          className="flex flex-wrap gap-2"
+        >
           {images.map((image, index) => (
             <Tile
               key={image.id}
@@ -361,7 +390,7 @@ export function PartImagesField({
           accept={acceptedTypes}
           multiple
           hidden
-          aria-label={`Image files for ${label}`}
+          aria-label={`Image or video files for ${label}`}
           onChange={choose}
         />
         <Button
@@ -371,11 +400,13 @@ export function PartImagesField({
           onClick={() => input.current?.click()}
         >
           <ImagePlus aria-hidden="true" />
-          {images.length === 0 ? "Add images" : "Add more"}
+          {images.length === 0 ? "Add images or a video" : "Add more"}
         </Button>
         {full && (
           <span className="text-xs text-muted-foreground">
-            A part has {maxImagesPerPart} images at most.
+            {video
+              ? "A part with a video has nothing else in it."
+              : `A part has ${maxImagesPerPart} images at most.`}
           </span>
         )}
       </div>

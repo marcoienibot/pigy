@@ -1275,7 +1275,7 @@ const PartField = memo(function PartField({
 }) {
   const { text } = part;
   // Files that are pasted into the text or dropped on the part.
-  const attach = useAttach(part.id, images.length);
+  const attach = useAttach(part.id, images);
   const limits = useMemo(() => gauges.map((gauge) => gauge.limits), [gauges]);
   const { workspace } = Route.useRouteContext();
   const field = useRef<HTMLTextAreaElement>(null);

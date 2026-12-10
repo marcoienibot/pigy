@@ -50,7 +50,7 @@ async function choose(
   files: ReturnType<typeof file>[],
   of = "the post",
 ) {
-  await page.getByLabel(`Image files for ${of}`).setInputFiles(files);
+  await page.getByLabel(`Image or video files for ${of}`).setInputFiles(files);
 }
 
 /** The descriptions of the images of the part, in the order they are shown in. */
@@ -133,7 +133,8 @@ test("a file that is no image is not taken, and a part takes four images", async
   ]);
   await expect(
     page.getByRole("listitem").filter({
-      hasText: "script.png is not a JPEG, PNG, WebP or GIF image.",
+      hasText:
+        "script.png is not a JPEG, PNG, WebP or GIF image, or an MP4 or QuickTime video.",
     }),
   ).toBeVisible();
   await expect(

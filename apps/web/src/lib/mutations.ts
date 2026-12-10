@@ -30,10 +30,10 @@ const refused: Record<MutatorName, string> = {
   "target.retry": "A post was not sent again",
   "notification.read": "A notification was not marked as read",
   "notification.dismiss": "A notification was not dismissed",
-  "media.create": "An image was not added",
-  "media.attach": "An image was not added to a draft",
-  "media.setAlt": "The description of an image was not saved",
-  "media.detach": "An image was not removed from a draft",
+  "media.create": "An image or a video was not added",
+  "media.attach": "An image or a video was not added to a draft",
+  "media.setAlt": "The description of an image or a video was not saved",
+  "media.detach": "An image or a video was not removed from a draft",
   "media.move": "An image was not moved",
   // Only the server runs the ones below, so no copy holds one that the app
   // made. They are named all the same: the list is of every mutator.
@@ -50,10 +50,10 @@ const refused: Record<MutatorName, string> = {
   "target.halt": "A post that waited its turn was not stopped",
   "channel.warnOfExpiry": "A reminder was not added",
   "notification.prune": "Old notifications were not removed",
-  "media.ready": "An uploaded image was not recorded",
+  "media.ready": "An uploaded image or video was not recorded",
   "media.fail": "A failed upload was not recorded",
-  "media.expire": "An old image was not let go of",
-  "media.delete": "An unused image was not removed",
+  "media.expire": "An old image or video was not let go of",
+  "media.delete": "An unused image or video was not removed",
 };
 
 /** What to call a refused change that was made by the mutator `name`. */

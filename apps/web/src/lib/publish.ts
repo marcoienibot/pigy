@@ -1,5 +1,6 @@
 import {
   type ContentImage,
+  type ContentVideo,
   countCharacters,
   inReadingOrder,
   joinLinkedInParts,
@@ -55,8 +56,14 @@ type Text = {
   readonly id?: string;
 };
 
-/** The images of the parts of a draft, as `validateContent` judges them. */
-export type ContentImages = ReadonlyMap<string, readonly ContentImage[]>;
+/**
+ * The images of the parts of a draft, or the video of a part, as
+ * `validateContent` judges them.
+ */
+export type ContentImages = ReadonlyMap<
+  string,
+  readonly (ContentImage | ContentVideo)[]
+>;
 
 const noImages: ContentImages = new Map();
 
@@ -178,7 +185,7 @@ export function compose(
   channels: readonly Channel[],
   chosen: ReadonlySet<string>,
   own: ReadonlyMap<string, readonly Text[]> = noOwnTexts,
-  /** The images of the parts that have some, by the ID of the part. */
+  /** The images or the video of the parts that have some, by the ID of the part. */
   images: ContentImages = noImages,
 ): Composer {
   const imagesOf = ({ id }: Text) => (id && images.get(id)) || [];
@@ -206,10 +213,18 @@ export function compose(
     if (channel.limits !== null) {
       for (const issue of validateContent(channel.limits, {
         parts: gets.map((part) => {
-          const media = imagesOf(part);
-          return media.length > 0
-            ? { text: part.text, media: [...media] }
-            : { text: part.text };
+          const attached = imagesOf(part);
+          const media = attached.filter(
+            (item): item is ContentImage => !("duration" in item),
+          );
+          const video = attached.find(
+            (item): item is ContentVideo => "duration" in item,
+          );
+          return {
+            text: part.text,
+            ...(media.length > 0 && { media }),
+            ...(video && { video }),
+          };
         }),
       })) {
         if (issue.code !== "empty") refuses.push(issue.message);

@@ -27,6 +27,11 @@
 #   networks: every Mastodon server and every server of a Bluesky account
 #   is a host of its own, which nobody can list. A network sees that its
 #   picture was loaded, and gets no referrer with it.
+# - media-src: the app's own. A video is played from the address of the
+#   API where it is served to its owner, in the ranges that the player
+#   asks for, with the cookie of the session: a page does not fetch a
+#   video of hundreds of megabytes to hold it. The answers say no-store,
+#   and the service worker leaves the API alone.
 # - connect-src: the API and the sync socket, which 'self' covers as wss.
 # - worker-src and manifest-src: the service worker and the manifest.
 # - form-action: none. No form of the app is sent by the browser. Signing
@@ -40,7 +45,7 @@
 #   Firefox has report-uri alone. The report is the browser's, and no
 #   directive of the policy is asked about it.
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'self' {{inline-scripts}}; style-src 'self' {{injected-styles}}; img-src 'self' blob: https:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; report-to csp; report-uri /api/policy-reports
+  Content-Security-Policy: default-src 'none'; script-src 'self' {{inline-scripts}}; style-src 'self' {{injected-styles}}; img-src 'self' blob: https:; media-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; report-to csp; report-uri /api/policy-reports
   Reporting-Endpoints: csp="/api/policy-reports"
   X-Content-Type-Options: nosniff
   # A full address within pigy, where the Worker reads the origin of a

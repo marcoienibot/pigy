@@ -1,9 +1,15 @@
-import { limitsSchema, type MutatorName, maxImagesPerPart } from "@pigy/core";
-import { jpegFile, pngFile } from "@pigy/core/test-images";
+import {
+  defaultVideoLimits,
+  limitsSchema,
+  type MutatorName,
+  maxImagesPerPart,
+} from "@pigy/core";
+import { jpegFile, pngFile, videoFile } from "@pigy/core/test-images";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   attachFiles,
   contentImage,
+  contentImagesOf,
   fetchedBytes,
   fetchedUrl,
   imageNotes,
@@ -270,7 +276,8 @@ describe("attaching files", () => {
       }),
     });
     expect(await readFile(new Blob(["<svg/>"]))).toEqual({
-      refused: "is not a JPEG, PNG, WebP or GIF image",
+      refused:
+        "is not a JPEG, PNG, WebP or GIF image, or an MP4 or QuickTime video",
     });
   });
 
@@ -284,13 +291,13 @@ describe("attaching files", () => {
         file(await pngFile(4, 4), "icon.png"),
       ],
       "part",
-      0,
+      [],
       "workspace",
       (name, args) => made.push([name, args as Record<string, unknown>]),
       uploads(),
     );
     expect(refusals).toEqual([
-      "script.jpg is not a JPEG, PNG, WebP or GIF image.",
+      "script.jpg is not a JPEG, PNG, WebP or GIF image, or an MP4 or QuickTime video.",
     ]);
     expect(made.map(([name]) => name)).toEqual([
       "media.create",
@@ -329,7 +336,7 @@ describe("attaching files", () => {
     const refusals = await attachFiles(
       [unreadable, file(await pngFile(4, 4), "icon.png")],
       "part",
-      0,
+      [],
       "workspace",
       (name) => made.push(name),
       uploads(),
@@ -344,7 +351,11 @@ describe("attaching files", () => {
     const refusals = await attachFiles(
       [file(png, "a.png"), file(png, "b.png"), file(png, "c.png")],
       "part",
-      maxImagesPerPart - 2,
+      Array.from({ length: maxImagesPerPart - 2 }, () => ({
+        id: "x",
+        alt: "",
+        media: media(),
+      })),
       "workspace",
       (name) => made.push(name),
       uploads(),
@@ -389,5 +400,178 @@ describe("fetched pictures", () => {
     // A picture that went is fetched again when it is drawn anew.
     expect(await fetchedUrl(path(1))).not.toBe(urls[1]);
     expect(fetches).toBe(6);
+  });
+});
+
+describe("videos", () => {
+  const uploads = () =>
+    new Uploads({
+      // Never answered: these tests are about what is asked of the copy.
+      api: () => new Promise(() => {}),
+      files: memoryFiles(),
+      schedule: () => () => {},
+    });
+  const file = (bytes: Uint8Array, name: string) =>
+    new File([bytes as Uint8Array<ArrayBuffer>], name);
+  const aVideo = (fields = {}, alt = "Waves") => ({
+    id: "v",
+    alt,
+    media: media({
+      kind: "video",
+      type: "video/mp4",
+      size: 2_000_000,
+      width: 1280,
+      height: 720,
+      animated: false,
+      duration: 12_000,
+      frameRate: 30,
+      videoCodec: "h264",
+      audioCodec: "aac",
+      ...fields,
+    }),
+  });
+
+  it("reads a video from its bytes, wherever it says it is, and says what is wrong with one that it does not take", async () => {
+    // Named an image: what it is, is read.
+    expect(
+      await readFile(
+        file(videoFile({ width: 640, height: 360, frames: 60 }), "clip.png"),
+      ),
+    ).toEqual({
+      video: expect.objectContaining({
+        type: "video/mp4",
+        width: 640,
+        height: 360,
+        duration: 2000,
+        videoCodec: "h264",
+        audioCodec: "aac",
+      }),
+    });
+    expect(
+      await readFile(file(videoFile({ brand: "qt  " }), "clip.mov")),
+    ).toMatchObject({ video: { type: "video/quicktime" } });
+    // A video whose movie header, at its end, is cut off.
+    const whole = videoFile();
+    expect(
+      await readFile(file(whole.subarray(0, whole.length - 100), "cut.mp4")),
+    ).toEqual({
+      refused: expect.stringMatching(/^is damaged: it is not a complete video/),
+    });
+    // A picture that pigy does not play.
+    expect(
+      await readFile(file(videoFile({ videoFormat: "mp4v" }), "old.mp4")),
+    ).toEqual({
+      refused: expect.stringMatching(/^is a video that pigy does not take: /),
+    });
+  });
+
+  it("puts one video into a part that has nothing else, and nothing into a part with a video", async () => {
+    const made: [MutatorName, Record<string, unknown>][] = [];
+    const clip = videoFile({ width: 640, height: 360 });
+    const refusals = await attachFiles(
+      [
+        file(clip, "one.mp4"),
+        file(clip, "two.mp4"),
+        file(jpegFile(5, 5), "a.jpg"),
+      ],
+      "part",
+      [],
+      "workspace",
+      (name, args) => made.push([name, args as Record<string, unknown>]),
+      uploads(),
+    );
+    expect(made.map(([name]) => name)).toEqual([
+      "media.create",
+      "media.attach",
+    ]);
+    // The row says what the device read: the server reads it again.
+    expect(made[0]?.[1]).toMatchObject({
+      kind: "video",
+      name: "one.mp4",
+      type: "video/mp4",
+      size: clip.length,
+      width: 640,
+      height: 360,
+      duration: 1000,
+    });
+    expect(refusals).toEqual([
+      "two.mp4 was not added: a part with a video has nothing else in it.",
+      "a.jpg was not added: a part with a video has nothing else in it.",
+    ]);
+  });
+
+  it("puts no video into a part with images", async () => {
+    const made: MutatorName[] = [];
+    const refusals = await attachFiles(
+      [file(videoFile(), "clip.mp4")],
+      "part",
+      [{ id: "x", alt: "", media: media() }],
+      "workspace",
+      (name) => made.push(name),
+      uploads(),
+    );
+    expect(made).toEqual([]);
+    expect(refusals).toEqual([
+      "clip.mp4 was not added: a part with images has no video. Put the video into a part of its own.",
+    ]);
+  });
+
+  it("judges the video of a part by what each account takes of a video, and by whether it is there", () => {
+    const draft = post();
+    const text = part(draft.id, { text: "A pier" });
+    const mastodon = channel({ limits: mastodonLimits });
+    const bluesky = channel({ network: "bluesky", limits: blueskyLimits });
+    const linkedin = channel({
+      network: "linkedin",
+      limits: { network: "linkedin", maxCharacters: 3000 },
+    });
+    const composed = (video: ReturnType<typeof aVideo>) =>
+      compose(
+        [text],
+        [mastodon, bluesky, linkedin],
+        new Set([mastodon.id, bluesky.id, linkedin.id]),
+        undefined,
+        contentImagesOf(new Map([[text.id, [video]]])),
+      );
+    // Four minutes: more than Bluesky plays, less than Mastodon's limit.
+    const long = composed(
+      aVideo({ duration: defaultVideoLimits.bluesky.maxDuration + 60_000 }),
+    );
+    expect(long.blocked).toBe("refused");
+    const [ofMastodon, ofBluesky, ofLinkedIn] = long.choices;
+    expect(ofMastodon?.refuses).toEqual([]);
+    expect(ofBluesky?.refuses).toEqual([
+      "The video of the post plays 4:00, and Bluesky takes 3:00 at most.",
+    ]);
+    expect(ofLinkedIn?.refuses).toEqual([
+      "pigy does not publish videos to LinkedIn yet. Leave this account out, or give it a text of its own without the video.",
+    ]);
+    const uploading = composed(aVideo({ status: "uploading" }));
+    expect(uploading.choices[0]?.refuses.join(" ")).toContain(
+      "is still being uploaded",
+    );
+    // A part that is a video needs no text.
+    const alone = compose(
+      [{ ...text, text: "" }],
+      [mastodon],
+      new Set([mastodon.id]),
+      undefined,
+      contentImagesOf(new Map([[text.id, [aVideo()]]])),
+    );
+    expect(alone).toMatchObject({ blocked: null, emptyParts: [] });
+  });
+
+  it("reminds of a video without a description, and says where the card of a link gives way to it", () => {
+    expect(imageNotes([aVideo()], [mastodonLimits], false)).toEqual([]);
+    expect(
+      imageNotes([aVideo({}, "")], [blueskyLimits, mastodonLimits], true),
+    ).toEqual([
+      "The video has no description. People who use a screen reader hear nothing of it.",
+      "Bluesky shows the video and no card for the link: a post has one or the other there.",
+    ]);
+    // Nothing is made smaller of a video, however large.
+    expect(
+      imageNotes([aVideo({ size: 90_000_000 })], [blueskyLimits], false),
+    ).toEqual([]);
   });
 });
