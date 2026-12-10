@@ -765,6 +765,25 @@ export function workspaceObject(
     }
 
     /**
+     * Before a mutation of the object's own that comes after a wait, for
+     * a network, the platform or the bucket: reads in D1 again whether the
+     * workspace is frozen, `#frozen`, if a scheduled post is due by then.
+     * Every mutation takes up the posts that are due, `run` of the store,
+     * by what the object holds of the freeze, and the workspace can have
+     * been frozen during the wait, with a word of it that was lost: the
+     * post would be taken up, and its delivery ended at once as not sent,
+     * where it waits for the thaw in a frozen workspace. What the mutation
+     * stores is stored all the same, frozen or not: a renewal has spent
+     * the access that it began with, and a read of stats is over. With no
+     * post due, nothing is asked of D1: that is the rule, and costs
+     * nothing.
+     */
+    async #beforeOwnChange(): Promise<void> {
+      const dueAt = this.#store.nextDueAt;
+      if (dueAt !== null && dueAt <= now().getTime()) await this.#frozen();
+    }
+
+    /**
      * Goes by what D1 says of the workspace: frozen since `frozenAt`, or
      * not, with null.
      *
@@ -1012,6 +1031,8 @@ export function workspaceObject(
      * within a week, and removing what is old.
      */
     async #keepInbox(): Promise<void> {
+      // The renewals before it wait for their networks.
+      await this.#beforeOwnChange();
       const from = this.#store.seq;
       try {
         this.#store.warnOfExpiry(now().getTime());
@@ -1062,6 +1083,15 @@ export function workspaceObject(
       const { id: workspaceId } = this.#store.identity;
       const bucket = this.env.MEDIA;
       const due = this.#store.mediaDue(now().getTime());
+      // Each claim is a mutation, and the bucket is waited for between
+      // two of them.
+      const claim = async (
+        kind: Parameters<WorkspaceStore["claimMedia"]>[0],
+        id: string,
+      ) => {
+        await this.#beforeOwnChange();
+        return this.#store.claimMedia(kind, id, now().getTime());
+      };
       const each = async (
         images: DueMedia[],
         look: (
@@ -1128,11 +1158,7 @@ export function workspaceObject(
         return true;
       };
       await each(due.abandoned, async (image, keys) => {
-        const claimed = this.#store.claimMedia(
-          "abandoned",
-          image.id,
-          now().getTime(),
-        );
+        const claimed = await claim("abandoned", image.id);
         if (claimed?.done !== "given up") return;
         await drop(image.id, claimed.uploadId, keys.upload);
         // A file that the parts made, by a completion that did not get
@@ -1142,39 +1168,23 @@ export function workspaceObject(
       await each(due.unaborted, async (image, keys) => {
         if (!(await drop(image.id, image.uploadId, keys.upload))) return;
         // One in no part waited for this.
-        const claimed = this.#store.claimMedia(
-          "unattached",
-          image.id,
-          now().getTime(),
-        );
+        const claimed = await claim("unattached", image.id);
         if (claimed?.done === "deleted") {
           await deleteUnder(bucket, keys.prefix);
         }
       });
       await each(due.unattached, async (image, keys) => {
-        let claimed = this.#store.claimMedia(
-          "unattached",
-          image.id,
-          now().getTime(),
-        );
+        let claimed = await claim("unattached", image.id);
         if (claimed?.done === "given up") {
           if (!(await drop(image.id, claimed.uploadId, keys.upload))) return;
-          claimed = this.#store.claimMedia(
-            "unattached",
-            image.id,
-            now().getTime(),
-          );
+          claimed = await claim("unattached", image.id);
         }
         if (claimed?.done === "deleted") {
           await deleteUnder(bucket, keys.prefix);
         }
       });
       await each(due.outlived, async (image, keys) => {
-        const claimed = this.#store.claimMedia(
-          "outlived",
-          image.id,
-          now().getTime(),
-        );
+        const claimed = await claim("outlived", image.id);
         if (claimed?.done !== "expired") return;
         // And the file as the device sent it, with what the camera wrote
         // next to the picture: the completion deletes it, and leaves it
@@ -1426,6 +1436,8 @@ export function workspaceObject(
           workspace,
           channel,
         );
+        // What came of it is stored by a mutation, after the wait.
+        await this.#beforeOwnChange();
         const from = this.#store.seq;
         try {
           switch (renewal.kind) {
@@ -1682,6 +1694,8 @@ export function workspaceObject(
           workspace,
           due,
         );
+        // What came of it is stored by a mutation, after the wait.
+        await this.#beforeOwnChange();
         // The account was connected again, or disconnected, while its
         // network was asked: what the read found is of the access
         // before, which a new connection can have made good, as the
@@ -1878,6 +1892,8 @@ export function workspaceObject(
           continue;
         }
         if (!over) continue;
+        // It is ended by a mutation, after the wait for the platform.
+        await this.#beforeOwnChange();
         const from = this.#store.seq;
         const ended = this.#store.endDelivery(
           {

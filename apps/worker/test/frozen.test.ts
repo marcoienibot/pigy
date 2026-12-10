@@ -38,6 +38,7 @@ import {
 import {
   connectAccount,
   ended,
+  follow,
   gate,
   patience,
   postStatus,
@@ -130,6 +131,22 @@ const inboxOf = (workspaceId: string) =>
       .exec<{ id: string; kind: string }>("select id, kind from notification")
       .toArray(),
   );
+
+/** Whether `request` reads a status on Mastodon, as a read of stats does. */
+const readsStatus = (request: string) =>
+  request.startsWith(`GET https://${realMastodonDomain}/api/v1/statuses/`) &&
+  /\/statuses\/\d+$/.test(request);
+
+/** When a workspace reads the stats of a delivery next. */
+const nextReadOf = (workspaceId: string, targetId: string) =>
+  runInDurableObject(objectOf(workspaceId), (_, state) =>
+    state.storage.sql
+      .exec<{ metrics_at: number | null }>(
+        "select metrics_at from post_target where id = ?",
+        targetId,
+      )
+      .one(),
+  ).then(({ metrics_at }) => metrics_at);
 
 /** Has the object of a workspace look after it now, as its alarm does. */
 const look = async (workspaceId: string) => {
@@ -539,20 +556,7 @@ it("ends a delivery with an image that waits its turn at the freeze as any other
 });
 
 it("reads no stats once the workspace is frozen, and stops a pass under way before its next read, also where the object was not told", async () => {
-  const readsStatus = (request: string) =>
-    request.startsWith(`GET https://${realMastodonDomain}/api/v1/statuses/`) &&
-    /\/statuses\/\d+$/.test(request);
   const reads = () => test.network.requests.filter(readsStatus).length;
-  /** When a workspace reads the stats of a delivery next. */
-  const nextReadOf = (workspaceId: string, targetId: string) =>
-    runInDurableObject(objectOf(workspaceId), (_, state) =>
-      state.storage.sql
-        .exec<{ metrics_at: number | null }>(
-          "select metrics_at from post_target where id = ?",
-          targetId,
-        )
-        .one(),
-    ).then(({ metrics_at }) => metrics_at);
   const held = gate(readsStatus);
   const { test, browser, workspaces } = await started({
     interceptNetwork: held.intercept,
@@ -734,6 +738,104 @@ it("renews no further access once the workspace is frozen in the middle of renew
     (request, index) => asked(test, request) > (before[index] ?? 0),
   );
   expect(renewed).toHaveLength(1);
+  expect(await frozenInObject(live)).not.toBeNull();
+});
+
+it("takes up no post that comes due while an access is renewed, when the workspace is frozen meanwhile and the object was not told", async () => {
+  const held = gate((request) => request.startsWith(threadsRefresh));
+  const { test, client, memberWorkspaces, postId } = await memberWithChannel({
+    interceptNetwork: held.intercept,
+  });
+  const live = memberWorkspaces.live;
+  // The access is due to be renewed a week after it was issued, and the
+  // post a minute after the alarm that renews it.
+  const renewing = test.clock.time.getTime() + week + minute;
+  client.mutate("post.schedule", { id: postId, dueAt: renewing + minute });
+  expect((await client.patch()).rejected).toEqual([]);
+  test.clock.time = new Date(renewing);
+  held.close();
+
+  const alarm = look(live);
+  // The renewal waits for its network. Meanwhile the access of the person
+  // ends, with a word of it to the object that is lost, and the time of
+  // the post comes.
+  await held.reached();
+  await freezeInD1(test, live);
+  test.advance(2 * minute);
+  held.open();
+  await alarm;
+
+  // What the renewal brought is stored by a mutation, which takes up the
+  // posts that are due: the object asked D1 first, and the post waits for
+  // the thaw. By what the object knew before the wait, it would have been
+  // taken up, and its delivery ended at once as not sent.
+  expect(asked(test, threadsRefresh)).toBe(1);
+  expect(await postIn(live, postId)).toEqual({
+    status: "scheduled",
+    held_at: null,
+  });
+  expect(await frozenInObject(live)).not.toBeNull();
+  expect(asked(test, threadsPublish)).toBe(0);
+});
+
+it("takes up no post that comes due while the stats of a delivery are read, when the workspace is frozen meanwhile and the object was not told", async () => {
+  const held = gate(readsStatus);
+  const { test, browser, workspaces } = await started({
+    interceptNetwork: held.intercept,
+  });
+  const live = workspaces.live;
+  const channelId = await connectAccount(test, browser, live);
+  const client = new SyncClient();
+  await client.connect(browser, live);
+  const sent = await writeDraft(client, live, "Sent");
+  const [targetId = ""] = await publishTo(client, sent.postId, channelId);
+  expect((await ended(client, sent.postId)).status).toBe("sent");
+  // The stats are read at once, and reach the client by themselves: once
+  // they are there, the next patch that it reads is the answer to what it
+  // asks for. They are read next ten minutes later.
+  await follow(client, () =>
+    client.table("metric").some(({ id }) => id === targetId),
+  );
+  const nextRead = (await nextReadOf(live, targetId)) ?? 0;
+  expect(nextRead).toBeGreaterThan(test.clock.time.getTime());
+  const later = await writeDraft(client, live, "Later");
+  client.send({
+    type: "mutate",
+    mutations: [
+      client.mutation("target.add", {
+        id: newId(),
+        postId: later.postId,
+        channelId,
+      }),
+      client.mutation("post.schedule", {
+        id: later.postId,
+        dueAt: nextRead + minute,
+      }),
+    ],
+  });
+  expect((await client.patch()).rejected).toEqual([]);
+  test.clock.time = new Date(nextRead);
+  held.close();
+
+  const alarm = look(live);
+  // The read waits for its network. Meanwhile the access of the person
+  // ends, with a word of it to the object that is lost, and the time of
+  // the post comes.
+  await held.reached();
+  await freezeInD1(test, live);
+  test.advance(2 * minute);
+  held.open();
+  await alarm;
+
+  // What the read found is stored by a mutation, which takes up the posts
+  // that are due: the object asked D1 first, and the post waits for the
+  // thaw.
+  expect(test.network.requests.filter(readsStatus)).toHaveLength(2);
+  expect(await nextReadOf(live, targetId)).toBeGreaterThan(nextRead);
+  expect(await postIn(live, later.postId)).toEqual({
+    status: "scheduled",
+    held_at: null,
+  });
   expect(await frozenInObject(live)).not.toBeNull();
 });
 
