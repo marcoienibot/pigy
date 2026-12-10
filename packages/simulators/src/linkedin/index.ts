@@ -8,6 +8,7 @@ import {
 import { createPost, deletePost, userinfo } from "./api.ts";
 import { apiError, html } from "./http.ts";
 import {
+  imageStatus,
   initializeUpload,
   readImage,
   uploadBytes,
@@ -66,13 +67,12 @@ export const linkedInFaultKinds = [
 /**
  * The requests that a fault can strike: exchanging a code for a token,
  * asking whose token it is, posting, uploading an image, which is making
- * it and putting its bytes there, asking how an image stands, deleting a
- * post, and giving a token back.
+ * it and putting its bytes there, deleting a post, and giving a token
+ * back.
  */
 export const linkedInOperations = [
   "publish",
   "upload",
-  "image",
   "account",
   "token",
   "delete",
@@ -112,6 +112,13 @@ export type LinkedInSimulator = {
   setRedirectUris(clientId: string, redirectUris: string[]): void;
   /** Adds a member, for somebody to connect as. */
   addMember(name: string): LinkedInMember;
+  /**
+   * How LinkedIn has the image `urn`: `WAITING_UPLOAD`, `PROCESSING`,
+   * `AVAILABLE` or `PROCESSING_FAILED`, or undefined for one that it does
+   * not have. What an application with pigy's permissions cannot ask, for
+   * a test to look at.
+   */
+  imageStatus(urn: string): string | undefined;
   /** Arms a fault, which strikes the next request it applies to. */
   arm(fault: LinkedInFault): void;
 };
@@ -220,21 +227,10 @@ export function createLinkedInSimulator(world: SimWorld): LinkedInSimulator {
         run: (member) => initializeUpload(state, request, member),
       };
     }
-    const image = /^\/rest\/images\/([^/]+)$/.exec(path)?.[1];
-    if (image !== undefined && method === "GET") {
-      const id = urnIn(image);
-      if (!id || !/^urn:li:image:[A-Za-z0-9_-]+$/.test(id)) {
-        return apiError(
-          400,
-          "The ID of an image in an address is its URN, URL-encoded",
-        );
-      }
-      return {
-        operation: "image",
-        scopes: ["w_member_social"],
-        versioned: true,
-        run: (member) => readImage(state, id, member),
-      };
+    if (method === "GET" && /^\/rest\/images\/[^/]+$/.test(path)) {
+      // How an image stands takes a permission that no application of
+      // this world has: `readImage`.
+      return readImage();
     }
     const encoded = /^\/rest\/posts\/([^/]+)$/.exec(path)?.[1];
     if (encoded === undefined) return null;
@@ -502,6 +498,8 @@ export function createLinkedInSimulator(world: SimWorld): LinkedInSimulator {
       state.members.put(member.id, member);
       return member;
     },
+
+    imageStatus: (urn) => imageStatus(state, urn),
 
     arm({ kind, operation }) {
       // Checked here as well as by the types: the sandbox passes on what a

@@ -32,9 +32,9 @@ import { littleText } from "./text.ts";
  * API", "Little Text Format" and "Error Handling". It was written without
  * access to those pages, from what its author knew of them, and nothing
  * of it has met the real LinkedIn: what had to be assumed is marked GUESS,
- * and PLAN.md section 19 lists what a first run has to settle. Text only
- * so far, with its hashtags marked and its first link previewed, and
- * members only: no media, and no pages of organizations.
+ * and PLAN.md section 19 lists what a first run has to settle. Text and
+ * images, "Images API" too, with its hashtags marked and its first link
+ * previewed, and members only: no videos, and no pages of organizations.
  *
  * LinkedIn differs from the other networks in three ways that shape this
  * file:
@@ -108,10 +108,15 @@ const notesSchema = z.strictObject({
    */
   images: z.array(z.string().regex(imageUrn)),
   /**
-   * How often in a row the step that posts found an image that LinkedIn
-   * was still working on.
+   * How often in a row LinkedIn refused the post for one of its images,
+   * which it may still be working on.
    */
   waits: z.number().int().nonnegative(),
+  /**
+   * How often the images were uploaded anew because LinkedIn went on
+   * refusing the post for one of them: `maxRestarts` at most.
+   */
+  restarts: z.number().int().nonnegative(),
 });
 
 type Notes = z.infer<typeof notesSchema>;
@@ -119,7 +124,9 @@ type Notes = z.infer<typeof notesSchema>;
 /** The notes of a progress, or undefined if they are not the adapter's. */
 function notesOf(state: Json | undefined): Notes | undefined {
   // Progress from before pigy posted images to LinkedIn has none.
-  if (state === null || state === undefined) return { images: [], waits: 0 };
+  if (state === null || state === undefined) {
+    return { images: [], waits: 0, restarts: 0 };
+  }
   return notesSchema.safeParse(state).data;
 }
 
@@ -155,14 +162,14 @@ const initializedSchema = z.object({
   }),
 });
 
-/** How an image stands: `WAITING_UPLOAD`, `PROCESSING`, `AVAILABLE`, `PROCESSING_FAILED`. */
-const imageStatusSchema = z.object({ status: z.string() });
-
 const authorizationHost = "www.linkedin.com";
 const apiHost = "api.linkedin.com";
 
 // What pigy asks a member for: who they are, and to post for them.
-// `w_member_social` covers the media of a post too.
+// `w_member_social` covers the upload of an image too, and not asking how
+// one stands: LinkedIn documents that a token with it alone is refused
+// the versioned `GET /rest/images/{urn}`, which takes a permission for
+// advertising or for pages.
 const scopes = ["openid", "profile", "w_member_social"];
 
 // Far above any answer that pigy reads.
@@ -176,11 +183,17 @@ const maxBytes = 256 * 1024;
  */
 const uploadHosts = ["www.linkedin.com", "api.linkedin.com"];
 
-// How long the step that posts waits for an image that LinkedIn is still
-// working on, in seconds, and how often in a row, before it asks to be
-// tried again later: a minute.
-const imageWaitSeconds = 5;
-const maxImageWaits = 12;
+// How long the step that posts waits after LinkedIn refused the post for
+// an image, which it may still be working on, in seconds, and how often
+// in a row: a minute. Each wait ends in a request to post, which LinkedIn
+// may count against the limits of the day, so they are few.
+const imageWaitSeconds = 10;
+const maxImageWaits = 6;
+// How often the images of a post are uploaded anew when LinkedIn goes on
+// refusing it for one of them after those waits: once. The second time,
+// the step asks to be tried again, with the waits and the limit of the
+// caller.
+const maxRestarts = 1;
 
 const dayMs = 24 * 60 * 60 * 1000;
 
@@ -440,44 +453,6 @@ export function createLinkedInProvider({
     return value.image;
   }
 
-  /**
-   * How the images `urns` stand at LinkedIn, together: all of them
-   * available, one or more still being worked on, or one that LinkedIn
-   * no longer has. Throws for one that LinkedIn could not take.
-   */
-  async function imagesStanding(
-    accessToken: string,
-    urns: readonly string[],
-  ): Promise<"available" | "processing" | "gone"> {
-    let standing: "available" | "processing" = "available";
-    for (const [index, urn] of urns.entries()) {
-      const asked: Call = { token: accessToken, headers: versioned };
-      const answer = await request(
-        apiHost,
-        // A URN in an address has its colons encoded.
-        `/rest/images/${encodeURIComponent(urn)}`,
-        asked,
-      );
-      if (answer.status === 404) return "gone";
-      if (answer.status < 200 || answer.status >= 300) {
-        throw failure(answer, asked);
-      }
-      const { status } = understood(imageStatusSchema, answer.json, "LinkedIn");
-      if (status === "PROCESSING_FAILED") {
-        throw new ProviderError(
-          "fail",
-          urns.length === 1
-            ? "LinkedIn could not take the image of the post."
-            : `LinkedIn could not take image ${index + 1} of the post.`,
-        );
-      }
-      // Still working on it, or waiting for bytes that it has been sent,
-      // or a status that pigy does not know: none of them is posted yet.
-      if (status !== "AVAILABLE") standing = "processing";
-    }
-    return standing;
-  }
-
   return {
     network: "linkedin",
     // A step cannot look, and records nothing that a later one could go
@@ -667,12 +642,17 @@ export function createLinkedInProvider({
      * one before is in no post. So an upload whose answer was lost, or
      * that was cut off, is tried again and does not end the delivery.
      *
-     * The step that posts asks LinkedIn first how each image stands, and
-     * waits for one that LinkedIn is still working on. An image that
-     * LinkedIn no longer has, which it may drop when it is in no post
-     * for long (GUESS), makes the images begin anew: nothing was posted
-     * with it. Then it posts, with the images in place of the preview of
-     * a link: a post has one content.
+     * The step that posts names the images in place of the preview of a
+     * link: a post has one content. It cannot ask first how they stand:
+     * LinkedIn refuses that to a token of `w_member_social`. So it posts,
+     * and a refusal that names an image of the post (GUESS: LinkedIn
+     * refuses a post with an image that it is not done with, or no longer
+     * has, from 400 to 499, and names the image) says that nothing was
+     * posted: the step waits and posts again, a minute at most. Where
+     * LinkedIn still refuses, the images are uploaded anew, once, in case
+     * LinkedIn has dropped one that was in no post for long (GUESS). Where
+     * it refuses those too, the step asks to be tried again, and the
+     * caller's waits and limits take over.
      *
      * That step records nothing before it sends, because nothing would
      * help a later run: LinkedIn lets pigy read no posts and takes no key
@@ -757,23 +737,7 @@ export function createLinkedInProvider({
           next,
           await media.read(next.id),
         );
-        return stepped({ images: [...notes.images, urn], waits: 0 });
-      }
-      if (images.length > 0) {
-        const standing = await imagesStanding(accessToken, notes.images);
-        if (standing === "gone") return stepped({ images: [], waits: 0 });
-        if (standing === "processing") {
-          if (notes.waits >= maxImageWaits) {
-            throw new ProviderError(
-              "retry",
-              "LinkedIn is still working on an image of the post.",
-            );
-          }
-          return stepped(
-            { ...notes, waits: notes.waits + 1 },
-            imageWaitSeconds,
-          );
-        }
+        return stepped({ ...notes, images: [...notes.images, urn], waits: 0 });
       }
 
       const call: Call = {
@@ -856,9 +820,11 @@ export function createLinkedInProvider({
           `LinkedIn failed while it took the post (HTTP ${status})`,
         );
       }
+      const message =
+        z.object({ message: z.string() }).safeParse(answer.json).data
+          ?.message ?? "";
       if (status === 422) {
-        const said = z.object({ message: z.string() }).safeParse(answer.json);
-        const duplicate = said.data?.message.match(duplicateOf)?.[1];
+        const duplicate = message.match(duplicateOf)?.[1];
         if (duplicate) {
           if (mayHaveSentBefore) return published(duplicate);
           throw new ProviderError(
@@ -867,6 +833,34 @@ export function createLinkedInProvider({
             { status },
           );
         }
+      }
+      // A refusal for an image of the post: one that LinkedIn is still
+      // working on, or one that it no longer has. Nothing was posted. The
+      // statuses that say something else go their own way: an access, a
+      // version, a limit.
+      if (
+        ![401, 403, 426, 429].includes(status) &&
+        notes.images.some((urn) => message.includes(urn))
+      ) {
+        if (notes.waits < maxImageWaits) {
+          return stepped(
+            { ...notes, waits: notes.waits + 1 },
+            imageWaitSeconds,
+          );
+        }
+        if (notes.restarts < maxRestarts) {
+          return stepped({
+            images: [],
+            waits: 0,
+            restarts: notes.restarts + 1,
+          });
+        }
+        const said = saidIn(answer, call);
+        throw new ProviderError(
+          "retry",
+          `LinkedIn did not take an image of the post, also after pigy uploaded the images again${said ? `: ${said}` : "."}`,
+          { status },
+        );
       }
       throw failure(answer, call);
     },

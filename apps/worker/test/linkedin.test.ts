@@ -910,16 +910,17 @@ describe("images on LinkedIn", () => {
 
   it("waits for an image that LinkedIn is still working on, and posts it when it is done", async () => {
     // The clock of a test stands still, so an image that is slow stays so
-    // until the test moves the clock. It does when LinkedIn is asked about
-    // the image for the third time: within the request, so that the
-    // workflow, whose waits take no time here, cannot get ahead.
-    let looks = 0;
+    // until the test moves the clock. It does when the post is sent for the
+    // third time, after LinkedIn refused it twice for the image: within the
+    // request, so that the workflow, whose waits take no time here, cannot
+    // get ahead.
+    let tries = 0;
     const context = await withChannel("live", {
       interceptNetwork: (network) => (input, init) => {
         if (
-          (init?.method ?? "GET") === "GET" &&
-          new URL(urlOf(input)).pathname.startsWith("/rest/images/") &&
-          ++looks === 3
+          init?.method === "POST" &&
+          new URL(urlOf(input)).pathname === "/rest/posts" &&
+          ++tries === 3
         ) {
           clock.time = new Date(clock.time.getTime() + slowProcessingMs);
         }
@@ -943,12 +944,18 @@ describe("images on LinkedIn", () => {
       status: "sent",
       attempt: 1,
     });
-    // The adapter asked for both waits, between its looks: no step failed.
+    // The adapter asked for both waits, after the posts that LinkedIn
+    // refused: no step failed, and nobody asked how the image stands.
     expect(await waitsOf(context.workspace, targetId)).toEqual({
-      "wait-3": 5,
-      "wait-4": 5,
+      "wait-3": 10,
+      "wait-4": 10,
     });
-    expect(context.asked()).toBe(1);
+    expect(tries).toBe(3);
+    expect(
+      context.test.network.requests.filter((request) =>
+        request.startsWith("GET https://api.linkedin.com/rest/images/"),
+      ),
+    ).toEqual([]);
     expect(
       (await context.posted()).map(({ images }) => images?.length),
     ).toEqual([1]);

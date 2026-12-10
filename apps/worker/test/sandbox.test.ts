@@ -382,7 +382,6 @@ it("says how each simulated network can be made to fail", async () => {
         operations: [
           "publish",
           "upload",
-          "image",
           "account",
           "token",
           "delete",

@@ -18,6 +18,13 @@ import type { LinkedInImage, LinkedInMember, State } from "./state.ts";
  * `PROCESSING_FAILED`. A post names images that are available, one in
  * `content.media`, or two to twenty in `content.multiImage`, each with
  * its `altText`.
+ *
+ * Nobody with the permissions of pigy can ask how an image stands: the
+ * versioned `GET /rest/images/{urn}` takes `rw_ads`,
+ * `w_organization_social` or `w_power_creators`, and LinkedIn documents
+ * that `w_member_social` is for writing and refuses it, `readImage`. So
+ * an application learns that an image is not ready from the refusal of
+ * a post that names it.
  */
 
 /** How long LinkedIn works on an image when a fault makes it slow. */
@@ -190,25 +197,30 @@ export async function uploadBytes(
   return empty(201);
 }
 
-/** `GET /rest/images/{urn}`: how an image of the member stands. */
-export function readImage(
-  state: State,
-  id: string,
-  member: LinkedInMember,
-): Response {
+/**
+ * `GET /rest/images/{urn}`, versioned: refused, with the words that
+ * LinkedIn documents, to every token of this world. The permissions that
+ * read an image are `rw_ads`, `w_organization_social` and
+ * `w_power_creators`, which LinkedIn gives to applications for
+ * advertising and for pages, and which no application here has. Its
+ * documentation says of `w_member_social` that it is for writing, and
+ * that a token with it alone cannot make this request.
+ */
+export function readImage(): Response {
+  return apiError(
+    403,
+    "Accessing this image resource is forbidden. Please check your permissions for this resource",
+  );
+}
+
+/**
+ * How an image of the world stands, by its URN, or undefined for one that
+ * the world does not have: what an application with the permissions of
+ * pigy cannot ask, for the tests of the simulator.
+ */
+export function imageStatus(state: State, id: string): string | undefined {
   const image = state.images.get(id);
-  if (!image) return apiError(404, `Could not find entity ${id}`);
-  if (image.ownerId !== member.id) {
-    return apiError(403, "Not enough permissions to read this image", {
-      serviceErrorCode: 100,
-      code: "ACCESS_DENIED",
-    });
-  }
-  return json(200, {
-    id: image.id,
-    owner: `urn:li:person:${image.ownerId}`,
-    status: statusOf(state, image),
-  });
+  return image && statusOf(state, image);
 }
 
 /**

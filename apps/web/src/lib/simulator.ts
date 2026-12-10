@@ -96,7 +96,6 @@ const operations: Record<string, string> = {
   publish: "Posting",
   container: "Preparing a post",
   upload: "Uploading an image",
-  image: "Asking how an image stands",
   read: "Reading posts",
   delete: "Deleting a post",
   instance: "Reading the server",

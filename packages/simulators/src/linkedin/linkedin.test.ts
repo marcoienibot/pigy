@@ -772,22 +772,21 @@ describe("images", () => {
       body: bytes as Uint8Array<ArrayBuffer>,
     });
 
-  /** How LinkedIn says that the image `id` stands. */
-  async function statusOf(sim: Sim, token: string, id: string) {
-    const response = await sim.simulator.fetch(
-      `${api}/rest/images/${encodeURIComponent(id)}`,
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "LinkedIn-Version": version,
-          "X-Restli-Protocol-Version": "2.0.0",
-        },
+  /** Asks LinkedIn how the image `id` stands, with `token`. */
+  const askStatus = (sim: Sim, token: string, id: string) =>
+    sim.simulator.fetch(`${api}/rest/images/${encodeURIComponent(id)}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "LinkedIn-Version": version,
+        "X-Restli-Protocol-Version": "2.0.0",
       },
-    );
-    return response.status === 200
-      ? ((await response.json()) as { status: string }).status
-      : response.status;
-  }
+    });
+
+  /**
+   * How LinkedIn has the image `id`, which no token of pigy's may ask:
+   * the test looks into the world.
+   */
+  const statusOf = (sim: Sim, id: string) => sim.simulator.imageStatus(id);
 
   /** An image of the member of `token`, uploaded and ready. */
   async function uploaded(sim: Sim, token: string, bytes: Uint8Array) {
@@ -804,7 +803,7 @@ describe("images", () => {
     expect(image).toMatch(/^urn:li:image:[A-Za-z0-9_-]+$/);
     // Under the host where members sign in, with a token of its own.
     expect(new URL(uploadUrl).host).toBe("www.linkedin.com");
-    expect(await statusOf(sim, token, image)).toBe("WAITING_UPLOAD");
+    expect(statusOf(sim, image)).toBe("WAITING_UPLOAD");
 
     const bytes = await pngFile(300, 200);
     // Without the token of a member, and with the token of another.
@@ -816,16 +815,28 @@ describe("images", () => {
     const forged = new URL(uploadUrl);
     forged.searchParams.set("ut", "pigy-sim-forged");
     expect((await put(sim, forged.href, bytes, token)).status).toBe(404);
-    expect(await statusOf(sim, token, image)).toBe("WAITING_UPLOAD");
+    expect(statusOf(sim, image)).toBe("WAITING_UPLOAD");
 
     expect((await put(sim, uploadUrl, bytes, token)).status).toBe(201);
-    expect(await statusOf(sim, token, image)).toBe("AVAILABLE");
+    expect(statusOf(sim, image)).toBe("AVAILABLE");
     // Once.
     expect((await put(sim, uploadUrl, bytes, token)).status).toBe(400);
-    // An image is its member's: another is not told of it.
-    expect(await statusOf(sim, await tokenFor(sim, sim.grace), image)).toBe(
-      403,
-    );
+  });
+
+  it("tells no token of this world how an image stands, as LinkedIn refuses that to w_member_social", async () => {
+    const sim = setup();
+    const token = await tokenFor(sim);
+    const image = await uploaded(sim, token, await pngFile(40, 40));
+    // The member's own image, with the token that uploaded it: reading
+    // it takes a permission for advertising or for pages.
+    const asked = await askStatus(sim, token, image);
+    expect(asked.status).toBe(403);
+    expect(await asked.json()).toEqual({
+      message:
+        "Accessing this image resource is forbidden. Please check your permissions for this resource",
+      status: 403,
+    });
+    expect(statusOf(sim, image)).toBe("AVAILABLE");
   });
 
   it("makes no image for somebody else", async () => {
@@ -943,9 +954,9 @@ describe("images", () => {
     sim.simulator.arm({ kind: "slow-processing", operation: "upload" });
     const { uploadUrl, image } = await initialize(sim, token);
     // Making the image is no work on bytes: the fault waits for the bytes.
-    expect(await statusOf(sim, token, image)).toBe("WAITING_UPLOAD");
+    expect(statusOf(sim, image)).toBe("WAITING_UPLOAD");
     await put(sim, uploadUrl, await pngFile(40, 40), token);
-    expect(await statusOf(sim, token, image)).toBe("PROCESSING");
+    expect(statusOf(sim, image)).toBe("PROCESSING");
     const post = () =>
       publish(sim, token, {
         ...postOf(sim.ada.id, "Slow"),
@@ -954,7 +965,7 @@ describe("images", () => {
     expect((await post()).status).toBe(422);
 
     sim.world.advance(slowProcessingMs);
-    expect(await statusOf(sim, token, image)).toBe("AVAILABLE");
+    expect(statusOf(sim, image)).toBe("AVAILABLE");
     expect((await post()).status).toBe(201);
   });
 
@@ -964,7 +975,7 @@ describe("images", () => {
     const failed = async (bytes: Uint8Array) => {
       const { uploadUrl, image } = await initialize(sim, token);
       expect((await put(sim, uploadUrl, bytes, token)).status).toBe(201);
-      return statusOf(sim, token, image);
+      return statusOf(sim, image);
     };
     expect(await failed(new TextEncoder().encode("<svg></svg>"))).toBe(
       "PROCESSING_FAILED",

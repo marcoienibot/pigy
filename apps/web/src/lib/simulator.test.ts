@@ -65,13 +65,15 @@ describe("the failure panel", () => {
     }
   });
 
-  it("has words for the requests of images on LinkedIn, and says that an image is sent again where a post is not", () => {
-    for (const operation of ["upload", "image"]) {
-      expect(faultOperation(operation)).not.toBe(operation);
+  it("says on LinkedIn, where a post is not sent again, that an image is", () => {
+    // Where pigy looks for a post whose answer was lost, it sends nothing
+    // again that it found, and the words say nothing of images.
+    for (const kind of ["lost-response", "server-error"]) {
+      expect(faultKind(kind, "linkedin").description).toContain(
+        "An image that it was sending is sent again",
+      );
+      expect(faultKind(kind, "mastodon").description).not.toContain("image");
     }
-    expect(faultKind("lost-response", "linkedin").description).toContain(
-      "An image that it was sending is sent again",
-    );
   });
 
   it("says of a fault on LinkedIn what pigy does there, where it cannot look for a post", () => {

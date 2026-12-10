@@ -663,6 +663,29 @@ describe("images", () => {
   const initializes = (request: Request) =>
     request.method === "POST" && request.url.includes("/rest/images");
 
+  /** Whether `request` asks LinkedIn how an image stands. */
+  const asksStatus = (request: Request) =>
+    request.method === "GET" && request.url.includes("/rest/images/");
+
+  /**
+   * Answers a request to post that names images, in LinkedIn's place,
+   * with a refusal that says that the first of them does not exist: what
+   * the simulated LinkedIn answers for an image that it no longer has.
+   */
+  async function refusingImages(request: Request) {
+    if (!posts(request)) return undefined;
+    const { content } = (await request.clone().json()) as {
+      content?: { media?: { id: string } };
+    };
+    const urn = content?.media?.id;
+    return urn
+      ? Response.json(
+          { message: `The image ${urn} does not exist`, status: 422 },
+          { status: 422 },
+        )
+      : undefined;
+  }
+
   it("uploads each image in a step of its own that can be run again, and posts them in one that cannot", async () => {
     const test = setup();
     const { credentials } = await connect(test);
@@ -701,10 +724,14 @@ describe("images", () => {
     expect(steps[1]?.state).toEqual({
       images: [expect.stringMatching(/^urn:li:image:/), expect.any(String)],
       waits: 0,
+      restarts: 0,
     });
     for (const address of uploadAddresses) {
       expect(JSON.stringify(steps)).not.toContain(new URL(address).search);
     }
+    // Nobody asked how an image stands: LinkedIn refuses that to a token
+    // of w_member_social.
+    expect(test.requests.filter(asksStatus)).toEqual([]);
     // One post, with the images of both parts, in their order.
     expect(
       feed(test.world, ["linkedin"]).map(({ post }) => [
@@ -752,7 +779,7 @@ describe("images", () => {
     expect(feed(test.world)[0]?.post.images).toHaveLength(1);
   });
 
-  it("waits for an image that LinkedIn is still working on, and posts it when it is done", async () => {
+  it("posts again after a wait when LinkedIn refuses an image that it is still working on, until it takes the post", async () => {
     const test = setup();
     const { credentials } = await connect(test);
     const images = [await imageOf("one", "Slow")];
@@ -762,95 +789,108 @@ describe("images", () => {
     test.simulator.arm({ kind: "slow-processing", operation: "upload" });
     const steps = await stepsOf(test, credentials, content, sourceOf(images));
     const waits = steps.filter(({ waitSeconds }) => waitSeconds > 0);
-    // Half a minute, in waits of five seconds, and then the post.
-    expect(waits).toHaveLength(slowProcessingMs / 5000);
-    expect(test.requests.filter(posts)).toHaveLength(1);
+    // Half a minute, in waits of ten seconds, each after a post that
+    // LinkedIn refused, and then the post that it takes.
+    expect(waits).toHaveLength(slowProcessingMs / 10_000);
+    expect(test.requests.filter(posts)).toHaveLength(waits.length + 1);
+    expect(test.requests.filter(initializes)).toHaveLength(1);
+    expect(test.requests.filter(asksStatus)).toEqual([]);
     expect(published(test)).toEqual(["Slow"]);
   });
 
-  it("asks to be tried again when LinkedIn works on an image for longer than a minute", async () => {
-    const test = setup();
-    const { credentials } = await connect(test);
-    const images = [await imageOf("one", "Very slow")];
-    const content: PostContent = {
-      parts: [{ text: "Very slow", media: [images[0]?.image as ContentImage] }],
-    };
-    test.hooks.intercept = (request) =>
-      request.method === "GET" && request.url.includes("/rest/images/")
-        ? Response.json({ status: "PROCESSING" })
-        : undefined;
-    const error = await failure(() =>
-      stepsOf(test, credentials, content, sourceOf(images)),
-    );
-    expect(error.kind).toBe("retry");
-    expect(test.requests.filter(posts)).toHaveLength(0);
-  });
-
-  it("uploads the images again that LinkedIn no longer has, and posts nothing with them", async () => {
+  it("uploads the images anew that LinkedIn goes on refusing for a minute, as one that it no longer has, and posts with those", async () => {
     const test = setup();
     const { credentials } = await connect(test);
     const images = [await imageOf("one", "Dropped")];
     const content: PostContent = {
       parts: [{ text: "Dropped", media: [images[0]?.image as ContentImage] }],
     };
-    const [uploaded] = await (async () => {
-      const progress = await test.provider.publishStep({
-        credentials,
-        content,
-        key: "target-1",
-        progress: null,
-        media: sourceOf(images),
-      });
-      return [progress];
-    })();
-    // LinkedIn has dropped the image since, as it may one that is in no
-    // post for long.
-    let dropped = true;
-    test.hooks.intercept = (request) => {
-      if (dropped && request.method === "GET") {
-        dropped = false;
-        return Response.json(
-          { message: "Not found", status: 404 },
-          { status: 404 },
-        );
-      }
-      return undefined;
-    };
-    const anew = await test.provider.publishStep({
+    const uploaded = await test.provider.publishStep({
       credentials,
       content,
       key: "target-1",
-      progress: uploaded ?? null,
+      progress: null,
       media: sourceOf(images),
     });
-    expect(anew).toMatchObject({ parts: [], state: { images: [] } });
-    expect(test.requests.filter(posts)).toHaveLength(0);
-    await stepsOf(test, credentials, content, sourceOf(images), anew);
+    // LinkedIn has dropped the image since, as it may one that is in no
+    // post for long.
+    const [urn = ""] = (uploaded.state as { images: string[] }).images;
+    test.world.table("linkedin", "image").delete(urn);
+
+    const steps = await stepsOf(
+      test,
+      credentials,
+      content,
+      sourceOf(images),
+      uploaded,
+    );
+    // A minute of posts that LinkedIn refused, in waits of ten seconds:
+    // nothing was posted with them. Then the image anew, and the post.
+    expect(steps.filter(({ waitSeconds }) => waitSeconds > 0)).toHaveLength(6);
+    expect(steps.at(-3)?.state).toEqual({ images: [], waits: 0, restarts: 1 });
     expect(test.requests.filter(initializes)).toHaveLength(2);
+    expect(test.requests.filter(posts)).toHaveLength(8);
     expect(published(test)).toEqual(["Dropped"]);
+    expect(feed(test.world)[0]?.post.images).toHaveLength(1);
   });
 
-  it("fails a post whose image LinkedIn could not take", async () => {
+  it("uploads the images anew once, and asks to be tried again when LinkedIn refuses those too", async () => {
     const test = setup();
     const { credentials } = await connect(test);
-    const images = [await imageOf("one", "Unreadable")];
+    const images = [await imageOf("one", "Never taken")];
     const content: PostContent = {
       parts: [
-        { text: "Unreadable", media: [images[0]?.image as ContentImage] },
+        { text: "Never taken", media: [images[0]?.image as ContentImage] },
       ],
     };
+    // LinkedIn says of every image of a post that it does not have it,
+    // also of one that it has just taken, and of one whose status pigy
+    // asked for, had it asked.
     test.hooks.intercept = (request) =>
-      request.method === "GET" && request.url.includes("/rest/images/")
-        ? Response.json({ status: "PROCESSING_FAILED" })
+      asksStatus(request)
+        ? Response.json({ message: "Not found", status: 404 }, { status: 404 })
+        : refusingImages(request);
+    const error = await failure(() =>
+      stepsOf(test, credentials, content, sourceOf(images)),
+    );
+
+    // Not for good: the caller tries again later, with waits and a limit
+    // of its own. Not uploaded a third time, nor posted more than two
+    // minutes of waits ask for.
+    expect(error).toMatchObject({
+      kind: "retry",
+      message: expect.stringContaining(
+        "also after pigy uploaded the images again",
+      ),
+    });
+    expect(error.message).toContain("does not exist");
+    expect(test.requests.filter(initializes)).toHaveLength(2);
+    expect(test.requests.filter(posts)).toHaveLength(14);
+    expect(published(test)).toEqual([]);
+  });
+
+  it("does not take a refusal of the post that names no image of it for one of an image", async () => {
+    const test = setup();
+    const { credentials } = await connect(test);
+    const images = [await imageOf("one", "Refused for its words")];
+    const content: PostContent = {
+      parts: [{ text: "Refused", media: [images[0]?.image as ContentImage] }],
+    };
+    test.hooks.intercept = (request) =>
+      posts(request)
+        ? Response.json(
+            { message: "commentary is not allowed", status: 422 },
+            { status: 422 },
+          )
         : undefined;
     const error = await failure(() =>
       stepsOf(test, credentials, content, sourceOf(images)),
     );
     expect(error).toMatchObject({
       kind: "fail",
-      message: "LinkedIn could not take the image of the post.",
+      message: "LinkedIn refused the request: commentary is not allowed",
     });
-    expect(test.requests.filter(posts)).toHaveLength(0);
+    expect(test.requests.filter(posts)).toHaveLength(1);
   });
 
   it("sends the bytes and the token to no host but LinkedIn's", async () => {
