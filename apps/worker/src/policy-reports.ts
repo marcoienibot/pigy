@@ -20,10 +20,19 @@ import { log } from "./log.ts";
  * is not pigy's is dropped, and so is everything past what one client may
  * send in a minute, `POLICY_REPORT_LIMITER`, past what all of them may
  * send together, `POLICY_REPORT_TOTAL_LIMITER`, and past what one request
- * may hold. So the lines that anybody can have written are bounded, for
- * the log of the account, whatever they send and from however many
- * addresses: `maxLinesPerRequest` for every request that the second
+ * may hold: `maxLinesPerRequest` for every request that the second
  * limiter lets through.
+ *
+ * That bounds the lines that anybody can have written, for the log of the
+ * account, in each location of Cloudflare by itself and approximately: the
+ * limiters of the platform count in each location apart and catch up with
+ * a delay. So a sender whose requests reach many locations multiplies the
+ * bound by their number. A count that holds across the locations would be
+ * a Durable Object, a call that is billed for every report, which is the
+ * cost that the limit is there to keep down. Where reports flood the log
+ * all the same, the owner takes `reportTo` out of the policies, here and
+ * in `_headers`, or lowers the limits in wrangler.jsonc: `SETUP.md`
+ * section 9.
  */
 
 /** Under `/api`, which `assets.run_worker_first` sends to the Worker. */
@@ -353,7 +362,8 @@ export function policyReportRoutes(): Hono<AppEnv> {
     if (!type || !reportTypes.has(type)) return c.body(null, 415);
     // Before the body is read: a client that sends too much is not worth
     // reading, and neither are all of them together past what the log is
-    // to hold of them.
+    // to hold of them. Both counts are of the location of Cloudflare that
+    // the request came to, and approximate: see the top of this file.
     const client = await c.env.POLICY_REPORT_LIMITER.limit({
       key: clientOf(c.req.header("CF-Connecting-IP") ?? null),
     });

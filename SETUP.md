@@ -46,7 +46,7 @@ The deploy creates everything that pigy runs on but the bucket of the images, wh
 - The workflow `pigy-publish`, of the class `PublishWorkflow`, bound as `PUBLISH`. Workflows are part of the Workers Paid plan as pigy uses them, section 1.
 - A rate limiter, bound as `API_RATE_LIMITER`, which counts the requests of each key of the public API: 120 in 60 seconds. Its namespace is `1001`, a number of the account's own choosing that no other rate limiter of the account may use. To check, if the account has other Workers: that none of them binds a rate limiter with that number.
 - A second one, bound as `POLICY_REPORT_LIMITER`, which counts the reports of the content security policy that each address sends: 20 requests in 60 seconds, namespace `1002`, which no other limiter of the account may use either.
-- A third one, bound as `POLICY_REPORT_TOTAL_LIMITER`, which counts those reports of all addresses together: 60 requests in 60 seconds, namespace `1003`, also of the account's own.
+- A third one, bound as `POLICY_REPORT_TOTAL_LIMITER`, which counts those reports of all addresses together: 60 requests in 60 seconds, namespace `1003`, also of the account's own. Like every rate limiter of Cloudflare, these two count in each location of Cloudflare by itself, and approximately: somebody who sends reports through many locations gets that many times as far. Section 9 says what to do if reports flood the log.
 - The R2 bucket `pigy-media`, bound as `MEDIA`: the images that people attach to their posts, as pigy keeps them, and their small pictures. It gets no public address and no custom domain: every byte of it is served by the Worker. A lifecycle rule of the bucket that aborts a multipart upload which is not complete after eight days is worth adding in its settings, `PLAN.md` section 19: pigy gives such an upload up after a week by itself and asks the bucket to drop its parts for eight days after that. The rule is for an upload that the bucket did not drop then: pigy stops asking, and says so in the log.
 - Cloudflare Images, bound as `IMAGES`, which makes the small pictures and the smaller images that a network takes. It needs nothing set up, and is billed by the transformation.
 - Workers Logs for what pigy writes, with the invocation logs and the traces off, section 9.
@@ -202,6 +202,8 @@ And outside the log: the runs of the workflow, under Workers & Pages → Workflo
 4. Delivered by email, to you.
 
 A second monitor for `kind` `policy`, at a threshold of some tens a day, says when the refusals rise beyond the noise of extensions. Not needed at first.
+
+If reports of the policy flood the log: anybody can send them, and the limits of the endpoint, about 300 lines a minute, hold for each location of Cloudflare by itself, so a sender spread over many locations multiplies them, `PLAN.md` section 16. The lines past what the plan includes are billed. Two ways to end it, each a change to the code and a deploy: take `report-to csp; report-uri /api/policy-reports` out of the policies, in `reportTo` of `apps/worker/src/policy-reports.ts` and in `apps/web/public/_headers`, after which no browser reports anything, or lower the limits of `POLICY_REPORT_LIMITER` and `POLICY_REPORT_TOTAL_LIMITER` in `apps/worker/wrangler.jsonc`.
 
 To check, once made: that its preview shows the lines at `error` of the last days, if there are any, and that its email arrives. For the second, set the threshold to fire at 0 or more, which any window does, wait for the email, and set it back to above 0.
 

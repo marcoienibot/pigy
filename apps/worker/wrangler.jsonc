@@ -100,8 +100,11 @@
     },
     // And how many all clients may send together, which bounds what
     // anybody can have written into the log, whatever addresses they
-    // send from: at most 5 lines a request. One more number of this
-    // account's own.
+    // send from: at most 5 lines a request. Like every limiter here, it
+    // counts in each location of Cloudflare by itself, and approximately,
+    // so a sender spread over many locations multiplies the bound:
+    // PLAN.md section 16, and SETUP.md section 9 for what to do when
+    // reports flood the log. One more number of this account's own.
     {
       "name": "POLICY_REPORT_TOTAL_LIMITER",
       "namespace_id": "1003",
