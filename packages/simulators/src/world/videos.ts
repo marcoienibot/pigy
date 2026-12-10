@@ -83,9 +83,10 @@ export function videoInfo(bytes: Uint8Array): SimVideoInfo | null {
 
 function readVideo(bytes: Uint8Array): SimVideoInfo | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const top = boxes(bytes, 0, bytes.length);
-  if (!top || top[0]?.type !== "ftyp") return null;
-  const brand = fourCc(bytes, top[0].body);
+  const top = boxes(bytes, 0, bytes.length) ?? [];
+  const [ftyp] = top;
+  if (ftyp?.type !== "ftyp") return null;
+  const brand = fourCc(bytes, ftyp.body);
   const moov = top.find(({ type }) => type === "moov");
   const mvhd = child(bytes, moov, "mvhd");
   if (!moov || !mvhd) return null;
