@@ -1,6 +1,6 @@
 # pigy sync protocol
 
-How a client keeps a copy of a workspace and changes it. Protocol version 2, schema version 12.
+How a client keeps a copy of a workspace and changes it. Protocol version 2, schema version 13.
 
 This document is the contract between the server and any client: the browser store of the app, or anything else. It is meant to be enough to write a client from. The message schemas, the row schemas, the mutators, the limits and the versions are code in `packages/core/src/sync`, and a client should use them rather than copy them. The server is `apps/worker/src/workspace`. `apps/worker/test/sync-client.ts` is a small client written from this document, which the tests of the server use. The client of the app is `packages/core/src/sync/client`, and what it takes from a browser is in `apps/web/src/sync`.
 
@@ -38,7 +38,7 @@ Every message is one text frame with one JSON object, which has a `type`. A fiel
 **`hello`** is the first message on every socket, and is sent once.
 
 ```json
-{ "type": "hello", "protocolVersion": 2, "schemaVersion": 12, "clientId": "0192…", "cursor": 42, "lastMutationId": 7 }
+{ "type": "hello", "protocolVersion": 2, "schemaVersion": 13, "clientId": "0192…", "cursor": 42, "lastMutationId": 7 }
 ```
 
 `cursor` is the `to` of the last patch that the client has applied, or `null` if it has applied no patch. `lastMutationId` is the `lastMutationId` of the last patch that the client has applied, or 0 if it has applied no patch. It says that the client knows what became of its mutations up to that one, and the server forgets what it kept to tell the client: see section 4.
@@ -95,7 +95,7 @@ Steps 1 to 4 belong in one transaction of the local store: the rows, the cursor,
 **`error`** says what the client did wrong. The server then closes the socket with the code 4400.
 
 ```json
-{ "type": "error", "code": "version_mismatch", "message": "…", "protocolVersion": 2, "schemaVersion": 12 }
+{ "type": "error", "code": "version_mismatch", "message": "…", "protocolVersion": 2, "schemaVersion": 13 }
 ```
 
 `protocolVersion` and `schemaVersion` are what the server speaks. The codes:
@@ -150,10 +150,10 @@ The mutators, their arguments and what they refuse are in `packages/core/src/syn
 | `target.retry` | `id` | Asks for a delivery that failed to be tried again. Rejected with `not_found` if the target or its channel is gone, with `not_failed` unless the target is in `error` or `uncertain` |
 | `notification.read` | `notifications`: 1 to 100 of `{ id, createdAt }` | Marks notifications of the inbox as read. Each is named as the device saw it, with its `createdAt`. One that is gone, read already, or has another `createdAt` by now is left as it is |
 | `notification.dismiss` | `id`, `createdAt` | Takes a notification out of the inbox, named as the device saw it. Does nothing if it is gone or has another `createdAt` by now |
-| `media.create` | `id`, `name`, `type`, `size`, `width`, `height`, `animated` | Makes the row of an image that the client is about to upload, as `uploading`, with what the client read in the file: one of `image/jpeg`, `image/png`, `image/webp` and `image/gif`, 20 MiB at most, 64 million pixels at most. Rejected with `already_exists` if the ID is taken, with `too_many_uploads` if the workspace has 40 uploads in progress, including images reserved by the public API. "Images" below |
-| `media.attach` | `id`, `partId`, `mediaId`, `alt` | Puts an image into a part of a draft, after the images that the part has, with its description. Rejected with `not_found` if the part or the image is gone, or the server has let go of the image, with `not_a_draft` if the post is past being a draft, with `already_exists` if the ID is taken, with `too_many_media` if the part has four images |
-| `media.setAlt` | `id`, `alt` | Replaces the description of an image of a part, 5000 characters at most. Rejected with `not_found` if the image is no longer in the part, with `not_a_draft` if its post is past being a draft |
-| `media.detach` | `id` | Takes an image out of a part. Does nothing if it is not in it. Rejected with `not_a_draft` if its post is past being a draft |
+| `media.create` | `id`, `kind`, `name`, `type`, `size`, `width`, `height`, and `animated` for an image, or `duration`, `frameRate`, `videoCodec` and `audioCodec` for a video | Makes the row of an image or a video that the client is about to upload, as `uploading`, with what the client read in the file. `kind` is `image`, which a client from before videos leaves out, or `video`. An image is one of `image/jpeg`, `image/png`, `image/webp` and `image/gif`, 20 MiB at most. A video is `video/mp4` or `video/quicktime`, 512 MiB at most, with how long it plays in milliseconds, its frames a second or null, how its picture is coded, one of `h264`, `hevc`, `av1` and `vp9`, and how its sound is coded, or null for a video without sound. Both have 64 million pixels at most. Rejected with `already_exists` if the ID is taken, with `too_many_uploads` if the workspace has 40 uploads in progress, including images reserved by the public API. "Images" below |
+| `media.attach` | `id`, `partId`, `mediaId`, `alt` | Puts an image or a video into a part of a draft, after the images that the part has, with its description. Rejected with `not_found` if the part or the file is gone, or the server has let go of it, with `not_a_draft` if the post is past being a draft, with `already_exists` if the ID is taken, with `too_many_media` if the part has four images, if it has a video, and for a video if it has anything |
+| `media.setAlt` | `id`, `alt` | Replaces the description of an image or video in a part, 5000 characters at most. Rejected with `not_found` if the file is no longer in the part, with `not_a_draft` if its post is past being a draft |
+| `media.detach` | `id` | Takes an image or video out of a part. Does nothing if it is not in it. Rejected with `not_a_draft` if its post is past being a draft |
 | `media.move` | `id`, `afterId` | Moves an image within its part, to after the image `afterId`, or to the beginning for null. Does nothing if that image is not in the part. Rejected with `not_found` if the image is no longer in the part, with `not_a_draft` if its post is past being a draft |
 
 Whoever creates a row makes up its ID, so a client can create rows while it is offline. `uuidv7` in `packages/core` makes one.
@@ -175,10 +175,10 @@ Some mutators are the server's own. A client that sends one has it rejected with
 | `target.halt` | Ends a delivery that is `queued` as `error`, with an `error` that says why: the server runs it for every such delivery when the workspace is frozen, "A frozen workspace" below. Rejected with `not_current` for a target that does not wait its turn |
 | `channel.warnOfExpiry` | Adds the notification that the access of a channel ends within a week. Does nothing for an access that does not end within a week, has ended, or is of a channel that needs connecting again |
 | `notification.prune` | Removes the notifications that it names: the server runs it for those that are older than 30 days |
-| `media.ready` | Says that the server has an image and what it found in its bytes: the row is `ready`, with the type, the size and the dimensions that the server read. Only for a row that is `uploading` |
-| `media.fail` | Says that the server has no image for a row and will have none, with the reason in `error`: the row is `failed`. Only for a row that is `uploading` |
-| `media.expire` | Marks images whose bytes the server has let go of, with the time as `originalGoneAt` |
-| `media.delete` | Removes the rows of images that are in no part, when the server has deleted what it kept of them |
+| `media.ready` | Says that the server has an image or a video and what it found in its bytes: the row is `ready`, with the type, the size and the dimensions that the server read, and of a video how long it plays, its frames a second and its codecs. Only for a row that is `uploading`, and of the kind of the row |
+| `media.fail` | Says that the server has no file for a row and will have none, with the reason in `error`: the row is `failed`. Only for a row that is `uploading` |
+| `media.expire` | Marks images and videos whose bytes the server has let go of, with the time as `originalGoneAt` |
+| `media.delete` | Removes the rows of images and videos that are in no part, when the server has deleted what it kept of them |
 
 They are the server's because a channel stands for something that only the server has: the credentials of the account. A channel that a client made up would have none, and one that a client dropped would leave them behind, still good at the network. So an account is connected and disconnected over HTTP, through the routes that `packages/core/src/connect.ts` describes, and a client learns of the outcome as it learns of every change.
 
@@ -204,6 +204,11 @@ An image is a row of `media`, and it is in a part of a post by a row of `part_me
 - **An image outlives the part that it was in, for a day.** Taking an image out of a part, removing the part, and deleting the post remove rows of `part_media` and no row of `media`: an Undo puts the image into a part again with `media.attach`, under a new ID. The server removes the row of an image that has been in no part for a day, with the bytes. One that was still on its way is `failed` first, with `media.fail`, and its row goes once the server has dropped what had arrived of it.
 - **The text of one account has images of its own.** The parts that are written for a target are parts, and have their rows of `part_media`. A client that begins such a text with `target.customize` fills it with the images of the post's text too, with a `media.attach` for each. An image can be in any number of parts.
 - **The server lets go of the bytes** of an image 30 days after the last post that it is in was sent to every account, and keeps a small picture of it: `originalGoneAt` of the row says when. `PLAN.md` section 10 has it.
+- **A video is a row of `media` too**, since `schemaVersion` 13, with `kind` `video`, and everything above holds for it: the row before the bytes, the server that says what it is, the day in no part, the 30 days. What is its own:
+  - Its row has `duration`, how long it plays in milliseconds, `frameRate`, `videoCodec` and `audioCodec`, which are null for an image, and `animated` is false. A client reads all of them from the bytes before it uploads, as for an image, with `scanVideo` of `packages/core/src/media/video.ts`, and the server reads them again and writes what it found with `media.ready`.
+  - A part has images or one video, never both: `media.attach` refuses a video for a part that has anything, and anything for a part that has a video, with `too_many_media`. `validateContent` says the same of a content that has both, which only a client that does not keep to it can make.
+  - It has no small picture, and keeps none when its bytes go: a client shows it by its length, and plays it from the address of the API that serves its bytes.
+  - A client that speaks an older `schemaVersion` knows no video. It is turned away until it has updated itself, as for every change of the synced tables.
 
 ### Channels
 
