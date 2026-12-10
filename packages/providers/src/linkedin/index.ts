@@ -117,16 +117,30 @@ const notesSchema = z.strictObject({
    * refusing the post for one of them: `maxRestarts` at most.
    */
   restarts: z.number().int().nonnegative(),
+  /**
+   * When LinkedIn first refused the post for one of its images, in
+   * milliseconds since the epoch, or null where it has not since the
+   * waits and the uploads anew last began: what `waits` and `restarts`
+   * count. A run of refusals that began longer ago than `refusalsLastMs`
+   * is over, and a step that finds one begins them anew.
+   */
+  refusedSince: z.number().int().nonnegative().nullable(),
 });
 
 type Notes = z.infer<typeof notesSchema>;
 
+/** The notes of a step that has neither uploaded nor been refused. */
+const freshNotes: Notes = {
+  images: [],
+  waits: 0,
+  restarts: 0,
+  refusedSince: null,
+};
+
 /** The notes of a progress, or undefined if they are not the adapter's. */
 function notesOf(state: Json | undefined): Notes | undefined {
   // Progress from before pigy posted images to LinkedIn has none.
-  if (state === null || state === undefined) {
-    return { images: [], waits: 0, restarts: 0 };
-  }
+  if (state === null || state === undefined) return freshNotes;
   return notesSchema.safeParse(state).data;
 }
 
@@ -194,6 +208,14 @@ const maxImageWaits = 6;
 // the step asks to be tried again, with the waits and the limit of the
 // caller.
 const maxRestarts = 1;
+// How long a run of those refusals lasts, from the first: an hour. The
+// progress of a delivery stays for its next attempt, so a step that is
+// run later than that, because the person tried the delivery again,
+// waits and uploads anew as the first attempt did, and does not go on
+// counting what LinkedIn refused then. The waits of the caller after the
+// step has asked to be tried again end well within it: the publishing
+// workflow gives up after about half an hour.
+const refusalsLastMs = 60 * 60 * 1000;
 
 const dayMs = 24 * 60 * 60 * 1000;
 
@@ -656,7 +678,10 @@ export function createLinkedInProvider({
      * LinkedIn still refuses, the images are uploaded anew, once, in case
      * LinkedIn has dropped one that was in no post for long (GUESS). Where
      * it refuses those too, the step asks to be tried again, and the
-     * caller's waits and limits take over.
+     * caller's waits and limits take over. Such a run of refusals is
+     * counted from the first for an hour, `refusalsLastMs`: an attempt
+     * that a person begins later goes through the waits and the upload
+     * anew as the first did.
      *
      * That step records nothing before it sends, because nothing would
      * help a later run: LinkedIn lets pigy read no posts and takes no key
@@ -695,13 +720,20 @@ export function createLinkedInProvider({
       const { accessToken, memberId } = parseCredentials(credentials);
       const recorded =
         progress === null ? null : publishProgressSchema.safeParse(progress);
-      const notes = notesOf(recorded?.data?.state);
-      if ((recorded && !recorded.success) || !notes) {
+      const noted = notesOf(recorded?.data?.state);
+      if ((recorded && !recorded.success) || !noted) {
         throw new ProviderError(
           "fail",
           "pigy cannot read how far it had come with this post.",
         );
       }
+      // A run of refusals that is over: the waits and the uploads anew
+      // begin again from none, with the images that are uploaded.
+      const notes: Notes =
+        noted.refusedSince !== null &&
+        now().getTime() - noted.refusedSince > refusalsLastMs
+          ? { ...noted, waits: 0, restarts: 0, refusedSince: null }
+          : noted;
       const published = (id: string): PublishProgress => ({
         // Every part is in the one post.
         parts: content.parts.map(() => ({ id, url: postUrl(id) })),
@@ -846,9 +878,10 @@ export function createLinkedInProvider({
         ![401, 403, 426, 429].includes(status) &&
         notes.images.some((urn) => message.includes(urn))
       ) {
+        const refusedSince = notes.refusedSince ?? now().getTime();
         if (notes.waits < maxImageWaits) {
           return stepped(
-            { ...notes, waits: notes.waits + 1 },
+            { ...notes, waits: notes.waits + 1, refusedSince },
             imageWaitSeconds,
           );
         }
@@ -857,6 +890,7 @@ export function createLinkedInProvider({
             images: [],
             waits: 0,
             restarts: notes.restarts + 1,
+            refusedSince,
           });
         }
         const said = saidIn(answer, call);

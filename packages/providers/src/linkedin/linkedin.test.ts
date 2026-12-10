@@ -725,6 +725,7 @@ describe("images", () => {
       images: [expect.stringMatching(/^urn:li:image:/), expect.any(String)],
       waits: 0,
       restarts: 0,
+      refusedSince: null,
     });
     for (const address of uploadAddresses) {
       expect(JSON.stringify(steps)).not.toContain(new URL(address).search);
@@ -827,7 +828,12 @@ describe("images", () => {
     // A minute of posts that LinkedIn refused, in waits of ten seconds:
     // nothing was posted with them. Then the image anew, and the post.
     expect(steps.filter(({ waitSeconds }) => waitSeconds > 0)).toHaveLength(6);
-    expect(steps.at(-3)?.state).toEqual({ images: [], waits: 0, restarts: 1 });
+    expect(steps.at(-3)?.state).toEqual({
+      images: [],
+      waits: 0,
+      restarts: 1,
+      refusedSince: expect.any(Number),
+    });
     expect(test.requests.filter(initializes)).toHaveLength(2);
     expect(test.requests.filter(posts)).toHaveLength(8);
     expect(published(test)).toEqual(["Dropped"]);
@@ -867,6 +873,67 @@ describe("images", () => {
     expect(test.requests.filter(initializes)).toHaveLength(2);
     expect(test.requests.filter(posts)).toHaveLength(14);
     expect(published(test)).toEqual([]);
+  });
+
+  it("begins its waits and its uploads anew in an attempt that comes more than an hour after LinkedIn began to refuse the images", async () => {
+    const test = setup();
+    const { credentials } = await connect(test);
+    const images = [await imageOf("one", "Refused, then taken")];
+    const content: PostContent = {
+      parts: [
+        { text: "Taken later", media: [images[0]?.image as ContentImage] },
+      ],
+    };
+    const at: { progress: PublishProgress | null } = { progress: null };
+    const next = () =>
+      test.provider.publishStep({
+        credentials,
+        content,
+        key: "target-1",
+        progress: at.progress,
+        media: sourceOf(images),
+      });
+    // An attempt that LinkedIn refuses the images of until the step asks
+    // to be tried again.
+    test.hooks.intercept = refusingImages;
+    const exhausted = await failure(async () => {
+      for (let steps = 0; steps < 30; steps++) {
+        at.progress = await next();
+        test.world.advance(at.progress.waitSeconds * 1000);
+      }
+    });
+    expect(exhausted.kind).toBe("retry");
+    expect(test.requests.filter(initializes)).toHaveLength(2);
+    expect(test.requests.filter(posts)).toHaveLength(14);
+    // The caller tries again a minute later, within the run of refusals:
+    // one post, and the step asks again.
+    test.world.advance(60_000);
+    await expect(next()).rejects.toMatchObject({ kind: "retry" });
+    expect(test.requests.filter(posts)).toHaveLength(15);
+
+    // A day later the person tries again. LinkedIn has dropped the image
+    // that it refused, and takes one that is uploaded anew.
+    delete test.hooks.intercept;
+    const refused = at.progress?.state as { images: string[] } | undefined;
+    expect(refused?.images).toHaveLength(1);
+    for (const urn of refused?.images ?? []) {
+      test.world.table("linkedin", "image").delete(urn);
+    }
+    test.world.advance(24 * 60 * 60 * 1000);
+    test.requests.length = 0;
+    const steps = await stepsOf(
+      test,
+      credentials,
+      content,
+      sourceOf(images),
+      at.progress,
+    );
+    // A minute of posts that LinkedIn refused, the image anew and the
+    // post: as in an attempt that never met a refusal before.
+    expect(steps.filter(({ waitSeconds }) => waitSeconds > 0)).toHaveLength(6);
+    expect(test.requests.filter(initializes)).toHaveLength(1);
+    expect(test.requests.filter(posts)).toHaveLength(8);
+    expect(published(test)).toEqual(["Taken later"]);
   });
 
   it("does not take a refusal of the post that names no image of it for one of an image", async () => {
