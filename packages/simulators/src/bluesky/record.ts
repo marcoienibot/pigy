@@ -1,4 +1,4 @@
-import type { SimCard, SimEntity, SimImage } from "../world/index.ts";
+import type { SimCard, SimEntity, SimImage, SimVideo } from "../world/index.ts";
 import {
   accountByHandle,
   type PostRecord,
@@ -35,11 +35,13 @@ import {
  * - two facets must not overlap, which the lexicon asks of a client,
  * - a mention has to name an account of this world.
  *
- * Of the embeds, two are simulated: the card of a link,
- * `app.bsky.embed.external`, with its optional picture, and images,
+ * Of the embeds, three are simulated: the card of a link,
+ * `app.bsky.embed.external`, with its optional picture, images,
  * `app.bsky.embed.images`, whose blobs the account has to have uploaded:
- * `imagesProblem`. Not simulated, and refused: every other embed, labels,
- * extra tags and the deprecated entities.
+ * `imagesProblem`, and a video, `app.bsky.embed.video`, whose blob the
+ * video service has put into the PDS: `videoProblem`. Not simulated, and
+ * refused: every other embed, the captions of a video, labels, extra tags
+ * and the deprecated entities.
  */
 
 export const postCollection = "app.bsky.feed.post";
@@ -270,7 +272,9 @@ export function postProblem(
   const embedProblem =
     isObject(record.embed) && record.embed.$type === imagesEmbed
       ? imagesProblem(state, account, record.embed)
-      : externalProblem(state, account, record.embed);
+      : isObject(record.embed) && record.embed.$type === videoEmbed
+        ? videoProblem(state, account, record.embed)
+        : externalProblem(state, account, record.embed);
   if (embedProblem) return embedProblem;
   if (reply !== undefined) {
     if (!isObject(reply)) return "record/reply must be an object";
@@ -455,6 +459,16 @@ function facetsProblem(state: State, text: string, facets: unknown) {
 }
 
 const imagesEmbed = "app.bsky.embed.images";
+const videoEmbed = "app.bsky.embed.video";
+
+/**
+ * The lexicon `app.bsky.embed.video`: a blob of `video/mp4` of a hundred
+ * million bytes at most, and a description of 1000 graphemes and 10,000
+ * bytes.
+ */
+export const maxVideoBytes = 100_000_000;
+const maxVideoAltGraphemes = 1000;
+const maxVideoAltBytes = 10_000;
 
 /** The lexicon `app.bsky.embed.images`: four images of a million bytes. */
 export const maxImages = 4;
@@ -494,6 +508,13 @@ export function blobsOf(
       | undefined;
     const blob = thumb && blobOf(state, account, thumb.ref.$link);
     return blob ? [{ blob, alt: "" }] : [];
+  }
+  if (embed.$type === videoEmbed) {
+    const video = embed.video as { ref: { $link: string } };
+    const blob = blobOf(state, account, video.ref.$link);
+    return blob
+      ? [{ blob, alt: typeof embed.alt === "string" ? embed.alt : "" }]
+      : [];
   }
   if (embed.$type !== imagesEmbed) return [];
   return (embed.images as { image: { ref: { $link: string } }; alt: string }[])
@@ -586,6 +607,70 @@ function blobProblem(
   return undefined;
 }
 
+/**
+ * What is wrong with the embed of a video, or undefined if the simulated
+ * PDS takes it: the lexicon, and that the blob is one that the PDS has, of
+ * the type and the size that the record says. A blob of a video comes
+ * from the video service, which made it of the file that it was sent.
+ */
+function videoProblem(
+  state: State,
+  account: string,
+  embed: Record<string, unknown>,
+): string | undefined {
+  for (const key of Object.keys(embed)) {
+    if (key === "captions" || key === "presentation") {
+      return `record/embed/${key} is not simulated`;
+    }
+    if (!["$type", "video", "alt", "aspectRatio"].includes(key)) {
+      return `record/embed/${key} is not a field of a video embed`;
+    }
+  }
+  const { video, alt, aspectRatio } = embed;
+  if (alt !== undefined) {
+    if (
+      typeof alt !== "string" ||
+      graphemeLength(alt) > maxVideoAltGraphemes ||
+      encoder.encode(alt).length > maxVideoAltBytes
+    ) {
+      return `record/embed/alt must be a string of at most ${maxVideoAltGraphemes} graphemes`;
+    }
+  }
+  if (aspectRatio !== undefined) {
+    if (
+      !isObject(aspectRatio) ||
+      !Number.isInteger(aspectRatio.width) ||
+      !Number.isInteger(aspectRatio.height) ||
+      (aspectRatio.width as number) < 1 ||
+      (aspectRatio.height as number) < 1
+    ) {
+      return "record/embed/aspectRatio must have a width and a height of 1 or more";
+    }
+  }
+  if (
+    !isObject(video) ||
+    video.$type !== "blob" ||
+    !isObject(video.ref) ||
+    typeof video.ref.$link !== "string" ||
+    typeof video.mimeType !== "string" ||
+    typeof video.size !== "number"
+  ) {
+    return "record/embed/video should be a blob ref";
+  }
+  if (video.mimeType !== "video/mp4") {
+    return `record/embed/video: Wrong type of file. It is ${video.mimeType} but it must match video/mp4`;
+  }
+  if (video.size > maxVideoBytes) {
+    return `record/embed/video: This file is too large. It is ${video.size} but the maximum size is ${maxVideoBytes}`;
+  }
+  const stored = blobOf(state, account, video.ref.$link);
+  if (!stored) return `Could not find blob: ${video.ref.$link}`;
+  if (stored.mimeType !== video.mimeType || stored.size !== video.size) {
+    return "record/embed/video is not the blob that the video service made";
+  }
+  return undefined;
+}
+
 /** What is wrong with `embed`, or undefined if the simulated PDS takes it. */
 function externalProblem(
   state: State,
@@ -595,7 +680,7 @@ function externalProblem(
   if (embed === undefined) return undefined;
   if (!isObject(embed)) return "record/embed must be an object";
   if (embed.$type !== externalEmbed) {
-    return `record/embed: the simulated PDS takes ${externalEmbed}, ${imagesEmbed} and no other embed`;
+    return `record/embed: the simulated PDS takes ${externalEmbed}, ${imagesEmbed}, ${videoEmbed} and no other embed`;
   }
   const { external } = embed;
   if (Object.keys(embed).length !== 2 || !isObject(external)) {
@@ -635,8 +720,15 @@ export function shownOf(
   record: Record<string, unknown>,
   /** The DID of the account whose record it is. */
   account: string,
-): { entities: SimEntity[]; card: SimCard | null; images?: SimImage[] } {
-  const images = blobsOf(state, account, record).map(
+): {
+  entities: SimEntity[];
+  card: SimCard | null;
+  images?: SimImage[];
+  video?: SimVideo;
+} {
+  const isVideo = isObject(record.embed) && record.embed.$type === videoEmbed;
+  const [played] = isVideo ? blobsOf(state, account, record) : [];
+  const images = (isVideo ? [] : blobsOf(state, account, record)).map(
     ({ blob, alt }): SimImage => ({
       blob: blob.blob,
       // Read from the bytes when they were uploaded.
@@ -673,5 +765,16 @@ export function shownOf(
         }
       : null,
     ...(!external && images.length > 0 && { images }),
+    ...(played && {
+      video: {
+        blob: played.blob.blob,
+        type: "video/mp4",
+        width: played.blob.width,
+        height: played.blob.height,
+        size: played.blob.size,
+        duration: played.blob.duration ?? 0,
+        alt: played.alt,
+      },
+    }),
   };
 }

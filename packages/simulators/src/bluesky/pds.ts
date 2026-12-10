@@ -1,4 +1,4 @@
-import { imageInfo } from "../world/index.ts";
+import { imageInfo, simulatedSecret } from "../world/index.ts";
 import {
   gatewayError,
   json,
@@ -467,6 +467,73 @@ function getRecord(state: State, pds: Pds, url: URL) {
   );
 }
 
+/** The longest that a service token may last: an hour, GUESS. */
+const maxServiceTokenMs = 60 * 60 * 1000;
+
+/**
+ * `GET /xrpc/com.atproto.server.getServiceAuth`: a token with which the
+ * account shows another service that it is who it says, for one method of
+ * that service, `lxm`, and for a short time. The video service takes one
+ * whose audience is the PDS of the account, for the upload of a blob.
+ *
+ * From the lexicon, with these on top:
+ *
+ * - GUESS, from the code of the reference PDS: a token lasts an hour at
+ *   most, and one without `lxm` a minute.
+ * - GUESS, PLAN.md section 19: that a session of OAuth gets one for
+ *   `com.atproto.repo.uploadBlob` with a scope that lets it upload a
+ *   video, `blob:video/*`, and for nothing else. The permissions of
+ *   atproto have `rpc:` scopes for the rest, which pigy does not ask for.
+ */
+function getServiceAuth(state: State, pds: Pds, request: Request, url: URL) {
+  return forAccount(state, pds, request, "video", 0, (caller) => {
+    const query = url.searchParams;
+    const aud = query.get("aud");
+    const lxm = query.get("lxm");
+    const exp = query.get("exp");
+    if (!aud || !/^did:[a-z]+:[a-zA-Z0-9._:%-]+$/.test(aud)) {
+      return invalid("Params must have the property aud, a DID");
+    }
+    if (lxm !== null && !isNsid(lxm)) {
+      return invalid("Params/lxm must be a valid NSID");
+    }
+    const now = state.world.now().getTime();
+    const expiresAt = exp === null ? now + 60_000 : Number(exp) * 1000;
+    if (
+      !Number.isInteger(expiresAt) ||
+      expiresAt <= now ||
+      expiresAt - now > (lxm === null ? 60_000 : maxServiceTokenMs)
+    ) {
+      return invalid(
+        "cannot request a token with an expiration more than an hour in the future",
+        "BadExpiration",
+      );
+    }
+    const mayUploadVideo = caller.session.scopes.some(
+      (scope) =>
+        scope === "transition:generic" ||
+        scope === "blob:*/*" ||
+        scope === "blob:video/*",
+    );
+    if (lxm !== "com.atproto.repo.uploadBlob" || !mayUploadVideo) {
+      return xrpcError(
+        403,
+        "ScopeMissingError",
+        `Missing required scope "rpc:${lxm ?? "*"}?aud=${aud}"`,
+      );
+    }
+    const token = simulatedSecret();
+    state.serviceTokens.put(token, {
+      token,
+      did: caller.account.id,
+      aud,
+      lxm,
+      expiresAt,
+    });
+    return json(200, { token });
+  });
+}
+
 /** Answers a request to the HTTP API of the PDS at `pds`. */
 export function xrpc(
   state: State,
@@ -487,6 +554,9 @@ export function xrpc(
   }
   if (method === "com.atproto.repo.getRecord" && verb === "GET") {
     return getRecord(state, pds, url);
+  }
+  if (method === "com.atproto.server.getServiceAuth" && verb === "GET") {
+    return getServiceAuth(state, pds, request, url);
   }
   // What the specification has for a method that a server does not have.
   return xrpcError(501, "MethodNotImplemented", "Method Not Implemented");

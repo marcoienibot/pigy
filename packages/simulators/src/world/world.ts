@@ -8,6 +8,7 @@ import {
   type Table,
   table,
 } from "./storage.ts";
+import type { SimVideoType } from "./videos.ts";
 
 /**
  * A simulated world: the accounts, tokens and posts of the simulated
@@ -78,6 +79,8 @@ export type SimPost = {
    * a post without any.
    */
   images?: SimImage[];
+  /** The video of the post. Left out for a post without one. */
+  video?: SimVideo;
   /**
    * What people did with the post that the world does not count by
    * itself: `engage` adds to it. Left out where nobody did anything.
@@ -123,6 +126,24 @@ export type SimImage = {
   height: number;
   /** In bytes. */
   size: number;
+  /** What it shows, as whoever posted it said. Empty if they said nothing. */
+  alt: string;
+};
+
+/**
+ * The video of a simulated post, as the network keeps it: what it found
+ * in the bytes, what the video is said to show, and the name of the bytes
+ * in `blobs` of the world.
+ */
+export type SimVideo = {
+  blob: string;
+  type: SimVideoType;
+  width: number;
+  height: number;
+  /** In bytes. */
+  size: number;
+  /** In milliseconds. */
+  duration: number;
   /** What it shows, as whoever posted it said. Empty if they said nothing. */
   alt: string;
 };

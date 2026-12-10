@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { gifFile, jpegFile, pngFile } from "@pigy/core/test-images";
+import { gifFile, jpegFile, pngFile, videoFile } from "@pigy/core/test-images";
 import { describe, expect, it } from "vitest";
 import {
   answerConsent,
@@ -1818,5 +1818,143 @@ describe("what people did with a status", () => {
 
     expect(shown).toMatchObject({ favourites_count: 0, reblogs_count: 0 });
     expect(shown).not.toHaveProperty("quotes_count");
+  });
+});
+
+describe("video", () => {
+  type MediaJson = {
+    id: string;
+    type: string;
+    url: string | null;
+    description: string | null;
+    meta: { original: { width: number; height: number; duration?: number } };
+    error?: string;
+  };
+
+  /** Uploads `file` as Ada, with a description if one is given. */
+  async function upload(
+    sim: Sim,
+    token: string,
+    file: Uint8Array,
+    description?: string,
+  ) {
+    const form = new FormData();
+    form.set(
+      "file",
+      new Blob([file as Uint8Array<ArrayBuffer>], { type: "video/mp4" }),
+      "video.mp4",
+    );
+    if (description !== undefined) form.set("description", description);
+    const response = await sim.simulator.fetch(`${origin}/api/v2/media`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
+    return { response, media: (await response.clone().json()) as MediaJson };
+  }
+
+  it("says what it takes of a video in the configuration of the instance", async () => {
+    const sim = setup();
+    const response = await api(sim, "GET", "/api/v2/instance");
+    const { configuration } = (await response.json()) as {
+      configuration: { media_attachments: Record<string, unknown> };
+    };
+    expect(configuration.media_attachments).toMatchObject({
+      video_size_limit: 103_809_024,
+      video_frame_rate_limit: 120,
+      video_matrix_limit: 8_294_400,
+    });
+    expect(configuration.media_attachments.supported_mime_types).toEqual(
+      expect.arrayContaining(["video/mp4", "video/quicktime"]),
+    );
+  });
+
+  it("works on a video after it has answered, and posts it once it is done", async () => {
+    const sim = setup();
+    const { token } = await connect(sim);
+    const { response, media } = await upload(
+      sim,
+      token,
+      videoFile({ width: 640, height: 360, frames: 90 }),
+      "A harbour at dusk",
+    );
+    // A video is worked on: 202, and no address until it is done.
+    expect(response.status).toBe(202);
+    expect(media).toMatchObject({ type: "video", url: null });
+    // Not yet: a status that names it is refused.
+    const early = await publish(sim, token, {
+      status: "",
+      media_ids: [media.id],
+    });
+    expect(early.response.status).toBe(422);
+    const first = await api(sim, "GET", `/api/v1/media/${media.id}`, token);
+    expect(first.status).toBe(206);
+    const second = await api(sim, "GET", `/api/v1/media/${media.id}`, token);
+    expect(second.status).toBe(206);
+    const done = await api(sim, "GET", `/api/v1/media/${media.id}`, token);
+    expect(done.status).toBe(200);
+    expect(((await done.json()) as MediaJson).meta.original.duration).toBe(3);
+
+    const { response: posted } = await publish(sim, token, {
+      status: "",
+      media_ids: [media.id],
+    });
+    expect(posted.status).toBe(200);
+    const [{ post: shown } = { post: undefined }] = feed(sim.world);
+    expect(shown?.video).toMatchObject({
+      type: "video/mp4",
+      width: 640,
+      height: 360,
+      duration: 3000,
+      alt: "A harbour at dusk",
+    });
+    expect(shown?.images).toBeUndefined();
+  });
+
+  it("refuses a status with a video and an image", async () => {
+    const sim = setup();
+    const { token } = await connect(sim);
+    const { media: video } = await upload(sim, token, videoFile());
+    for (let ask = 0; ask < 3; ask++) {
+      await api(sim, "GET", `/api/v1/media/${video.id}`, token);
+    }
+    const form = new FormData();
+    form.set(
+      "file",
+      new Blob([(await pngFile(4, 4)) as Uint8Array<ArrayBuffer>]),
+      "image.png",
+    );
+    const image = (await (
+      await sim.simulator.fetch(`${origin}/api/v2/media`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      })
+    ).json()) as MediaJson;
+    const { response, status } = await publish(sim, token, {
+      status: "Both",
+      media_ids: [video.id, image.id],
+    });
+    expect(response.status).toBe(422);
+    expect(status.error).toContain("Cannot attach a video");
+  });
+
+  it.each([
+    [
+      "more frames a second than it takes",
+      videoFile({ frameRate: 240, frames: 240 }),
+      "more than 120 frames per second",
+    ],
+    [
+      "a larger picture than it takes",
+      videoFile({ width: 7680, height: 4320 }),
+      "videos are not supported",
+    ],
+  ] as const)("refuses a video with %s", async (_, file, why) => {
+    const sim = setup();
+    const { token } = await connect(sim);
+    const { response, media } = await upload(sim, token, file);
+    expect(response.status).toBe(422);
+    expect(media.error).toContain(why);
   });
 });

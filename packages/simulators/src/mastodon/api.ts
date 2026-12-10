@@ -1,10 +1,13 @@
 import { webPageAt } from "../web/index.ts";
+import type { SimImage, SimVideo } from "../world/index.ts";
 import { apiError, bodyParams, json, text } from "./http.ts";
 import {
   attachable,
+  isVideo,
   mediaJson,
   mediaLimits,
   supportedImageTypes,
+  supportedVideoTypes,
 } from "./media.ts";
 import {
   type App,
@@ -103,16 +106,16 @@ export function showInstance(state: State, instance: Instance): Response {
         characters_reserved_per_url: instance.charactersReservedPerUrl,
       },
       media_attachments: {
-        supported_mime_types: [...supportedImageTypes, "video/mp4"],
+        supported_mime_types: [...supportedImageTypes, ...supportedVideoTypes],
         // From 4.4 on.
         ...(atLeast(instance.version, 4, 4) && {
           description_limit: mediaLimits.descriptionLimit,
         }),
         image_size_limit: mediaLimits.imageSizeLimit,
         image_matrix_limit: mediaLimits.imageMatrixLimit,
-        video_size_limit: 103_809_024,
-        video_frame_rate_limit: 120,
-        video_matrix_limit: 8_294_400,
+        video_size_limit: mediaLimits.videoSizeLimit,
+        video_frame_rate_limit: mediaLimits.videoFrameRateLimit,
+        video_matrix_limit: mediaLimits.videoMatrixLimit,
       },
       polls: {
         max_options: 4,
@@ -454,18 +457,31 @@ export async function createStatus(
           description: firstPage.ogDescription ?? firstPage.description ?? "",
         }
       : null,
-    ...(attached.length > 0 && {
-      images: attached.map(
-        ({ blob, type, width, height, size, description }) => ({
-          blob,
-          type,
-          width,
-          height,
-          size,
-          alt: description,
-        }),
-      ),
-    }),
+    ...(attached[0] &&
+      isVideo(attached[0]) && {
+        video: {
+          blob: attached[0].blob,
+          type: attached[0].type as SimVideo["type"],
+          width: attached[0].width,
+          height: attached[0].height,
+          size: attached[0].size,
+          duration: attached[0].duration ?? 0,
+          alt: attached[0].description,
+        },
+      }),
+    ...(attached.length > 0 &&
+      !attached.some(isVideo) && {
+        images: attached.map(
+          ({ blob, type, width, height, size, description }) => ({
+            blob,
+            type: type as SimImage["type"],
+            width,
+            height,
+            size,
+            alt: description,
+          }),
+        ),
+      }),
   };
   state.statuses.put(id, status);
   for (const media of attached) {

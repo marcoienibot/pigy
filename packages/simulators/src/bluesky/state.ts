@@ -136,9 +136,47 @@ export type StoredBlob = {
   /** What the bytes are, as the PDS reads them. */
   width: number;
   height: number;
+  /** Of a video, in milliseconds, as the video service read it. */
+  duration?: number;
   /** In milliseconds since the epoch. */
   createdAt: number;
   record: string | null;
+};
+
+/**
+ * A token that a PDS issued for its account to show to another service,
+ * `com.atproto.server.getServiceAuth`: for the method `lxm` of the
+ * service `aud`, until `expiresAt`.
+ */
+export type ServiceToken = {
+  token: string;
+  did: string;
+  aud: string;
+  lxm: string;
+  /** In milliseconds since the epoch. */
+  expiresAt: number;
+};
+
+/**
+ * A video that the video service works on, or has worked on: the file
+ * that it was sent, and how far it has come with it.
+ */
+export type VideoJob = {
+  jobId: string;
+  did: string;
+  /** The hash of the file that it was sent. */
+  cid: string;
+  /** The name of the bytes in the blobs of the world. */
+  blob: string;
+  size: number;
+  width: number;
+  height: number;
+  /** In milliseconds. */
+  duration: number;
+  /** How often it was asked about: it is done after the second time. */
+  asks: number;
+  /** In milliseconds since the epoch. */
+  createdAt: number;
 };
 
 /** What a rate limit has counted since `start`. */
@@ -162,6 +200,8 @@ export type State = {
   /** The code challenges that were used, with the time until which they count. */
   challenges: Table<number>;
   counters: Table<Counter>;
+  serviceTokens: Table<ServiceToken>;
+  videoJobs: Table<VideoJob>;
   /**
    * The fault that strikes a request that does `operation`, if one is
    * armed. A request without a token has none to lose.
@@ -196,6 +236,8 @@ export type BlueskyFaultKind = (typeof blueskyFaultKinds)[number];
  * - `profile`: reading the profile of an account.
  * - `publish`, `read` and `delete`: writing, reading and deleting a post.
  * - `stats`: asking the app view what people did with a post.
+ * - `video`: handing a video to the video service, and asking it how far
+ *   it has come.
  */
 export const blueskyOperations = [
   "identity",
@@ -208,6 +250,7 @@ export const blueskyOperations = [
   "read",
   "delete",
   "stats",
+  "video",
 ] as const;
 
 export type Operation = (typeof blueskyOperations)[number];
@@ -226,6 +269,8 @@ export function createState(world: SimWorld): State {
     replays: world.table("bluesky", "replay"),
     challenges: world.table("bluesky", "challenge"),
     counters: world.table("bluesky", "counter"),
+    serviceTokens: world.table("bluesky", "service-token"),
+    videoJobs: world.table("bluesky", "video-job"),
     takeFault: (operation, kinds, hasToken) =>
       world.faults.take(
         "bluesky",

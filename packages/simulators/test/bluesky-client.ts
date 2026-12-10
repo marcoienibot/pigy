@@ -289,6 +289,20 @@ export function agent(
       return tokens;
     },
 
+    /** Calls a method of a PDS that reads, as the account of a token. */
+    query(
+      pds: string,
+      method: string,
+      accessToken: string,
+      params: Record<string, string>,
+    ) {
+      return send(
+        `https://${pds}/xrpc/${method}?${new URLSearchParams(params)}`,
+        { method: "GET" },
+        accessToken,
+      );
+    },
+
     /** Calls a method of the HTTP API of a PDS as the account of a token. */
     xrpc(
       pds: string,

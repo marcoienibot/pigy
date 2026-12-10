@@ -109,6 +109,7 @@ const operations: Record<string, string> = {
   revoke: "Giving the access back",
   profile: "Reading the profile",
   stats: "Reading the stats of a post",
+  video: "Uploading a video",
 };
 
 /** What the fault `kind` is called, and what it does on `network`. */

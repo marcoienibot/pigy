@@ -1,4 +1,4 @@
-import { pngFile } from "@pigy/core/test-images";
+import { pngFile, videoFile } from "@pigy/core/test-images";
 import { describe, expect, it } from "vitest";
 import {
   agent,
@@ -1487,5 +1487,170 @@ describe("the app view", () => {
 
     expect(answer.status).toBe(429);
     expect(answer.headers.get("Retry-After")).toBe("60");
+  });
+});
+
+describe("the video service", () => {
+  const videoOrigin = "https://video.bsky.app";
+
+  /** A service token for the upload of a blob, from the PDS of the account. */
+  async function serviceToken(
+    sim: Sim,
+    accessToken: string,
+    params: Record<string, string> = {},
+  ) {
+    return sim.pigy.query(
+      pdsHost,
+      "com.atproto.server.getServiceAuth",
+      accessToken,
+      {
+        aud: `did:web:${pdsHost}`,
+        lxm: "com.atproto.repo.uploadBlob",
+        exp: String(Math.floor(start.getTime() / 1000) + 30 * 60),
+        ...params,
+      },
+    );
+  }
+
+  /** Hands `file` to the video service with `token`, as the guide does. */
+  function upload(sim: Sim, token: string, file: Uint8Array, did = sim.ada.id) {
+    return sim.simulator.fetch(
+      `${videoOrigin}/xrpc/app.bsky.video.uploadVideo?${new URLSearchParams({ did, name: "video.mp4" })}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "video/mp4",
+        },
+        body: file as Uint8Array<ArrayBuffer>,
+      },
+    );
+  }
+
+  const jobStatus = async (sim: Sim, jobId: string) =>
+    sim.simulator.fetch(
+      `${videoOrigin}/xrpc/app.bsky.video.getJobStatus?${new URLSearchParams({ jobId })}`,
+    );
+
+  it("issues a service token for the upload of a blob to a session that may upload a video, and for nothing else", async () => {
+    const sim = await setup();
+    const { access_token: accessToken } = await connected(sim);
+    const issued = await serviceToken(sim, accessToken);
+    expect(issued.status).toBe(200);
+    expect(isSimulatedSecret(String((await body(issued)).token))).toBe(true);
+    const other = await serviceToken(sim, accessToken, {
+      lxm: "app.bsky.video.getUploadLimits",
+    });
+    expect(other.status).toBe(403);
+    // An hour at most.
+    const long = await serviceToken(sim, accessToken, {
+      exp: String(Math.floor(start.getTime() / 1000) + 2 * 60 * 60),
+    });
+    expect(long.status).toBe(400);
+    expect((await body(long)).error).toBe("BadExpiration");
+  });
+
+  it("takes a video, works on it, and puts its blob into the PDS for a post to embed", async () => {
+    const sim = await setup();
+    const { access_token: accessToken } = await connected(sim);
+    const { token } = (await (await serviceToken(sim, accessToken)).json()) as {
+      token: string;
+    };
+    const file = videoFile({ width: 640, height: 360, frames: 60 });
+    const uploaded = await upload(sim, token, file);
+    expect(uploaded.status).toBe(200);
+    const { jobId, state } = (await uploaded.json()) as {
+      jobId: string;
+      state: string;
+    };
+    expect(state).toBe("JOB_STATE_CREATED");
+    // The same file again is the same job.
+    const again = await upload(sim, token, file);
+    expect(again.status).toBe(409);
+    expect(await body(again)).toMatchObject({ error: "already_exists", jobId });
+
+    const working = (await (await jobStatus(sim, jobId)).json()) as {
+      jobStatus: { state: string };
+    };
+    expect(working.jobStatus.state).toBe("JOB_STATE_ENCODING");
+    const done = (await (await jobStatus(sim, jobId)).json()) as {
+      jobStatus: { state: string; blob: Record<string, unknown> };
+    };
+    expect(done.jobStatus.state).toBe("JOB_STATE_COMPLETED");
+    const written = await createRecord(
+      sim,
+      accessToken,
+      post("", {
+        embed: {
+          $type: "app.bsky.embed.video",
+          video: done.jobStatus.blob,
+          alt: "A harbour at dusk",
+          aspectRatio: { width: 640, height: 360 },
+        },
+      }),
+    );
+    expect(written.status).toBe(200);
+    const [{ post: shown } = { post: undefined }] = feed(sim.world);
+    expect(shown?.video).toMatchObject({
+      type: "video/mp4",
+      width: 640,
+      height: 360,
+      duration: 2000,
+      alt: "A harbour at dusk",
+    });
+    expect(sim.world.blobs.get(shown?.video?.blob ?? "")).toEqual(file);
+  });
+
+  it("refuses an embed of a video that the PDS does not have", async () => {
+    const sim = await setup();
+    const { access_token: accessToken } = await connected(sim);
+    const written = await createRecord(
+      sim,
+      accessToken,
+      post("", {
+        embed: {
+          $type: "app.bsky.embed.video",
+          video: {
+            $type: "blob",
+            ref: { $link: "bafkreinothere" },
+            mimeType: "video/mp4",
+            size: 100,
+          },
+        },
+      }),
+    );
+    expect(written.status).toBe(400);
+    expect((await body(written)).error).toBe("BlobNotFound");
+  });
+
+  it("refuses a token for another audience, one that has ended, and a video that is longer than three minutes", async () => {
+    const sim = await setup();
+    const { access_token: accessToken } = await connected(sim);
+    const tokenOf = async (params: Record<string, string> = {}) =>
+      (
+        (await (await serviceToken(sim, accessToken, params)).json()) as {
+          token: string;
+        }
+      ).token;
+    const elsewhere = await upload(
+      sim,
+      await tokenOf({ aud: "did:web:video.bsky.app" }),
+      videoFile(),
+    );
+    expect(elsewhere.status).toBe(401);
+    const ending = await tokenOf({
+      exp: String(Math.floor(start.getTime() / 1000) + 60),
+    });
+    sim.world.advance(2 * minute);
+    expect((await upload(sim, ending, videoFile())).status).toBe(401);
+    const long = await upload(
+      sim,
+      await tokenOf({
+        exp: String(Math.floor(sim.world.now().getTime() / 1000) + 60),
+      }),
+      // Four minutes at one frame a second.
+      videoFile({ frames: 240, frameRate: 1 }),
+    );
+    expect(long.status).toBe(400);
   });
 });
