@@ -1,0 +1,196 @@
+import {
+  channelChoice,
+  connectSimulated,
+  connectSimulatedBluesky,
+  connectSimulatedLinkedIn,
+  deliveryTo,
+  editor,
+  feedOf,
+  grace,
+  graceOnBluesky,
+  graceOnLinkedIn,
+  openScreen,
+  overflowOf,
+  publishPanel,
+  sentPost,
+} from "../app.ts";
+import { expect, type Locator, type Page, test } from "../fixtures.ts";
+import { file, png } from "../images.ts";
+import { mp4 } from "../videos.ts";
+
+// Videos in the editor of a draft, with the built Worker behind the page:
+// attaching one to a part of its own, describing it, what an account
+// would refuse, and a post that goes out with its video to a simulated
+// Mastodon and a simulated Bluesky account. Each test is somebody of their
+// own, in their own sandbox: `ownPage`. The Worker tests cover what the
+// server makes of a file.
+//
+// What these cannot show: a video that plays. The files are made here,
+// byte by byte, and their frames hold no picture, so Chromium has nothing
+// to draw. What a page does with a video, that it loads it from the API in
+// ranges under the policy of the app, they show.
+
+/** The video of the one part of the open draft. */
+const videoOf = (page: Page, of = "the post"): Locator =>
+  page.getByRole("list", { name: `Video of ${of}` });
+
+/** Chooses `files` with the picker of the part, as a person does. */
+async function choose(
+  page: Page,
+  files: ReturnType<typeof file>[],
+  of = "the post",
+) {
+  await page.getByLabel(`Image or video files for ${of}`).setInputFiles(files);
+}
+
+/** A video file of two seconds, as a person chooses it. */
+const pier = () => file("pier.mp4", mp4(640, 360, { seconds: 2 }), "video/mp4");
+
+/**
+ * Has `video` load what it shows of itself, as a player does before it
+ * plays, and returns the status of every answer of the server to it.
+ */
+async function loaded(page: Page, video: Locator): Promise<number[]> {
+  const src = (await video.getAttribute("src")) ?? "";
+  const statuses: number[] = [];
+  page.on("response", (response) => {
+    if (new URL(response.url()).pathname === src) {
+      statuses.push(response.status());
+    }
+  });
+  // Nothing of a video is fetched before somebody plays it. What the
+  // browser makes of the bytes does not matter here: they hold no
+  // picture, and the player may give up on them.
+  await video.evaluate((element) => {
+    const player = element as HTMLVideoElement;
+    player.preload = "metadata";
+    player.load();
+  });
+  await expect.poll(() => statuses.length).toBeGreaterThan(0);
+  return statuses;
+}
+
+test("a video goes into a part of its own, is described, and goes out to a simulated Mastodon and Bluesky account, which the Sent screen and the feeds play from the server", async ({
+  ownPage: page,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await connectSimulatedBluesky(page, graceOnBluesky);
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  const text = "The pier, in motion";
+  await editor(page).fill(text);
+  await choose(page, [pier()]);
+
+  const tile = videoOf(page).getByRole("listitem");
+  // How long it plays, read on the device before anything was sent.
+  await expect(tile).toContainText("0:02");
+  // The server reads the video again, which takes its time on a machine
+  // that runs other tests.
+  await expect(tile.getByRole("status")).toHaveCount(0, { timeout: 30_000 });
+  // A part with a video has nothing else in it.
+  await expect(page.getByRole("button", { name: "Add more" })).toBeDisabled();
+  await expect(page.getByText("The video has no description.")).toBeVisible();
+  await tile
+    .getByRole("textbox", { name: "Description of video of the post" })
+    .fill("Waves at dawn");
+  await expect(page.getByText("The video has no description.")).toHaveCount(0);
+
+  await channelChoice(page, grace).click();
+  await channelChoice(page, graceOnBluesky).click();
+  const publish = publishPanel(page).getByRole("button", {
+    name: "Publish now",
+  });
+  await expect(publish).toBeEnabled();
+  await publish.click();
+  await expect(editor(page)).toHaveCount(0);
+
+  await openScreen(page, "Sent");
+  const post = sentPost(page, text);
+  // Each delivery waits, by the clock of the server, for its network to
+  // work on the video: Mastodon for its processing, Bluesky for the job of
+  // its video service. The post says "Sent" only once both are.
+  for (const handle of [grace, graceOnBluesky]) {
+    await expect(deliveryTo(post, handle)).toContainText("Sent", {
+      timeout: 90_000,
+    });
+  }
+  // A <video> has no role of its own: it is found by its name.
+  const player = post.locator('video[aria-label="Video: Waves at dawn"]');
+  await expect(player).toHaveAttribute("preload", "none");
+  await expect(player).toHaveAttribute(
+    "src",
+    /^\/api\/workspaces\/[^/]+\/media\/[^/]+\/original$/,
+  );
+  // Asked for in a range, as a player asks, with the cookie of the
+  // session, and allowed by the policy of the app: a refusal fails the
+  // test by itself.
+  expect(await loaded(page, player)).toContain(206);
+
+  await openScreen(page, "Simulator");
+  for (const handle of [grace, graceOnBluesky]) {
+    const published = feedOf(page, handle)
+      .getByRole("article")
+      .filter({ hasText: text });
+    const video = published.locator('video[aria-label="Video: Waves at dawn"]');
+    await expect(video).toHaveAttribute("src", /^\/api\/sandbox\/videos\//);
+    await expect(published).toContainText("0:02");
+    expect(await loaded(page, video)).toContain(206);
+  }
+  expect(await overflowOf(page)).toBe(0);
+});
+
+test("a part takes a video or images, never both, and an account that takes no video yet is said to", async ({
+  ownPage: page,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulatedLinkedIn(page, graceOnLinkedIn);
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("One or the other");
+  // Chosen first: the notices of the refusals below lie over the panel on
+  // a phone for as long as they are on screen.
+  await channelChoice(page, graceOnLinkedIn).click();
+  await choose(page, [pier()]);
+  await expect(videoOf(page).getByRole("listitem")).toHaveCount(1);
+
+  // pigy publishes no videos to LinkedIn yet: said next to the account.
+  await expect(publishPanel(page)).toContainText(
+    "pigy does not publish videos to LinkedIn yet.",
+  );
+  await expect(
+    publishPanel(page).getByRole("button", { name: "Publish now" }),
+  ).toBeDisabled();
+
+  // An image after the video is not taken, and neither is a second video.
+  await choose(page, [file("boats.png", png(64, 48)), pier()]);
+  await expect(
+    page.getByRole("listitem").filter({
+      hasText:
+        "boats.png was not added: a part with a video has nothing else in it.",
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("listitem").filter({
+      hasText:
+        "pier.mp4 was not added: a part with a video has nothing else in it.",
+    }),
+  ).toBeVisible();
+  await expect(videoOf(page).getByRole("listitem")).toHaveCount(1);
+  await expect(
+    page.getByRole("list", { name: "Images of the post" }),
+  ).toHaveCount(0);
+
+  // Removed, the video makes room for images.
+  await videoOf(page)
+    .getByRole("button", { name: "Remove video of the post" })
+    .click();
+  await expect(videoOf(page)).toHaveCount(0);
+  await choose(page, [file("boats.png", png(64, 48))]);
+  await expect(
+    page
+      .getByRole("list", { name: "Images of the post" })
+      .getByRole("listitem"),
+  ).toHaveCount(1);
+  expect(await overflowOf(page)).toBe(0);
+});
