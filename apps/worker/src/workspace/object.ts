@@ -578,15 +578,24 @@ export function workspaceObject(
      * `ids`, before it writes a byte of them into the bucket: `beginIntake`
      * of the store. The alarm deletes what the bucket has of one whose row
      * is not made within `intakeLifetimeMs`, so it is set for that.
-     * Returns nothing if `workspace` is not the one that the object holds.
+     * Returns false, and notes nothing, if the workspace is frozen, and
+     * nothing if `workspace` is not the one that the object holds.
      */
     async beginIntake(
       workspace: WorkspaceIdentity,
       ids: string[],
-    ): Promise<true | undefined> {
+    ): Promise<boolean | undefined> {
       if (!this.#store.bind(workspaceIdentitySchema.parse(workspace))) {
         return undefined;
       }
+      // Whether it is frozen, first: a frozen workspace takes no image in,
+      // and the request then fetches nothing and writes nothing into the
+      // bucket. Its owner has lost their access, and its keys with it in
+      // the same batch of D1, so this is a request whose key was found good
+      // a moment before the freeze. One that is frozen after this, while
+      // its files come, makes its rows as any call of the API that writes
+      // in a frozen workspace does, which takes up no post: `api`.
+      if (await this.#frozen()) return false;
       this.#store.beginIntake(z.array(idSchema).parse(ids), now().getTime());
       // If this fails, the next change or the next alarm sets it.
       await this.#setNextAlarm().catch((error: unknown) =>

@@ -124,6 +124,8 @@ const callWrites: Record<ApiCall["op"], boolean> = {
   movePost: true,
   getPostingSchedule: false,
   putPostingSchedule: true,
+  createMedia: true,
+  getMedia: false,
 };
 
 /** Whether `call` writes: see `callWrites`. */

@@ -67,7 +67,9 @@ export type Intake = {
   now: Date;
   /**
    * Tells the workspace that the request begins to take in the images
-   * `ids`, before a byte of them goes into the bucket.
+   * `ids`, before a byte of them goes into the bucket and before anything
+   * is fetched. Throws where the workspace takes no image in, because it
+   * is frozen: nothing is begun then.
    */
   begin(ids: string[]): Promise<void>;
   /**

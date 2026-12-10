@@ -27,6 +27,7 @@ import { feed } from "@pigy/simulators/world";
 import { drizzle } from "drizzle-orm/d1";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { uploadUses } from "../src/db/schema.ts";
+import { dataPolicy } from "../src/security-headers.ts";
 import { intakeLifetimeMs, WorkspaceStore } from "../src/workspace/store.ts";
 import { type ApiClient, apiClient, makeKey, startedApi } from "./api.ts";
 import { connectInSandbox, connectLinkedInInSandbox } from "./channels.ts";
@@ -147,6 +148,13 @@ describe.each(["live", "sandbox"] as const)(
 
       const response = await upload(api, file);
       expect(response.status).toBe(201);
+      // An answer of the API, which allows a browser nothing and names
+      // where a browser reports what it refuses: security-headers.test.ts
+      // says the text of `dataPolicy`.
+      expect(response.headers.get("Content-Security-Policy")).toBe(dataPolicy);
+      expect(response.headers.get("Reporting-Endpoints")).toBe(
+        'csp="/api/policy-reports"',
+      );
       const media = apiMediaSchema.parse(await response.json());
       expect(media).toMatchObject({
         status: "ready",

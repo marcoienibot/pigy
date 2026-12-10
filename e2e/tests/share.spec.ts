@@ -435,6 +435,46 @@ test("images that are shared are kept on the device, shown, and become a draft w
   await screen.close();
 });
 
+test("the share screen that a share is sent on to has the policy of the app, with where a browser reports what it refuses", async ({
+  ownPage: page,
+  context,
+}) => {
+  await serviceWorkerAnswersFor(page);
+  const origin = new URL(page.url()).origin;
+  const screenAnswer = context.waitForEvent(
+    "response",
+    (response) =>
+      new URL(response.url()).pathname === "/share" &&
+      response.request().method() === "GET",
+  );
+
+  const screen = await postShare(context, origin, { text: "Policed" }, [
+    file("boats.png", png(320, 240)),
+  ]);
+  await expect(pictures(screen)).toHaveCount(1);
+
+  // The service worker took the form in and sent the browser on, and it
+  // answered the screen from the device, with the headers that the app
+  // shell came with: the policy of `_headers`, which ends with where a
+  // browser reports a refusal, as security-headers.spec.ts has it, and the
+  // endpoint that `report-to` names.
+  const answer = await screenAnswer;
+  expect(answer.fromServiceWorker()).toBe(true);
+  expect(answer.headers()["content-security-policy"]).toMatch(
+    /^default-src 'none'; script-src 'self' 'sha256-[A-Za-z0-9+/]+='; style-src 'self' ('sha256-[A-Za-z0-9+/]+=' ?)+; img-src 'self' blob: https:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; report-to csp; report-uri \/api\/policy-reports$/,
+  );
+  expect(answer.headers()["reporting-endpoints"]).toBe(
+    'csp="/api/policy-reports"',
+  );
+  // The pictures of the files are addresses of the page, `blob:`, which
+  // the policy lets through: the `test` of fixtures.ts fails a test whose
+  // page did what it refuses.
+  await expect(pictures(screen).first()).toHaveAttribute("src", /^blob:/);
+  await screen.getByRole("button", { name: "Discard" }).click();
+  await expect.poll(() => waitingShares(screen)).toBe(0);
+  await screen.close();
+});
+
 test("a form that a site posts to the share address saves nothing and uploads nothing, and its files go when the person discards them", async ({
   ownPage: page,
   context,

@@ -7,7 +7,9 @@ import {
   publishRecordLifetimeMs,
   publishRecordPageSize,
   publishRecordResponseSchema,
+  sandboxImage,
 } from "@pigy/core";
+import { apiMediaSchema } from "@pigy/core/api";
 import { feed } from "@pigy/simulators/world";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { apiClient, makeKey, startedApi } from "./api.ts";
@@ -375,6 +377,44 @@ it("records a post of the public API with the ID of its key, and never the key",
   // A draft of the API is no request to publish.
   await api.create({ text: "A draft", saveToDraft: true });
   expect((await recordOf(browser, workspace)).requests).toHaveLength(1);
+});
+
+it("records a post that the public API shares with images with the ID of its key, as one without", async () => {
+  const { test, browser, workspaces } = await startedApi();
+  const workspace = workspaces.live;
+  const channelId = await connectAccount(test, browser, workspace);
+  const { apiKey, secret } = await makeKey(browser, workspace);
+  const api = apiClient(test, secret);
+  const uploaded = await api.call("/media", {
+    method: "POST",
+    body: await photo(),
+    headers: { "Content-Type": "image/jpeg" },
+  } as Parameters<typeof api.call>[1]);
+  expect(uploaded.status).toBe(201);
+  const { id: mediaId } = apiMediaSchema.parse(await uploaded.json());
+
+  // One image uploaded before, and one that the Worker fetches while it
+  // takes the request: the call that makes the rows of the images makes
+  // the post and asks for its delivery in the same transaction.
+  const post = await api.create({
+    text: "From a script, with images",
+    channelIds: [channelId],
+    mode: "shareNow",
+    assets: [{ image: { mediaId } }, { image: { url: sandboxImage } }],
+  });
+  expect(await api.ended(post.id)).toMatchObject({ status: "sent" });
+  expect(feed(test.network.world)[0]?.post.images).toHaveLength(2);
+
+  const record = await recordOf(browser, workspace);
+  expect(record.requests).toMatchObject([
+    {
+      postId: post.id,
+      source: "api",
+      apiKeyId: apiKey.id,
+      deliveries: [{ channelId, outcome: "sent" }],
+    },
+  ]);
+  expect(JSON.stringify(record)).not.toContain(secret);
 });
 
 it("records a delivery that a disconnect ended as such", async () => {

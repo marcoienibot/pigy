@@ -45,7 +45,7 @@ import {
   noteIntakeUpload,
 } from "../workspace/workspaces.ts";
 import { docsPage } from "./docs.ts";
-import { type ApiKeyAuth, verifyApiKey } from "./keys.ts";
+import { type ApiKeyAuth, ownerWithoutAccess, verifyApiKey } from "./keys.ts";
 import {
   addressesOf,
   dropImages,
@@ -289,7 +289,10 @@ function withImages(
 /**
  * What the routes take an image in with, for the workspace of the key:
  * the workspace is told of every image before its bytes go into the
- * bucket, and nothing new is begun once the client has gone.
+ * bucket, and nothing new is begun once the client has gone. A workspace
+ * that is frozen takes nothing in, and the request is refused as a key of
+ * a frozen workspace is: its owner has lost their access, and its keys
+ * were revoked with the freeze, after this one was found good.
  */
 function intakeOf(c: ApiContext, now: Date): Intake {
   const { workspace } = c.var.api;
@@ -298,7 +301,12 @@ function intakeOf(c: ApiContext, now: Date): Intake {
     transformer: imagesTransformer(c.env.IMAGES),
     workspaceId: workspace.id,
     now,
-    begin: (ids) => beginIntake(c.env.WORKSPACE, workspace, ids),
+    begin: async (ids) => {
+      if (!(await beginIntake(c.env.WORKSPACE, workspace, ids))) {
+        c.header("WWW-Authenticate", "Bearer");
+        throw new HTTPException(401, { message: ownerWithoutAccess });
+      }
+    },
     noteUpload: (id, uploadId) =>
       noteIntakeUpload(c.env.WORKSPACE, workspace, id, uploadId),
     signal: c.req.raw.signal,

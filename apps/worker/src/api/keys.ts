@@ -206,6 +206,14 @@ export type ApiKeyRefusal = { refused: string };
 const unknown = { refused: "This API key is not valid" };
 
 /**
+ * The refusal of a key whose owner is no longer let in, which is also what
+ * a request is told that finds the workspace of its key frozen on its way:
+ * `intakeOf` of routes.ts.
+ */
+export const ownerWithoutAccess =
+  "The owner of this API key no longer has access";
+
+/**
  * Whom `key` acts for, or why it is refused. `key` is what came after
  * "Bearer".
  *
@@ -278,7 +286,7 @@ export async function verifyApiKey(
   }
   const role = adminEmails.has(row.email) ? "admin" : row.role;
   if (!role) {
-    return { refused: "The owner of this API key no longer has access" };
+    return { refused: ownerWithoutAccess };
   }
 
   if (

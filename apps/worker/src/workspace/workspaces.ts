@@ -366,17 +366,19 @@ export async function callWorkspaceApi(
  * Tells `workspace` that a request of the public API begins to take in
  * the images `ids`, before a byte of them goes into the bucket: what the
  * request leaves there without a row is deleted by the alarm of the
- * workspace then, whatever becomes of the request.
+ * workspace then, whatever becomes of the request. False if the workspace
+ * is frozen, which takes no image in: nothing is noted then.
  */
 export async function beginIntake(
   namespace: Bindings["WORKSPACE"],
   workspace: WorkspaceIdentity,
   ids: string[],
-): Promise<void> {
+): Promise<boolean> {
   const begun = await namespace
     .getByName(workspace.id)
     .beginIntake(workspace, ids);
-  if (!begun) throw foreign(workspace);
+  if (begun === undefined) throw foreign(workspace);
+  return begun;
 }
 
 /**

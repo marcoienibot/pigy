@@ -3,7 +3,12 @@ import {
   runDurableObjectAlarm,
   runInDurableObject,
 } from "cloudflare:test";
-import { haltedMessage, syncCloseCodes, uploadChunks } from "@pigy/core";
+import {
+  haltedMessage,
+  sandboxImage,
+  syncCloseCodes,
+  uploadChunks,
+} from "@pigy/core";
 import { feed } from "@pigy/simulators/world";
 import { eq } from "drizzle-orm";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -861,6 +866,67 @@ it("reads in D1 whether the workspace is frozen before a call of the public API 
   // does not.
   await api.create({ text: "A draft", saveToDraft: true });
   expect(freezeReads()).toBe(1);
+});
+
+it("takes no image of the public API into a frozen workspace, and fetches nothing and writes nothing into the bucket for it", async () => {
+  const { test, browser: admin } = await started();
+  await invite(test, member.email);
+  const removed = await signedIn(test, member);
+  const { live } = await workspaceIds(removed);
+  const api = apiClient(test, (await makeKey(removed, live)).secret);
+  const file = await photo();
+  const uploadFile = () =>
+    api.call("/media", {
+      method: "POST",
+      body: file,
+      headers: { "Content-Type": "image/jpeg" },
+    } as Parameters<typeof api.call>[1]);
+  const postWithImage = () =>
+    api.call("/posts", {
+      method: "POST",
+      json: {
+        text: "With an image",
+        saveToDraft: true,
+        assets: [{ image: { url: sandboxImage } }],
+      },
+    });
+  /** The images that the object of the workspace was told of. */
+  const intakes = () =>
+    runInDurableObject(objectOf(live), (_, state) =>
+      state.storage.sql.exec("select media_id from api_intake").toArray(),
+    );
+
+  // The access ends after the Worker has found the key good, which it
+  // was until then: the key is still good in D1 here, and the word of
+  // the freeze to the object was lost.
+  await freezeInD1(test, live);
+  for (const response of [await uploadFile(), await postWithImage()]) {
+    expect(response.status).toBe(401);
+    expect(response.headers.get("WWW-Authenticate")).toBe("Bearer");
+    expect(await response.json()).toMatchObject({
+      message: "The owner of this API key no longer has access",
+    });
+  }
+  // The object read D1 before it noted an image: nothing was fetched,
+  // nothing went into the bucket, and nothing is left for the alarm.
+  expect(await frozenInObject(live)).not.toBeNull();
+  expect(
+    test.network.requests.filter((request) =>
+      request.includes(new URL(sandboxImage).host),
+    ),
+  ).toEqual([]);
+  expect(await kept(live)).toEqual([]);
+  expect(await intakes()).toEqual([]);
+
+  // Once the removal has run its course the key is revoked, which is what
+  // a request finds first then.
+  await remove(test, admin, member.email);
+  expect((await uploadFile()).status).toBe(401);
+  expect(await postWithImage().then((response) => response.json())).toEqual({
+    error: "UnauthorizedError",
+    message: "This API key was revoked",
+  });
+  expect(await kept(live)).toEqual([]);
 });
 
 it("opens no socket for a session that was found good before the workspace was frozen", async () => {
