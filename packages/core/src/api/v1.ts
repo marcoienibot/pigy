@@ -168,6 +168,15 @@ export const assetLimits = {
 } as const;
 
 /**
+ * How long the file of `POST /media` may take to arrive, in milliseconds:
+ * half an hour. A file that takes longer is refused with a 408, so that
+ * the request is over long before the workspace takes its image from it
+ * and deletes what the bucket has of it, an hour after it began:
+ * `intakeLifetimeMs` of apps/worker/src/workspace/store.ts.
+ */
+export const fileArrivalMs = 30 * 60 * 1000;
+
+/**
  * An image of a part as a request names it: one that was uploaded with
  * `POST /media`, by its ID, or one at an address, which the server
  * fetches while it takes the request. The shape is Buffer's, with
@@ -175,12 +184,16 @@ export const assetLimits = {
  */
 const assetInputSchema = named(
   "AssetInput",
-  `An image of a part: \`image.mediaId\`, the \`id\` of an image uploaded with \`POST /media\`, or \`image.url\`, the address of one, never both. pigy fetches an address while it takes the request, and refuses the request if it cannot: the address has to be HTTPS, at a public host, and lead to the file itself, or send pigy on ${assetLimits.hops} times at most, and the file has to arrive within ${assetLimits.timeoutMs / 1000} seconds, be ${maxImageBytes / 1024 / 1024} MiB at most and be a JPEG, a PNG, a WebP or a GIF, by its bytes and whatever its address or its answer says. \`metadata.altText\` describes the image for whoever cannot see it.`,
+  `An image of a part: \`image.mediaId\`, the \`id\` of an image uploaded with \`POST /media\`, or \`image.url\`, the address of one, never both. pigy fetches an address while it takes the request, and refuses the request if it cannot: the address has to be HTTPS, at a public host, and lead to the file itself, or send pigy on ${assetLimits.hops} times at most, and the file has to arrive within ${assetLimits.timeoutMs / 1000} seconds, be ${maxImageBytes / 1024 / 1024} MiB at most and be a JPEG, a PNG, a WebP or a GIF, by its bytes and whatever its address or its answer says. \`metadata.altText\` describes the image for whoever cannot see it. \`status\` is taken and not looked at, so that the assets of an answer can be sent back as they are.`,
   z.strictObject({
     image: z
       .strictObject({
         mediaId: idSchema.optional(),
         url: z.string().min(1).max(maxAssetUrlLength).optional(),
+        // What an answer says of the image, which a request that sends
+        // the assets of an answer back has: the server reads it from the
+        // row.
+        status: mediaStatusSchema.optional(),
         metadata: z
           .strictObject({
             altText: z.string().max(maxAltLength).optional(),
@@ -826,7 +839,7 @@ export const apiOperations = {
     method: "post",
     path: "/media",
     summary: "Upload an image",
-    description: `The body is the file itself, as it is, ${maxImageBytes / 1024 / 1024} MiB at most: \`curl --data-binary @photo.jpg\`. What it is, is read from its bytes, and neither its \`Content-Type\` nor its name counts: a JPEG, a PNG, a WebP or a GIF, of ${maxImagePixelsWords} at most. The server keeps a copy without what a camera wrote next to the picture, such as where and when it was taken, and answers when it has it: the image is \`ready\` then, and goes into a post as \`image.mediaId\` of an asset. A file that is no such image, or that cannot be drawn, is refused with a 400. One request carries the whole file: send it again with the same \`Idempotency-Key\` if the connection breaks. Every request counts as many times against the uploads of the owner of the key, which the app shares, as the 5 MiB that it takes in. An image that is in no post a day after it was uploaded is deleted.`,
+    description: `The body is the file itself, as it is, ${maxImageBytes / 1024 / 1024} MiB at most: \`curl --data-binary @photo.jpg\`. What it is, is read from its bytes, and neither its \`Content-Type\` nor its name counts: a JPEG, a PNG, a WebP or a GIF, of ${maxImagePixelsWords} at most. The server keeps a copy without what a camera wrote next to the picture, such as where and when it was taken, and answers when it has it: the image is \`ready\` then, and goes into a post as \`image.mediaId\` of an asset. A file that is no such image, or that cannot be drawn, is refused with a 400. One request carries the whole file, which has to arrive within ${fileArrivalMs / 60_000} minutes: send it again with the same \`Idempotency-Key\` if the connection breaks, or if the answer is a 408. A request counts against the uploads of the owner of the key, which the app shares, as an upload of the same file in the app does: once for every 5 MiB of the file, and twice more, for beginning and for completing it. An image that is in no post a day after it was uploaded is deleted.`,
     scope: "media:write",
     upload: { types: imageTypes, maxBytes: maxImageBytes },
     status: 201,

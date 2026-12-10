@@ -9,12 +9,16 @@ import {
   type ApiOperation,
   apiBasePath,
   apiImageWeight,
+  apiMediaSchema,
   apiOperations,
   apiPostSchema,
   apiSchemaNames,
   assetLimits,
+  createPostRequestSchema,
+  fileArrivalMs,
   maxApiAnswerTextLength,
   maxApiBodyBytes,
+  updatePostRequestSchema,
 } from "./v1.ts";
 
 /**
@@ -46,7 +50,7 @@ const introduction = `The API of pigy does what the app does: it writes posts, s
 
 **Images.** A part of a post has up to ${maxImagesPerPart} images, in \`assets\`: the post's \`assets\` for its first part, and \`assets\` of a part of \`metadata.thread\` for that one. Name an image by its address, \`{ "image": { "url": "https://…", "metadata": { "altText": "…" } } }\`, as in Buffer, and pigy fetches it while it takes the request: an address that it cannot read, or a file that is no image, is refused with a 400 that names the field, and nothing of the request is carried out. Or upload the file first, with \`POST /media\`, and name it by the \`id\` of the answer, \`{ "image": { "mediaId": "…" } }\`: for a file that is not on the web, or one that several posts share. Either way the server keeps a copy of the image without what a camera wrote next to the picture, and makes a smaller one for a network that takes no larger, when the post goes out. A post with images does not go to LinkedIn or Threads yet: it is refused like a text that is too long for a channel.
 
-**Limits.** A key may make ${apiRateLimit.limit} requests a minute. Beyond that the answer is a 429 with \`Retry-After\`. A body is at most ${maxApiBodyBytes / 1024} KiB, and the file of \`POST /media\` ${maxImageBytes / 1024 / 1024} MiB. A request names ${assetLimits.perRequest} addresses of images at most. The uploads of a person, in the app and with every key of theirs, are ${uploadRequestsPerMinute} requests of 5 MiB a minute, and the images of a workspace ${maxWorkspaceMediaBytes / 1024 / 1024 / 1024} GiB. An answer carries at most ${maxApiAnswerTextLength} characters of the texts of posts and of the descriptions of their images, each image counting ${apiImageWeight} more: a page of posts ends before the post that would take it past that, and one post leaves out the texts that its channels have of their own once there is no room for more. An entry of \`targets\` whose text was left out says so with \`textOmitted\`, and \`GET /posts/{id}/targets/{channelId}\` has it in full.
+**Limits.** A key may make ${apiRateLimit.limit} requests a minute. Beyond that the answer is a 429 with \`Retry-After\`. A body is at most ${maxApiBodyBytes / 1024} KiB, and the file of \`POST /media\` ${maxImageBytes / 1024 / 1024} MiB, which has to arrive within ${fileArrivalMs / 60_000} minutes. A request names ${assetLimits.perRequest} addresses of images at most. The uploads of a person, in the app and with every key of theirs, are ${uploadRequestsPerMinute} requests of 5 MiB a minute, and the images of a workspace ${maxWorkspaceMediaBytes / 1024 / 1024 / 1024} GiB. An answer carries at most ${maxApiAnswerTextLength} characters of the texts of posts and of the descriptions of their images, each image counting ${apiImageWeight} more: a page of posts ends before the post that would take it past that, and one post leaves out the texts that its channels have of their own once there is no room for more. An entry of \`targets\` whose text was left out says so with \`textOmitted\`, and \`GET /posts/{id}/targets/{channelId}\` has it in full.
 
 **Times** are ISO 8601, in UTC in every answer, and in the year 9999 at the latest.
 
@@ -150,6 +154,12 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
         ]
       : []),
   ];
+  // A route that takes images in: by their files, or by the addresses
+  // that a post names. It is refused for what an image is refused for.
+  const takesImages =
+    operation.upload !== undefined ||
+    operation.request === createPostRequestSchema ||
+    operation.request === updatePostRequestSchema;
   const success: JsonObject =
     operation.response === null
       ? { description: "Done" }
@@ -220,16 +230,39 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
               "Only for a repeat, with `Idempotent-Replayed: true`: the post that the request made the first time has been deleted since",
             ),
           }),
+      // The image that an upload made is deleted when it is in no post a
+      // day later, and its repeat is answered with it.
+      ...(writes &&
+        operation.response === apiMediaSchema && {
+          "404": error(
+            "Only for a repeat, with `Idempotent-Replayed: true`: the image that the request made the first time has been deleted since",
+          ),
+        }),
+      ...(takesImages && {
+        "408": error(
+          "An image took longer to arrive than pigy waits, or the request took longer to take its images in: send it again",
+        ),
+      }),
       ...(writes &&
         !operation.upload && {
           "409": error("The post is not in a state for this"),
         }),
-      ...(hasBody && { "413": error("The body is too large") }),
+      ...(hasBody && {
+        "413": error(
+          takesImages
+            ? "The body or an image is too large, or the images would take the workspace past the bytes of images that it holds"
+            : "The body is too large",
+        ),
+      }),
       ...(writes && {
         "422": error("The idempotency key was used for another request"),
       }),
       "429": {
-        ...error("The key has made too many requests"),
+        ...error(
+          takesImages
+            ? "The key has made too many requests, or its owner has uploaded too much in a minute, in the app and with all their keys together"
+            : "The key has made too many requests",
+        ),
         headers: {
           "Retry-After": {
             description: "After how many seconds to try again.",
