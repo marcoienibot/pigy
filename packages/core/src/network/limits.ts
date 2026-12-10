@@ -1,7 +1,15 @@
 import { z } from "zod";
 import { type ImageType, imageTypes } from "../media/image.ts";
+import {
+  audioCodecs,
+  codecNames,
+  formatDuration,
+  type VideoType,
+  videoCodecs,
+  videoTypes,
+} from "../media/video.ts";
 import { countBlueskyCharacters, utf8Length } from "./bluesky.ts";
-import type { PostContent } from "./content.ts";
+import type { ContentVideo, PostContent } from "./content.ts";
 import { countLinkedInCharacters, joinLinkedInParts } from "./linkedin.ts";
 import { countMastodonCharacters } from "./mastodon.ts";
 import { countThreadsCharacters } from "./threads.ts";
@@ -15,6 +23,44 @@ import { countThreadsCharacters } from "./threads.ts";
  * A network is added here when its adapter is: its limits as a schema of
  * its own in the union, and its way of counting in `countCharacters`.
  */
+
+/**
+ * What an account takes of a video. Nothing is made of a video for a
+ * network: a Worker cannot transcode. So a video that is more than one of
+ * these keeps the post from going out to the account, and the editor says
+ * which and why, as `validateContent` does on the server.
+ */
+export const videoLimitsSchema = z.strictObject({
+  /** The most bytes of the file. */
+  maxBytes: z.number().int().positive(),
+  /** The longest it may play, in milliseconds. */
+  maxDuration: z.number().int().positive(),
+  /** The shortest, in milliseconds: 0 for any. */
+  minDuration: z.number().int().nonnegative(),
+  /** The most pixels of the picture, width times height, or null for no limit. */
+  maxPixels: z.number().int().positive().nullable(),
+  /** The most pixels across the picture as it is shown, or null for no limit. */
+  maxWidth: z.number().int().positive().nullable(),
+  /** The most frames a second, or null for no limit. */
+  maxFrameRate: z.number().positive().nullable(),
+  /** The fewest frames a second, or null for no limit. */
+  minFrameRate: z.number().positive().nullable(),
+  /** The containers that the network takes. */
+  types: z.array(z.enum(videoTypes)).min(1),
+  /** How the picture may be coded. */
+  videoCodecs: z.array(z.enum(videoCodecs)).min(1),
+  /** How the sound may be coded. A video without sound is taken by all. */
+  audioCodecs: z.array(z.enum(audioCodecs)),
+  /**
+   * The longest description of a video, in characters, or null where the
+   * network keeps none: the editor then says that it is not sent.
+   */
+  maxAltLength: z.number().int().positive().nullable(),
+  /** As for an image: how much longer one side may be than the other. */
+  maxAspectRatio: z.number().positive().nullable(),
+});
+
+export type VideoLimits = z.infer<typeof videoLimitsSchema>;
 
 /**
  * What an account takes of images. Where an image of a post is more than
@@ -40,6 +86,11 @@ export const mediaLimitsSchema = z.strictObject({
    * ten to one. Null for no limit.
    */
   maxAspectRatio: z.number().positive().nullable(),
+  /**
+   * What the account takes of a video. Left out by limits that were read
+   * before pigy published videos: `videoLimitsOf` has what stands in then.
+   */
+  video: videoLimitsSchema.optional(),
 });
 
 export type MediaLimits = z.infer<typeof mediaLimitsSchema>;
@@ -187,6 +238,224 @@ export function mediaLimitsOf(limits: Limits): MediaLimits {
   return limits.media ?? defaultMediaLimits[limits.network];
 }
 
+const minute = 60 * 1000;
+
+/**
+ * What each network takes of a video where the limits of an account do
+ * not say: everywhere but on a Mastodon instance that says its own.
+ * PLAN.md section 19 lists every guess.
+ *
+ * - Mastodon: the defaults of the software, 4.3 on: 99 MiB, a picture of
+ *   3840 by 2160 pixels at most and 120 frames a second. It has no limit
+ *   of length. It encodes what it does not play as it is, so every codec
+ *   that pigy knows is taken. An instance says its own in
+ *   `configuration.media_attachments`.
+ * - Bluesky: the lexicon `app.bsky.embed.video` has a blob of 100,000,000
+ *   bytes and a description of 1000 characters. The video service takes
+ *   three minutes, GUESS, and MP4 and QuickTime with H.264 or HEVC and the
+ *   sound of a phone, GUESS: it encodes what it is sent.
+ * - LinkedIn: GUESS, all of it, for phase 8b: what the Videos API was
+ *   said to take, MP4 of 75 KB to 500 MB that plays 3 seconds to 30
+ *   minutes.
+ * - Threads: the documentation of its API, for phase 8b: MOV or MP4 of a
+ *   gigabyte, five minutes, H.264 or HEVC with AAC, 23 to 60 frames a
+ *   second, 1920 pixels across at most and a shape of ten to one.
+ */
+export const defaultVideoLimits: {
+  readonly [Name in Limits["network"]]: VideoLimits;
+} = {
+  mastodon: {
+    maxBytes: 99 * megabyte,
+    maxDuration: 24 * 60 * minute,
+    minDuration: 0,
+    maxPixels: 8_294_400,
+    maxWidth: null,
+    maxFrameRate: 120,
+    minFrameRate: null,
+    types: ["video/mp4", "video/quicktime"],
+    videoCodecs: ["h264", "hevc", "av1", "vp9"],
+    audioCodecs: ["aac", "mp3", "opus", "ac3", "eac3", "alac", "flac", "pcm"],
+    maxAltLength: 1500,
+    maxAspectRatio: null,
+  },
+  bluesky: {
+    maxBytes: 100_000_000,
+    maxDuration: 3 * minute,
+    minDuration: 0,
+    maxPixels: null,
+    maxWidth: null,
+    maxFrameRate: null,
+    minFrameRate: null,
+    types: ["video/mp4", "video/quicktime"],
+    videoCodecs: ["h264", "hevc"],
+    audioCodecs: ["aac", "mp3", "opus"],
+    maxAltLength: 1000,
+    maxAspectRatio: null,
+  },
+  linkedin: {
+    maxBytes: 500_000_000,
+    maxDuration: 30 * minute,
+    minDuration: 3000,
+    maxPixels: null,
+    maxWidth: null,
+    maxFrameRate: null,
+    minFrameRate: null,
+    types: ["video/mp4"],
+    videoCodecs: ["h264"],
+    audioCodecs: ["aac"],
+    maxAltLength: null,
+    maxAspectRatio: null,
+  },
+  threads: {
+    maxBytes: 1_000_000_000,
+    maxDuration: 5 * minute,
+    minDuration: 1,
+    maxPixels: null,
+    maxWidth: 1920,
+    maxFrameRate: 60,
+    minFrameRate: 23,
+    types: ["video/mp4", "video/quicktime"],
+    videoCodecs: ["h264", "hevc"],
+    audioCodecs: ["aac"],
+    maxAltLength: 1000,
+    maxAspectRatio: 10,
+  },
+};
+
+/**
+ * Phase 8b adds video publishing for these networks.
+ */
+export const videosNotPublishedTo: readonly Limits["network"][] = [
+  "linkedin",
+  "threads",
+];
+
+/** What the account of `limits` takes of a video. */
+export function videoLimitsOf(limits: Limits): VideoLimits {
+  return limits.media?.video ?? defaultVideoLimits[limits.network];
+}
+
+/**
+ * Why `video` is more than an account with `limits` takes, in words for
+ * people, each with the rule that it breaks: nothing, if it is taken.
+ * Nothing is made of a video for a network, so each of these keeps it
+ * from the account.
+ */
+export function videoRefusals(
+  limits: VideoLimits,
+  network: string,
+  video: Pick<
+    ContentVideo,
+    | "type"
+    | "size"
+    | "width"
+    | "height"
+    | "duration"
+    | "frameRate"
+    | "videoCodec"
+    | "audioCodec"
+  >,
+): { rule: VideoRule; message: string }[] {
+  const refusals: { rule: VideoRule; message: string }[] = [];
+  const megabytes = (bytes: number) =>
+    `${Math.round((bytes / megabyte) * 10) / 10} MB`;
+  if (!limits.types.includes(video.type)) {
+    refusals.push({
+      rule: "type",
+      message: `is ${videoTypeNames[video.type]}, and ${network} takes ${limits.types.map((type) => videoTypeNames[type]).join(" and ")}`,
+    });
+  }
+  if (video.size > limits.maxBytes) {
+    refusals.push({
+      rule: "bytes",
+      message: `is ${megabytes(video.size)}, and ${network} takes ${megabytes(limits.maxBytes)} at most`,
+    });
+  }
+  if (video.duration > limits.maxDuration) {
+    refusals.push({
+      rule: "duration",
+      message: `plays ${formatDuration(video.duration)}, and ${network} takes ${formatDuration(limits.maxDuration)} at most`,
+    });
+  }
+  if (video.duration < limits.minDuration) {
+    refusals.push({
+      rule: "duration",
+      message: `plays ${formatDuration(video.duration)}, and ${network} takes ${formatDuration(limits.minDuration)} at least`,
+    });
+  }
+  if (
+    limits.maxPixels !== null &&
+    video.width * video.height > limits.maxPixels
+  ) {
+    refusals.push({
+      rule: "size",
+      message: `has a picture of ${video.width} by ${video.height} pixels, which is more than ${network} takes`,
+    });
+  } else if (limits.maxWidth !== null && video.width > limits.maxWidth) {
+    refusals.push({
+      rule: "size",
+      message: `is ${video.width} pixels across, and ${network} takes ${limits.maxWidth} at most`,
+    });
+  }
+  if (video.frameRate !== null) {
+    const rate = Math.round(video.frameRate * 100) / 100;
+    if (limits.maxFrameRate !== null && video.frameRate > limits.maxFrameRate) {
+      refusals.push({
+        rule: "frame_rate",
+        message: `has ${rate} frames a second, and ${network} takes ${limits.maxFrameRate} at most`,
+      });
+    }
+    if (limits.minFrameRate !== null && video.frameRate < limits.minFrameRate) {
+      refusals.push({
+        rule: "frame_rate",
+        message: `has ${rate} frames a second, and ${network} takes ${limits.minFrameRate} at least`,
+      });
+    }
+  }
+  if (!limits.videoCodecs.includes(video.videoCodec)) {
+    refusals.push({
+      rule: "codec",
+      message: `has a picture in ${codecNames[video.videoCodec]}, and ${network} takes ${limits.videoCodecs.map((codec) => codecNames[codec]).join(" and ")}`,
+    });
+  }
+  if (
+    video.audioCodec !== null &&
+    !limits.audioCodecs.includes(video.audioCodec)
+  ) {
+    refusals.push({
+      rule: "codec",
+      message: `has sound in ${codecNames[video.audioCodec]}, which ${network} does not take`,
+    });
+  }
+  if (limits.maxAspectRatio !== null) {
+    const ratio =
+      Math.max(video.width, video.height) / Math.min(video.width, video.height);
+    if (ratio > limits.maxAspectRatio) {
+      refusals.push({
+        rule: "shape",
+        message: `is too long for its width, or too wide for its height: ${network} takes ${limits.maxAspectRatio} to 1 at most`,
+      });
+    }
+  }
+  return refusals;
+}
+
+/** What a rule of `videoRefusals` is about. */
+export type VideoRule =
+  | "type"
+  | "bytes"
+  | "duration"
+  | "size"
+  | "frame_rate"
+  | "codec"
+  | "shape";
+
+/** The names of the containers, for people. */
+export const videoTypeNames: Record<VideoType, string> = {
+  "video/mp4": "MP4",
+  "video/quicktime": "QuickTime",
+};
+
 /**
  * The image that is made of another for a network: the type to make it
  * in, and what it has to stay within.
@@ -331,12 +600,27 @@ export type ContentIssue = {
       image: number;
       missing: "uploading" | "failed" | "gone";
     }
+  /** The post has a video, and pigy publishes none to this network yet. */
+  | { code: "videos_not_published" }
+  /** The video of the part cannot be published as things are. */
+  | { code: "video_missing"; missing: "uploading" | "failed" | "gone" }
+  /** The part has a video and images: no network takes both in a post. */
+  | { code: "video_with_images" }
+  /** The network does not take the video of the part: see `rule`. */
+  | { code: "video_refused"; rule: VideoRule }
+  /** The description of the video of the part is too long. */
+  | { code: "video_alt_too_long"; characters: number; maxCharacters: number }
 );
 
 const missingMessages = {
   uploading: "is still being uploaded",
   failed: "was not uploaded. Remove it, or attach it again",
   gone: "is no longer kept: pigy lets go of an image some time after its post was sent",
+} as const;
+
+const missingVideoMessages = {
+  ...missingMessages,
+  gone: "is no longer kept: pigy lets go of a video some time after its post was sent",
 } as const;
 
 /**
@@ -360,6 +644,16 @@ export function validateContent(
     (count, part) => count + (part.media?.length ?? 0),
     0,
   );
+  if (
+    content.parts.some(({ video }) => video) &&
+    videosNotPublishedTo.includes(limits.network)
+  ) {
+    issues.push({
+      part: null,
+      code: "videos_not_published",
+      message: `pigy does not publish videos to ${network} yet. Leave this account out, or give it a text of its own without the video.`,
+    });
+  }
   if (together && images > media.maxImages) {
     issues.push({
       part: null,
@@ -369,7 +663,7 @@ export function validateContent(
       message: `The parts have ${images} images together. ${network} takes them as one post, with ${media.maxImages} images at most.`,
     });
   }
-  content.parts.forEach(({ text, media: attached = [] }, part) => {
+  content.parts.forEach(({ text, media: attached = [], video }, part) => {
     const subject =
       content.parts.length === 1 ? "The post" : `Part ${part + 1}`;
     if (!together && attached.length > media.maxImages) {
@@ -419,9 +713,53 @@ export function validateContent(
         });
       }
     });
+    if (video) {
+      const which = `The video of ${subject === "The post" ? "the post" : subject.toLowerCase()}`;
+      if (attached.length > 0) {
+        issues.push({
+          part,
+          code: "video_with_images",
+          message: `${subject} has a video and images. ${network} takes one or the other in a post.`,
+        });
+      }
+      if (video.missing) {
+        issues.push({
+          part,
+          code: "video_missing",
+          missing: video.missing,
+          message: `${which} ${missingVideoMessages[video.missing]}.`,
+        });
+      } else if (!videosNotPublishedTo.includes(limits.network)) {
+        const limitsOfVideo = videoLimitsOf(limits);
+        for (const { rule, message } of videoRefusals(
+          limitsOfVideo,
+          network,
+          video,
+        )) {
+          issues.push({
+            part,
+            code: "video_refused",
+            rule,
+            message: `${which} ${message}.`,
+          });
+        }
+        const characters = countAltCharacters(video.alt);
+        const maxCharacters = limitsOfVideo.maxAltLength;
+        if (maxCharacters !== null && characters > maxCharacters) {
+          issues.push({
+            part,
+            code: "video_alt_too_long",
+            characters,
+            maxCharacters,
+            message: `${which} has a description of ${characters} characters. ${network} takes ${maxCharacters}.`,
+          });
+        }
+      }
+    }
     if (text.trim() === "") {
-      // A part with an image needs no text, on any of the networks.
-      if (attached.length === 0) {
+      // A part with an image or a video needs no text, on any of the
+      // networks.
+      if (attached.length === 0 && !video) {
         issues.push({
           part,
           code: "empty",

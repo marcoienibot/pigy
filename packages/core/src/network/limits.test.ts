@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   defaultMediaLimits,
+  defaultVideoLimits,
   type Limits,
   limitsSchema,
   maxContentLength,
@@ -457,5 +458,157 @@ describe("variantFor", () => {
     if (!small || !png) throw new Error("No variant");
     expect(variantName(small)).toBe("jpeg-1000000-0");
     expect(variantName(png)).not.toBe(variantName(small));
+  });
+});
+
+describe("validateContent with a video", () => {
+  const video = {
+    id: "video-1",
+    type: "video/mp4",
+    size: 40_000_000,
+    width: 1920,
+    height: 1080,
+    duration: 45_000,
+    frameRate: 30,
+    videoCodec: "h264",
+    audioCodec: "aac",
+    alt: "A boat leaves the harbour",
+  } as const;
+  const mastodon = limitsSchema.parse({
+    network: "mastodon",
+    maxCharacters: 500,
+    charactersPerUrl: 23,
+  });
+  const bluesky = limitsSchema.parse({
+    network: "bluesky",
+    maxCharacters: 300,
+    maxBytes: 3000,
+  });
+  const with_ = (changed: Partial<typeof video> | object, text = "") => ({
+    parts: [{ text, video: { ...video, ...changed } }],
+  });
+  const said = (
+    limits: Limits,
+    content: Parameters<typeof validateContent>[1],
+  ) =>
+    validateContent(limits, content).map(({ code, message }) => ({
+      code,
+      message,
+    }));
+
+  it("takes a part that is only a video, on both networks that pigy publishes videos to", () => {
+    expect(validateContent(mastodon, with_({}))).toEqual([]);
+    expect(validateContent(bluesky, with_({}))).toEqual([]);
+  });
+
+  it("says of a video that a network would refuse which network and why, rule by rule", () => {
+    expect(said(bluesky, with_({ duration: 200_000 }))).toEqual([
+      {
+        code: "video_refused",
+        message:
+          "The video of the post plays 3:20, and Bluesky takes 3:00 at most.",
+      },
+    ]);
+    expect(said(bluesky, with_({ size: 150_000_000 }))).toEqual([
+      {
+        code: "video_refused",
+        message:
+          "The video of the post is 143.1 MB, and Bluesky takes 95.4 MB at most.",
+      },
+    ]);
+    expect(said(bluesky, with_({ videoCodec: "av1" }))).toEqual([
+      {
+        code: "video_refused",
+        message:
+          "The video of the post has a picture in AV1, and Bluesky takes H.264 and HEVC.",
+      },
+    ]);
+    // What Mastodon takes, Bluesky does not: the networks are judged
+    // apart, each by its own limits.
+    expect(validateContent(mastodon, with_({ videoCodec: "av1" }))).toEqual([]);
+    expect(said(mastodon, with_({ frameRate: 240 }))).toEqual([
+      {
+        code: "video_refused",
+        message:
+          "The video of the post has 240 frames a second, and Mastodon takes 120 at most.",
+      },
+    ]);
+    expect(said(mastodon, with_({ width: 7680, height: 4320 }))).toEqual([
+      {
+        code: "video_refused",
+        message:
+          "The video of the post has a picture of 7680 by 4320 pixels, which is more than Mastodon takes.",
+      },
+    ]);
+  });
+
+  it("goes by what an instance says it takes, where it says it", () => {
+    const small = limitsSchema.parse({
+      ...mastodon,
+      media: {
+        ...defaultMediaLimits.mastodon,
+        video: { ...defaultVideoLimits.mastodon, maxBytes: 10_000_000 },
+      },
+    });
+    expect(validateContent(small, with_({})).map(({ code }) => code)).toEqual([
+      "video_refused",
+    ]);
+  });
+
+  it("refuses a video with images in the same part, and a description that is too long", () => {
+    const image = {
+      id: "image-1",
+      type: "image/jpeg",
+      size: 1000,
+      width: 10,
+      height: 10,
+      alt: "",
+    } as const;
+    expect(
+      validateContent(bluesky, {
+        parts: [{ text: "", media: [image], video }],
+      }).map(({ code }) => code),
+    ).toEqual(["video_with_images"]);
+    expect(
+      validateContent(bluesky, with_({ alt: "a".repeat(1001) })).map(
+        ({ code }) => code,
+      ),
+    ).toEqual(["video_alt_too_long"]);
+  });
+
+  it("says that a video which is not uploaded yet keeps the post back", () => {
+    expect(said(mastodon, with_({ missing: "uploading" }))).toEqual([
+      {
+        code: "video_missing",
+        message: "The video of the post is still being uploaded.",
+      },
+    ]);
+  });
+
+  it("keeps a post with a video from the networks that pigy publishes no videos to yet, and says so once", () => {
+    for (const network of ["linkedin", "threads"] as const) {
+      const limits = limitsSchema.parse({ network, maxCharacters: 500 });
+      expect(
+        validateContent(limits, with_({ duration: 999_999_999 })).map(
+          ({ code }) => code,
+        ),
+      ).toEqual(["videos_not_published"]);
+    }
+  });
+
+  it("names the part of a thread whose video it is", () => {
+    const thread = {
+      parts: [
+        { text: "First" },
+        { text: "", video: { ...video, duration: 600_000 } },
+      ],
+    };
+    expect(said(bluesky, thread)).toEqual([
+      {
+        code: "video_refused",
+        message:
+          "The video of part 2 plays 10:00, and Bluesky takes 3:00 at most.",
+      },
+    ]);
   });
 });

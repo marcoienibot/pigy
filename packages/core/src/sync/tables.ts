@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { idSchema } from "../id.ts";
-import { imageTypes, maxImageBytes } from "../media/image.ts";
+import {
+  audioCodecs,
+  maxVideoBytes,
+  mediaTypes,
+  videoCodecs,
+} from "../media/video.ts";
 import { limitsSchema } from "../network/limits.ts";
 import { networkSchema } from "../network/network.ts";
 
@@ -573,6 +578,11 @@ export const defaultSettings: z.infer<typeof settingsRowSchema> = {
 /** The time zone of a workspace that has set none. */
 export const defaultTimeZone = "UTC";
 
+/** What a row of `media` is: an image, or since phase 8 a video. */
+export const mediaKinds = ["image", "video"] as const;
+
+export type MediaKind = (typeof mediaKinds)[number];
+
 /** How far an image has come on its way to the server. */
 export const mediaStatuses = [
   /**
@@ -594,7 +604,10 @@ export const mediaStatusSchema = z.enum(mediaStatuses);
 
 export type MediaStatus = z.infer<typeof mediaStatusSchema>;
 
-/** The most images of one part. No network takes more in a post of its own. */
+/**
+ * The most images of one part. No network takes more in a post of its
+ * own. A part has one video at most, and then no images.
+ */
 export const maxImagesPerPart = 4;
 
 /**
@@ -630,22 +643,41 @@ export const maxUploading = 40;
  */
 export const mediaRowSchema = z.strictObject({
   id: idSchema,
-  kind: z.literal("image"),
+  /**
+   * An image, or a video. `type` is one of its kind, and so are the
+   * fields below: those of a video are null for an image.
+   */
+  kind: z.enum(mediaKinds),
   status: mediaStatusSchema,
   /** The name of the file on the device that it came from, for display. */
   name: z.string().max(mediaRowLimits.nameLength),
-  type: z.enum(imageTypes),
+  type: z.enum(mediaTypes),
   /**
    * How many bytes: of the file while the row is `uploading`, and of the
    * copy that the server keeps from then on, which has the picture and
-   * not what a camera wrote next to it.
+   * not what a camera wrote next to it. A video's copy is as long as
+   * its file.
    */
-  size: z.number().int().positive().max(maxImageBytes),
+  size: z.number().int().positive().max(maxVideoBytes),
   /** In pixels, as the picture is shown. */
   width: z.number().int().positive(),
   height: z.number().int().positive(),
-  /** Whether the picture moves: a GIF with several frames, for one. */
+  /**
+   * Whether the picture moves as a GIF does, with several frames. False
+   * for a video, which is a kind of its own.
+   */
   animated: z.boolean(),
+  /** How long a video plays, in milliseconds. Null for an image. */
+  duration: z.number().int().positive().nullable(),
+  /**
+   * The frames a second of a video, on average, or null for an image and
+   * for a video whose file does not say.
+   */
+  frameRate: z.number().positive().nullable(),
+  /** How the picture of a video is coded. Null for an image. */
+  videoCodec: z.enum(videoCodecs).nullable(),
+  /** How the sound of a video is coded. Null for an image, and a video without sound. */
+  audioCodec: z.enum(audioCodecs).nullable(),
   createdAt: timeSchema,
   /** Why the server has no image for the row. Null unless `failed`. */
   error: z.string().min(1).max(mediaRowLimits.errorLength).nullable(),

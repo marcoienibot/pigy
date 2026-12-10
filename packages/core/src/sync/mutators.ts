@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { idSchema } from "../id.ts";
 import { imageTypes, maxImageBytes, maxImagePixels } from "../media/image.ts";
+import {
+  audioCodecs,
+  maxVideoBytes,
+  maxVideoPixels,
+  videoCodecs,
+  videoTypes,
+} from "../media/video.ts";
 import { limitsSchema } from "../network/limits.ts";
 import { canonicalTimeZone, slotTimes } from "../schedule/zone.ts";
 import {
@@ -287,6 +294,26 @@ const imageFactsSchema = z.strictObject({
   height: z.number().int().positive(),
   animated: z.boolean(),
 });
+
+/** What the server found in the bytes of a video: `VideoFacts` of @pigy/core. */
+const videoFactsSchema = z.strictObject({
+  type: z.enum(videoTypes),
+  size: z.number().int().positive().max(maxVideoBytes),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  duration: z.number().int().positive(),
+  frameRate: z.number().positive().nullable(),
+  videoCodec: z.enum(videoCodecs),
+  audioCodec: z.enum(audioCodecs).nullable(),
+});
+
+/** The columns of a video in a row of `media`, which an image has empty. */
+const noVideo = {
+  duration: null,
+  frameRate: null,
+  videoCodec: null,
+  audioCodec: null,
+} as const;
 
 /**
  * Gives a post the status that follows from its targets, when one of them
@@ -981,42 +1008,60 @@ export const mutators = {
    * a connection: the draft then waits for the upload.
    */
   "media.create": mutator(
-    z.strictObject({
-      id: idSchema,
-      name: z.string().max(mediaRowLimits.nameLength),
-      type: z.enum(imageTypes),
-      size: z.number().int().positive().max(maxImageBytes),
-      width: z.number().int().positive(),
-      height: z.number().int().positive(),
-      animated: z.boolean(),
-    }),
+    z.union([
+      z.strictObject({
+        id: idSchema,
+        // Left out by a device from before phase 8, which made images
+        // alone.
+        kind: z.literal("image").optional(),
+        name: z.string().max(mediaRowLimits.nameLength),
+        type: z.enum(imageTypes),
+        size: z.number().int().positive().max(maxImageBytes),
+        width: z.number().int().positive(),
+        height: z.number().int().positive(),
+        animated: z.boolean(),
+      }),
+      z.strictObject({
+        id: idSchema,
+        kind: z.literal("video"),
+        name: z.string().max(mediaRowLimits.nameLength),
+        ...videoFactsSchema.shape,
+      }),
+    ]),
     (tx, media) => {
       if (tx.get("media", media.id)) {
         throw new MutationRejected(
           "already_exists",
-          "This image exists already",
+          "This file exists already",
         );
       }
-      if (media.width * media.height > maxImagePixels) {
+      const video = media.kind === "video";
+      if (
+        media.width * media.height >
+        (video ? maxVideoPixels : maxImagePixels)
+      ) {
         throw new MutationRejected(
           "invalid_arguments",
-          "The image has more pixels than pigy takes",
+          `The ${video ? "video" : "image"} has more pixels than pigy takes`,
         );
       }
       if (tx.find("media", "status", "uploading").length >= maxUploading) {
         throw new MutationRejected(
           "too_many_uploads",
-          `At most ${maxUploading} images can be on their way at a time. Wait for the uploads to finish`,
+          `At most ${maxUploading} images and videos can be on their way at a time. Wait for the uploads to finish`,
         );
       }
-      tx.put("media", {
-        ...media,
-        kind: "image",
+      const common = {
         status: "uploading",
         createdAt: tx.now,
         error: null,
         originalGoneAt: null,
-      });
+      } as const;
+      if (media.kind === "video") {
+        tx.put("media", { ...media, ...common, animated: false });
+      } else {
+        tx.put("media", { ...media, ...noVideo, ...common, kind: "image" });
+      }
     },
   ),
 
@@ -1046,6 +1091,20 @@ export const mutators = {
         );
       }
       const attached = mediaOf(tx, part.id);
+      // A part has one video, and then nothing else: no network takes a
+      // video with images in one post.
+      const kinds = attached.map(
+        ({ mediaId }) => tx.get("media", mediaId)?.kind ?? "image",
+      );
+      if (
+        (media.kind === "video" && attached.length > 0) ||
+        kinds.includes("video")
+      ) {
+        throw new MutationRejected(
+          "too_many_media",
+          "A part has one video and nothing else, or images",
+        );
+      }
       if (attached.length >= maxImagesPerPart) {
         throw new MutationRejected(
           "too_many_media",
@@ -1130,7 +1189,10 @@ export const mutators = {
    * from here on. Only for an image that is on its way.
    */
   "media.ready": mutator(
-    imageFactsSchema.extend({ id: idSchema }),
+    z.union([
+      imageFactsSchema.extend({ id: idSchema }),
+      videoFactsSchema.extend({ id: idSchema }),
+    ]),
     (tx, { id, ...facts }) => {
       const media = existingMedia(tx, id);
       if (media.status !== "uploading") {
@@ -1139,7 +1201,24 @@ export const mutators = {
           "This image is not being uploaded",
         );
       }
-      tx.put("media", { ...media, ...facts, status: "ready" });
+      // The server reads a file as what the row says it is, so what it
+      // found is of that kind.
+      if ("duration" in facts) {
+        if (media.kind !== "video") {
+          throw new MutationRejected("invalid_arguments", "This is an image");
+        }
+        tx.put("media", {
+          ...media,
+          ...facts,
+          animated: false,
+          status: "ready",
+        });
+      } else {
+        if (media.kind !== "image") {
+          throw new MutationRejected("invalid_arguments", "This is a video");
+        }
+        tx.put("media", { ...media, ...facts, ...noVideo, status: "ready" });
+      }
     },
     { serverOnly: true },
   ),

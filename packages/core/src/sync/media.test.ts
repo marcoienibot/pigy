@@ -58,6 +58,10 @@ it("makes the row of an image as one that is on its way, with what the device sa
       kind: "image",
       status: "uploading",
       ...photo,
+      duration: null,
+      frameRate: null,
+      videoCodec: null,
+      audioCodec: null,
       createdAt: 1000,
       error: null,
       originalGoneAt: null,
@@ -351,4 +355,132 @@ it("keeps the last of the descriptions that are typed for one image", () => {
   expect(replaces(typed(20, "A har"), typed(20, "A ha"))).toBe(true);
   // Not across images: both are changes.
   expect(replaces(typed(21, "A har"), typed(20, "A ha"))).toBe(false);
+});
+
+const clip = {
+  kind: "video",
+  name: "clip.mov",
+  type: "video/quicktime",
+  size: 80_000_000,
+  width: 1080,
+  height: 1920,
+  duration: 12_500,
+  frameRate: 29.97,
+  videoCodec: "hevc",
+  audioCodec: "aac",
+} as const;
+
+it("makes the row of a video as one that is on its way, with what the device read", () => {
+  const workspace = memoryWorkspace();
+  workspace.mutate("media.create", { id: mediaId, ...clip }, 1000);
+  expect(workspace.rows("media")).toEqual([
+    {
+      id: mediaId,
+      status: "uploading",
+      ...clip,
+      animated: false,
+      createdAt: 1000,
+      error: null,
+      originalGoneAt: null,
+    },
+  ]);
+});
+
+it("refuses the row of a video that pigy does not take, and a video said to be an image", () => {
+  const workspace = memoryWorkspace();
+  const create = (changed: object) =>
+    rejectionOf(() =>
+      workspace.mutate("media.create", { id: mediaId, ...clip, ...changed }),
+    );
+  expect(create({ type: "video/webm" })).toBe("invalid_arguments");
+  expect(create({ size: 513 * 1024 * 1024 })).toBe("invalid_arguments");
+  expect(create({ videoCodec: "theora" })).toBe("invalid_arguments");
+  // A video's facts on a row that says it is an image.
+  expect(create({ kind: "image" })).toBe("invalid_arguments");
+  // An image's type on a row that says it is a video.
+  expect(create({ type: "image/jpeg" })).toBe("invalid_arguments");
+  expect(workspace.rows("media")).toEqual([]);
+});
+
+it("puts one video into a part and nothing else besides it", () => {
+  const workspace = withDraft();
+  const videoId = id(11);
+  workspace.mutate("media.create", { id: videoId, ...clip });
+  // A part with an image takes no video.
+  workspace.mutate("media.attach", {
+    id: id(20),
+    partId,
+    mediaId,
+    alt: "",
+  });
+  expect(
+    rejectionOf(() =>
+      workspace.mutate("media.attach", {
+        id: id(21),
+        partId,
+        mediaId: videoId,
+        alt: "",
+      }),
+    ),
+  ).toBe("too_many_media");
+  // A part with a video takes nothing more: no image, and no second video.
+  workspace.mutate("media.detach", { id: id(20) });
+  workspace.mutate("media.attach", {
+    id: id(22),
+    partId,
+    mediaId: videoId,
+    alt: "A boat leaves the harbour",
+  });
+  for (const other of [mediaId, videoId]) {
+    expect(
+      rejectionOf(() =>
+        workspace.mutate("media.attach", {
+          id: id(23),
+          partId,
+          mediaId: other,
+          alt: "",
+        }),
+      ),
+    ).toBe("too_many_media");
+  }
+  expect(shown(workspace)).toEqual([id(22)]);
+});
+
+it("lets the server say what a video is, and only of a row that is a video", () => {
+  const workspace = withDraft();
+  const videoId = id(11);
+  workspace.mutate("media.create", { id: videoId, ...clip }, 1000);
+  const { kind: _, name: __, ...found } = { ...clip, frameRate: 30 };
+  // The facts of a video for the row of an image, and the other way round.
+  expect(
+    rejectionOf(() =>
+      workspace.mutate(
+        "media.ready",
+        { id: mediaId, ...found },
+        2000,
+        "server",
+      ),
+    ),
+  ).toBe("invalid_arguments");
+  expect(
+    rejectionOf(() =>
+      workspace.mutate(
+        "media.ready",
+        {
+          id: videoId,
+          type: "image/png",
+          size: 100,
+          width: 1,
+          height: 1,
+          animated: false,
+        },
+        2000,
+        "server",
+      ),
+    ),
+  ).toBe("invalid_arguments");
+  workspace.mutate("media.ready", { id: videoId, ...found }, 2000, "server");
+  expect(
+    workspace.rows("media").find((row) => row.id === videoId),
+  ).toMatchObject({ ...found, status: "ready", kind: "video" });
 });

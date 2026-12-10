@@ -62,10 +62,17 @@
  * in them, so nesting has the depth of the format and no more.
  */
 
+import { imageTypes } from "./image.ts";
+
 /** The types of video that pigy takes, as media types. */
 export const videoTypes = ["video/mp4", "video/quicktime"] as const;
 
 export type VideoType = (typeof videoTypes)[number];
+
+/** The types of every file that pigy takes: images and videos. */
+export const mediaTypes = [...imageTypes, ...videoTypes] as const;
+
+export type MediaType = (typeof mediaTypes)[number];
 
 /** Whether `type` is one of `videoTypes`. */
 export const isVideoType = (type: string): type is VideoType =>
@@ -279,7 +286,7 @@ const maxReads = maxTopLevelBoxes * 2 + 8;
 
 /** Reads a file in windows, so that boxes that are close take one read. */
 class Reader {
-  private window = new Uint8Array(0);
+  private window: Uint8Array = new Uint8Array(0);
   private windowAt = 0;
   private reads = 0;
 

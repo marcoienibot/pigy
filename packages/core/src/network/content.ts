@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { imageTypes } from "../media/image.ts";
+import { audioCodecs, videoCodecs, videoTypes } from "../media/video.ts";
 
 /**
  * What a link shows as where a network shows more than its address: the
@@ -52,6 +53,33 @@ export const contentImageSchema = z.object({
 export type ContentImage = z.infer<typeof contentImageSchema>;
 
 /**
+ * The video of a part, as it is published: as `contentImageSchema` says
+ * an image, with what a video has besides. A video goes out as the
+ * workspace keeps it, so what this says is of those bytes.
+ */
+export const contentVideoSchema = z.object({
+  id: z.string().min(1).max(200),
+  type: z.enum(videoTypes),
+  /** In bytes. */
+  size: z.number().int().positive(),
+  /** In pixels, as the picture is shown. */
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  /** How long it plays, in milliseconds. */
+  duration: z.number().int().positive(),
+  /** Frames a second, or null where the file does not say. */
+  frameRate: z.number().positive().nullable(),
+  videoCodec: z.enum(videoCodecs),
+  audioCodec: z.enum(audioCodecs).nullable(),
+  /** What the video shows, for whoever cannot see it. May be empty. */
+  alt: z.string(),
+  /** As for an image. */
+  missing: z.enum(["uploading", "failed", "gone"]).optional(),
+});
+
+export type ContentVideo = z.infer<typeof contentVideoSchema>;
+
+/**
  * What is published to one channel: the text of every part of a post, in
  * order. An ordinary post has one part, a thread several. How the parts
  * become posts on the network is the network's business: a chain of replies
@@ -63,7 +91,11 @@ export type ContentImage = z.infer<typeof contentImageSchema>;
  * is published all the same.
  *
  * A part can have images, `media`, in the order they are shown in. Left
- * out for a part without any.
+ * out for a part without any. Or it can have one video, `video`, which
+ * no network takes together with images in a post. A run of a workflow
+ * from before phase 8 has no `video`, and an adapter that knows nothing
+ * of one is never handed it: `validateContent` keeps a post with a
+ * video from a network that pigy publishes no videos to.
  */
 export const postContentSchema = z.object({
   parts: z
@@ -72,6 +104,7 @@ export const postContentSchema = z.object({
         text: z.string(),
         card: linkCardSchema.optional(),
         media: z.array(contentImageSchema).optional(),
+        video: contentVideoSchema.optional(),
       }),
     )
     .min(1),

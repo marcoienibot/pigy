@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { maxImageBytes } from "./image.ts";
+import { maxVideoBytes } from "./video.ts";
 
 /**
  * How a client hands the bytes of an image to the server, over HTTP, for a
@@ -34,8 +34,8 @@ import { maxImageBytes } from "./image.ts";
  */
 export const uploadChunkBytes = 5 * 1024 * 1024;
 
-/** The most chunks that an image has. */
-export const maxUploadChunks = Math.ceil(maxImageBytes / uploadChunkBytes);
+/** The most chunks that a file has: a video of `maxVideoBytes`, 103. */
+export const maxUploadChunks = Math.ceil(maxVideoBytes / uploadChunkBytes);
 
 /** How many chunks a file of `size` bytes goes in. */
 export const uploadChunks = (size: number) =>
@@ -52,7 +52,8 @@ export function uploadChunkRange(
 
 /**
  * How many requests of an upload a person may make in a minute, all their
- * uploads together: enough for forty images of 20 MiB.
+ * uploads together: enough for forty images of 20 MiB, or for 1.2 GiB of
+ * video, which is more than a connection of a phone carries in a minute.
  */
 export const uploadRequestsPerMinute = 240;
 
@@ -61,6 +62,13 @@ export const uploadRequestsPerMinute = 240;
  * the images that the server still has, as their rows say.
  */
 export const maxWorkspaceMediaBytes = 2 * 1024 * 1024 * 1024;
+
+/**
+ * How many bytes of videos a workspace holds at most, besides its
+ * images: 4 GiB, eight videos of the largest that pigy takes. Counted the
+ * same way.
+ */
+export const maxWorkspaceVideoBytes = 4 * 1024 * 1024 * 1024;
 
 /** The answer to the request that begins an upload, and to every chunk. */
 export const uploadStateSchema = z.object({
@@ -85,9 +93,11 @@ export const mediaUploadPath = (workspaceId: string, mediaId: string) =>
   `${mediaPath(workspaceId, mediaId)}/upload`;
 
 /**
- * The address of the bytes of an image, for whoever is signed in as the
- * owner of the workspace: the image as the server keeps it, or the small
- * picture of it.
+ * The address of the bytes of an image or a video, for whoever is signed
+ * in as the owner of the workspace: the file as the server keeps it, or
+ * the small picture of an image. A video has no small picture: the
+ * Images binding reads no video. Its file is served in ranges, which is
+ * how a page plays it.
  */
 export const mediaFilePath = (
   workspaceId: string,
