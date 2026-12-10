@@ -1315,7 +1315,19 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
             run: async (_name, step) => {
               const first = await step();
               const second = await step();
-              expect(second.parts).toEqual(first.parts);
+              // The second run finds what the first published, or looks
+              // for it once more after a wait, as Threads' adapter does
+              // for a part with images that a post of the person's could
+              // read like: it publishes nothing besides.
+              if (second.parts.length < first.parts.length) {
+                expect(second.parts).toEqual(
+                  first.parts.slice(0, first.parts.length - 1),
+                );
+                expect(second).toMatchObject({ done: false });
+                expect(second.waitSeconds).toBeGreaterThan(0);
+              } else {
+                expect(second.parts).toEqual(first.parts);
+              }
               return second;
             },
           },

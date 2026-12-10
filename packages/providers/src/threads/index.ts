@@ -118,9 +118,17 @@ const stateSchema = z.strictObject({
   polls: z.number().int().nonnegative(),
   /**
    * How often in a row Threads said that the container was published and
-   * listed no post of it.
+   * the step looked again: because no post of it was listed, or because
+   * one post read like a part with images, which a step takes only when
+   * the next look finds it alone again.
    */
   looks: z.number().int().nonnegative(),
+  /**
+   * The post that the look before found alone for a part with images,
+   * where Threads says that the container was published. Left out
+   * otherwise.
+   */
+  lone: idSchema.optional(),
 });
 
 type State = z.infer<typeof stateSchema>;
@@ -304,7 +312,8 @@ const pollSeconds = 10;
 // How often a step looks again for the post of a container that Threads
 // says it has published, and how long it waits in between, before it
 // says that it cannot find it: GUESS, PLAN.md section 19, that the lists
-// of Threads can be some seconds behind what it has published.
+// of Threads can be some seconds behind what it has published. A part
+// with images takes the second look in any case: `which`.
 const maxLooks = 3;
 const lookSeconds = 10;
 
@@ -605,7 +614,12 @@ export function createThreadsProvider({
     // published. But which post it became is found by looking through
     // what the account has posted since the delivery began, where a post
     // of a later delivery that reads the same can be: when the person has
-    // deleted the delivery's own, that one would be taken for it.
+    // deleted the delivery's own, that one would be taken for it. A part
+    // of text is taken by its words alone. A part with images is taken
+    // only where no other post reads like it at two looks ten seconds
+    // apart, which still takes a photo that the person posted by hand
+    // during the delivery where Threads lists the delivery's own later
+    // than that: `which` in `publishStep`.
     tellsDeliveriesApart: false,
     // Every connection is handed a token of its own, as far as is known,
     // but there is nothing that pigy could call to end one: a caller has
@@ -788,8 +802,10 @@ export function createThreadsProvider({
      *      was lost. Publish nothing, and find the post: a later part
      *      among the replies to the part before it, the first part among
      *      what the account has posted since the delivery began. Only a
-     *      post of plain text is taken. One that is not listed is looked
-     *      for a few times more, and is `uncertain` then.
+     *      post of the kind of the part is taken: of plain text by its
+     *      words, with images only where it is the one post that reads
+     *      like the part at two looks, `which`. One that is not listed is
+     *      looked for a few times more, and is `uncertain` then.
      *    - `IN_PROGRESS`: wait, and ask again in the next step.
      *    - `EXPIRED`, which a container is a day after it was made, and
      *      not there any more: look for the post as for `PUBLISHED`, and
@@ -1171,8 +1187,21 @@ export function createThreadsProvider({
        * same words, whose image shows what the part's says it shows, or
        * says nothing as most do, reads the same. So a post is taken for
        * such a part only where Threads says that the container was
-       * published and no other post reads like it: `published`. Where
+       * published, `madeOf`, and no other post reads like it. Where
        * either is not so, `ambiguous` says why the step cannot tell.
+       *
+       * Threads lists a post some seconds after it has published it, as
+       * far as is known, so a look right after the container was
+       * published can find the person's photo alone, without the part's
+       * own. `wasPublished` therefore takes the one post that reads like
+       * a part with images only where a look `lookSeconds` later finds it
+       * alone again: by then the part's own is listed too, and two that
+       * read like it are `ambiguous`. That establishes that Threads
+       * listed no other such post at either look, and nothing more: a
+       * listing that lags for longer than the looks wait, while a photo
+       * that the person posted by hand during the delivery reads like the
+       * part, still has the step take the person's post. A part of text
+       * is taken at once, by its words, as `tellsDeliveriesApart` says.
        */
       const which = (
         found: readonly PublishedPart[],
@@ -1230,8 +1259,13 @@ export function createThreadsProvider({
         if (found === "unknown") throw cannotFind();
         const own = which(found, true);
         if (own === "ambiguous") throw lookalike(true);
-        if (own) return published(own);
-        // Not listed yet, perhaps: the step looks again a few times.
+        // A part of text by its words, and one with images where the look
+        // before found the same post alone: `which`.
+        if (own && (images.length === 0 || state.lone === own.id)) {
+          return published(own);
+        }
+        // Not listed yet, perhaps, or listed alone for the first time: the
+        // step looks again.
         if (state.looks < maxLooks) {
           return {
             parts,
@@ -1242,8 +1276,15 @@ export function createThreadsProvider({
               after: state.after,
               polls: state.polls,
               looks: state.looks + 1,
+              ...(own && { lone: own.id }),
             } satisfies State,
           };
+        }
+        if (own) {
+          throw new ProviderError(
+            "uncertain",
+            `Threads says that it has published ${part}, and listed a post of the account with its words and images that show the same only when pigy looked for the last time. pigy takes such a post for its own only where a second look finds it alone again, because Threads says nothing of a post that ties it to the images that pigy sent. pigy does not post it a second time: look at the account, and to post it again, publish it anew.`,
+          );
         }
         // The post was deleted or changed since, or Threads does not
         // list it.

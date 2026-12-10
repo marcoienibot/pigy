@@ -1172,7 +1172,16 @@ describe("images", () => {
       }
       return steps;
     };
-    return { ...test, credentials, links, fetched, images, imageStep, all };
+    return {
+      ...test,
+      credentials,
+      links,
+      fetched,
+      images,
+      media,
+      imageStep,
+      all,
+    };
   }
 
   /** The signature of `link`, and the link without its scheme and host. */
@@ -1344,7 +1353,7 @@ describe("images", () => {
     const test = await withImages("Mine");
     // The container is made and published, and the answer of the latter
     // is lost.
-    let progress = await test.imageStep(null);
+    const progress = await test.imageStep(null);
     test.simulator.arm({ kind: "lost-response", operation: "publish" });
     await expect(test.imageStep(progress)).rejects.toMatchObject({
       kind: "retry",
@@ -1367,8 +1376,10 @@ describe("images", () => {
       ],
     });
     const own = feed(test.world, ["threads"])[0]?.post.id;
-    progress = await test.imageStep(progress);
-    expect(progress.parts.map(({ id }) => id)).toEqual([own]);
+    // Found alone, and found alone again ten seconds later: taken.
+    const steps = await test.all(progress);
+    expect(steps.map(({ waitSeconds }) => waitSeconds)).toEqual([10, 0]);
+    expect(steps.at(-1)?.parts.map(({ id }) => id)).toEqual([own]);
     // Asked to publish once: the step that was run again found its post.
     expect(test.requests.filter(publishes)).toHaveLength(1);
   });
@@ -1455,7 +1466,13 @@ describe("images", () => {
       test.simulator.arm({ kind: "lost-response", operation: "publish" });
       await expect(run(made)).rejects.toMatchObject({ kind: "retry" });
       test.requests.length = 0;
-      expect((await run(made)).done).toBe(true);
+      // A part with images is found at a second look, ten seconds later.
+      let found = await run(made);
+      if (!found.done) {
+        test.world.advance(found.waitSeconds * 1000);
+        found = await run(found);
+      }
+      expect(found.done).toBe(true);
       looked.push(fieldsOfLooks());
     }
     const [[plain] = [], [shown] = []] = looked;
@@ -1561,6 +1578,126 @@ describe("images", () => {
     expect(error.message).not.toContain(relative);
     expect(error.message).toContain("Could not fetch");
     expect(error.message).toContain("has expired");
+  });
+
+  it("takes a post that reads like a part with images only where a look ten seconds later finds it alone again, and none that Threads lists before its own", async () => {
+    const test = await withImages("Mine");
+    const content: PostContent = {
+      parts: [{ text: "Images", media: test.images }, { text: "Beneath" }],
+    };
+    const threadStep = (progress: PublishProgress | null) =>
+      test.provider.publishStep({
+        credentials: test.credentials,
+        content,
+        key: "target-1",
+        progress,
+        media: test.media,
+      });
+    /** Whether `request` looks through the posts of the account for a part. */
+    const looksFor = (request: Request) =>
+      asked(request) === "GET /v1.0/me/threads" &&
+      new URL(request.url).searchParams
+        .get("fields")
+        ?.includes("is_reply_owned_by_me") === true;
+    const made = await threadStep(null);
+    // The person posts the same words with a photo that says that it shows
+    // the same, while the delivery is under way.
+    test.simulator.addPost(test.ada.id, photoByHand("Mine"));
+    const [{ post: theirs } = { post: undefined }] = feed(test.world, [
+      "threads",
+    ]);
+    // pigy publishes its own, and the answer is lost.
+    test.simulator.arm({ kind: "lost-response", operation: "publish" });
+    await expect(threadStep(made)).rejects.toMatchObject({ kind: "retry" });
+    const own = feed(test.world, ["threads"]).find(
+      ({ post }) => post.id !== theirs?.id,
+    )?.post.id;
+    expect(own).toBeDefined();
+
+    // Threads lists pigy's own post some seconds after it published it:
+    // the first look, every list of it, finds the person's alone. A look
+    // begins with the first list, which names no cursor.
+    let looks = 0;
+    test.hooks.intercept = async (request) => {
+      if (!looksFor(request)) return undefined;
+      if (!new URL(request.url).searchParams.has("after")) looks++;
+      if (looks > 1) return undefined;
+      const listed = (await (await test.simulator.fetch(request)).json()) as {
+        data: { id: string }[];
+      };
+      return Response.json({
+        ...listed,
+        data: listed.data.filter(({ id }) => id !== own),
+      });
+    };
+    let progress = made;
+    const error = await failure(async () => {
+      for (let steps = 0; steps < 10; steps++) {
+        progress = await threadStep(progress);
+        test.world.advance(progress.waitSeconds * 1000);
+      }
+    });
+    expect(error).toMatchObject({
+      kind: "uncertain",
+      message: expect.stringContaining("more than one post"),
+    });
+    expect(looks).toBe(2);
+    expect(progress.parts).toEqual([]);
+    // Nothing was published beneath the person's post, nor anywhere else.
+    expect(
+      feed(test.world, ["threads"]).map(({ post }) => post.replyToId),
+    ).toEqual([null, null]);
+    expect(test.requests.filter(publishes)).toHaveLength(1);
+  });
+
+  it("takes the one post that reads like a part with images when a second look finds it alone again", async () => {
+    const test = await withImages("Mine");
+    const made = await test.imageStep(null);
+    test.simulator.arm({ kind: "lost-response", operation: "publish" });
+    await expect(test.imageStep(made)).rejects.toMatchObject({
+      kind: "retry",
+    });
+    const [{ post: own } = { post: undefined }] = feed(test.world, ["threads"]);
+    const looking = await test.imageStep(made);
+    expect(looking).toMatchObject({
+      parts: [],
+      done: false,
+      waitSeconds: 10,
+    });
+    test.world.advance(10_000);
+    const found = await test.imageStep(looking);
+    expect(found).toMatchObject({ done: true, parts: [{ id: own?.id }] });
+    expect(test.requests.filter(publishes)).toHaveLength(1);
+  });
+
+  it("takes no post that reads like a part with images which Threads lists only at the last look, with none left to look again", async () => {
+    const test = await withImages("Mine");
+    const made = await test.imageStep(null);
+    test.simulator.arm({ kind: "lost-response", operation: "publish" });
+    await expect(test.imageStep(made)).rejects.toMatchObject({
+      kind: "retry",
+    });
+    // Threads lists nothing for the first three looks, and the part's
+    // own post at the fourth, which is the last.
+    let looks = 0;
+    test.hooks.intercept = (request) => {
+      const url = new URL(request.url);
+      if (
+        asked(request) !== "GET /v1.0/me/threads" ||
+        !url.searchParams.get("fields")?.includes("is_reply_owned_by_me")
+      ) {
+        return undefined;
+      }
+      if (!url.searchParams.has("after")) looks++;
+      return looks > 3 ? undefined : Response.json({ data: [] });
+    };
+    const error = await failure(() => test.all(made));
+    expect(looks).toBe(4);
+    expect(error).toMatchObject({
+      kind: "uncertain",
+      message: expect.stringContaining("only when pigy looked for the last"),
+    });
+    expect(test.requests.filter(publishes)).toHaveLength(1);
   });
 });
 
