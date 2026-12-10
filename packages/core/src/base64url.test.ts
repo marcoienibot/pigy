@@ -20,6 +20,9 @@ it.each([
   ["padding", "_w=="],
   ["a space", "AQ ID"],
   ["a length that no bytes have", "A"],
+  // "AA" is the byte 0, and the last four bits of "AB" stand for nothing.
+  ["bits after the last byte", "AB"],
+  ["bits after the last two bytes", "AAB"],
 ])("reads nothing from %s", (_what, text) => {
   expect(fromBase64Url(text)).toBeUndefined();
 });

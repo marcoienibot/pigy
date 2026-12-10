@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { fromBase64Url, toBase64Url } from "@pigy/core";
 import { pngFile } from "@pigy/core/test-images";
 import { expect, test } from "vitest";
 import { contentImageId, mediaKeys } from "../src/media/keys.ts";
@@ -79,10 +80,23 @@ test("a link that was changed leads nowhere", async () => {
       url.pathname = url.pathname.replace(/original$/, "thumbnail");
     }),
   ).toBeUndefined();
-  // A signature that is one bit off, one that is cut short, and none.
+  // A signature that is one bit off, one that says the same bytes with
+  // bits after them that stand for nothing, one that is cut short, and
+  // none.
   const signature = link.searchParams.get("signature") ?? "";
+  const bytes = fromBase64Url(signature) ?? new Uint8Array();
+  expect(bytes.length).toBeGreaterThan(0);
+  const offByOne = Uint8Array.from(bytes);
+  offByOne[offByOne.length - 1] = (offByOne.at(-1) ?? 0) ^ 1;
+  // The bits of the last character after the last byte: two, for a
+  // signature of 32 bytes.
+  const alphabet =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const last = alphabet.indexOf(signature.at(-1) ?? "");
+  const samePadded = `${signature.slice(0, -1)}${alphabet[last ^ 1]}`;
   for (const forged of [
-    `${signature.slice(0, -1)}${signature.endsWith("A") ? "B" : "A"}`,
+    toBase64Url(offByOne),
+    samePadded,
     signature.slice(0, 10),
     "",
     "not base64url!",

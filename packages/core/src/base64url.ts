@@ -14,17 +14,26 @@ export function toBase64Url(bytes: ArrayBuffer | Uint8Array): string {
     .replaceAll("=", "");
 }
 
-/** The bytes that `text` stands for, or undefined if it is not base64url. */
+/**
+ * The bytes that `text` stands for, or undefined if it is not base64url as
+ * `toBase64Url` writes it. The last character of a text whose bytes do
+ * not fill it has bits that stand for nothing, which are zero there:
+ * where they are not, `atob` reads the same bytes from several texts, and
+ * a text that is compared as text, such as a signature in an address,
+ * could be changed and still be read as the same.
+ */
 export function fromBase64Url(
   text: string,
 ): Uint8Array<ArrayBuffer> | undefined {
   if (!/^[A-Za-z0-9_-]*$/.test(text)) return undefined;
+  let bytes: Uint8Array<ArrayBuffer>;
   try {
-    return Uint8Array.from(
+    bytes = Uint8Array.from(
       atob(text.replaceAll("-", "+").replaceAll("_", "/")),
       (char) => char.charCodeAt(0),
     );
   } catch {
     return undefined;
   }
+  return toBase64Url(bytes) === text ? bytes : undefined;
 }
