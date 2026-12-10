@@ -1445,6 +1445,26 @@ describe("images", () => {
     expect(shown).toContain("alt_text");
     expect(shown).toContain("children{");
   });
+
+  it("keeps what it noted when the delivery began for a carousel whose items expired, and asks for it no second time", async () => {
+    const test = await withImages("One", "Two");
+    const lists = (request: Request) =>
+      asked(request) === "GET /v1.0/me/threads";
+    let progress = await test.imageStep(null);
+    const noted = (progress.state as { after?: unknown }).after;
+    progress = await test.imageStep(progress);
+    test.world.advance(day);
+    // The items have expired, and are made anew.
+    progress = await test.imageStep(progress);
+    expect(progress.state).toMatchObject({ items: [], after: noted });
+    // Posted by hand since: no part of the delivery, which looks for its
+    // post among what came after what it noted at its beginning.
+    test.simulator.addPost(test.ada.id, { text: "By hand" });
+    const before = test.requests.filter(lists).length;
+    progress = await test.imageStep(progress);
+    expect(test.requests.filter(lists)).toHaveLength(before);
+    expect(progress.state).toMatchObject({ after: noted });
+  });
 });
 
 describe("reading and deleting", () => {

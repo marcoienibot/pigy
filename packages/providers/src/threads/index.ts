@@ -981,11 +981,9 @@ export function createThreadsProvider({
         // Noted once for the first part, before its first request that
         // makes something: the first item of a carousel, or its
         // container. A later part is found as a reply.
-        const after = before
-          ? null
-          : items.length > 0
-            ? (state?.after ?? null)
-            : await standing();
+        // A part that begins anew, because its items or its container
+        // expired, keeps what was noted when the delivery began.
+        const after = before ? null : state ? state.after : await standing();
         if (images.length < 2) return contain(after);
         const next = images[items.length];
         if (next) {
