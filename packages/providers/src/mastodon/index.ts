@@ -2,9 +2,11 @@ import {
   type Clock,
   comparableMastodonText,
   defaultMediaLimits,
+  defaultVideoLimits,
   type Fetch,
   imageTypes,
   type Limits,
+  videoTypes,
 } from "@pigy/core";
 import { z } from "zod";
 import { forGood, ProviderError, quotable, understanding } from "../errors.ts";
@@ -16,6 +18,7 @@ import {
   retryAfter,
   send,
   sha256,
+  streamed,
 } from "../http.ts";
 import {
   type Json,
@@ -137,6 +140,11 @@ const instanceSchema = z.object({
         image_matrix_limit: z.number().int().positive(),
         // From 4.4 on.
         description_limit: z.number().int().positive().optional(),
+        // What it takes of a video. An instance that says nothing of it
+        // is posted to with what Mastodon ships with.
+        video_size_limit: z.number().int().positive().optional(),
+        video_frame_rate_limit: z.number().positive().optional(),
+        video_matrix_limit: z.number().int().positive().optional(),
       })
       .optional()
       .catch(undefined),
@@ -185,6 +193,8 @@ const ownAccountSchema = accountSchema.extend({
 /** entities/MediaAttachment, as far as pigy reads it. */
 const mediaSchema = z.object({
   id: z.string().min(1),
+  /** "image", "gifv", "video", "audio" or "unknown". */
+  type: z.string().optional(),
   /** Null while the instance works on the file. */
   url: z.string().nullish(),
   description: z.string().nullish(),
@@ -316,6 +326,12 @@ type Call = {
   form?: Record<string, string>;
   /** A body in several parts, one of them a file: an upload. */
   upload?: FormData;
+  /**
+   * A body in several parts as a stream, with its type, which names the
+   * boundary between the parts: the upload of a video, which is not
+   * held whole.
+   */
+  stream?: { body: ReadableStream<Uint8Array>; type: string };
   headers?: Record<string, string>;
   /** What the request carries that must not show up in a message. */
   secrets?: readonly string[];
@@ -369,6 +385,7 @@ export function createMastodonProvider({
       json,
       form,
       upload,
+      stream,
       headers,
       timeoutMs: within = timeoutMs,
     }: Call,
@@ -384,6 +401,7 @@ export function createMastodonProvider({
           ...(token && { Authorization: `Bearer ${token}` }),
           ...(json !== undefined && { "Content-Type": "application/json" }),
           ...(form && { "Content-Type": "application/x-www-form-urlencoded" }),
+          ...(stream && { "Content-Type": stream.type }),
           ...headers,
         },
         ...(json !== undefined && { body: JSON.stringify(json) }),
@@ -391,6 +409,7 @@ export function createMastodonProvider({
         // Without a type of its own: the runtime writes it, with the
         // boundary between the parts.
         ...(upload && { body: upload }),
+        ...(stream && { ...streamed, body: stream.body }),
       },
       { timeoutMs: within, maxBytes },
     );
@@ -963,6 +982,10 @@ export function createMastodonProvider({
         media?.supported_mime_types.includes(type),
       );
       const shipped = defaultMediaLimits.mastodon;
+      const video = defaultVideoLimits.mastodon;
+      const playable = videoTypes.filter((type) =>
+        media?.supported_mime_types.includes(type),
+      );
       return {
         network: "mastodon",
         maxCharacters: statuses.max_characters,
@@ -980,6 +1003,19 @@ export function createMastodonProvider({
               animated: types.includes("image/gif"),
               maxAltLength: media.description_limit ?? shipped.maxAltLength,
               maxAspectRatio: null,
+              // Where it takes a video at all: what it says of one, and
+              // what Mastodon ships with where it says nothing.
+              ...(playable.length > 0 && {
+                video: {
+                  ...video,
+                  maxBytes: media.video_size_limit ?? video.maxBytes,
+                  maxPixels: media.video_matrix_limit ?? video.maxPixels,
+                  maxFrameRate:
+                    media.video_frame_rate_limit ?? video.maxFrameRate,
+                  types: playable,
+                  maxAltLength: media.description_limit ?? video.maxAltLength,
+                },
+              }),
             },
           }),
       };
@@ -1061,9 +1097,52 @@ export function createMastodonProvider({
       // has exactly those files. A step that uploads and is run again
       // uploads a second file, which is in no status and which the
       // instance deletes by itself after a day: nobody sees it.
-      const images = part.media ?? [];
+      //
+      // A video is uploaded the same way, as the one file of its part, and
+      // read as a stream: the step never holds it. Mastodon answers a video
+      // with 202 and works on it for a while, which the steps after wait
+      // for as for an image.
+      const images = part.video ? [part.video] : (part.media ?? []);
       const uploaded = notes.media?.part === index ? notes.media.ids : [];
       const next = images[uploaded.length];
+      if (next && "duration" in next) {
+        if (!media) {
+          throw new ProviderError(
+            "fail",
+            "pigy cannot read the video of this post.",
+          );
+        }
+        const boundary = `pigy-${base64Url(crypto.getRandomValues(new Uint8Array(24)))}`;
+        const encoder = new TextEncoder();
+        const field = (name: string, value: string) =>
+          `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
+        const extension = next.type === "video/quicktime" ? "mov" : "mp4";
+        const { body, size } = await media.stream(next.id, {
+          before: encoder.encode(
+            `${next.alt !== "" ? field("description", next.alt) : ""}--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="video.${extension}"\r\nContent-Type: ${next.type}\r\n\r\n`,
+          ),
+          after: encoder.encode(`\r\n--${boundary}--\r\n`),
+        });
+        const file = understood(
+          mediaSchema,
+          await call(domain, "/api/v2/media", {
+            method: "POST",
+            token: accessToken,
+            stream: {
+              body,
+              type: `multipart/form-data; boundary=${boundary}`,
+            },
+            // As long as for an image, and a second for every megabyte:
+            // the step sends the whole file before the answer comes.
+            timeoutMs: timeoutMs * uploadTimeFactor + size / 1_000,
+          }),
+          domain,
+        );
+        return stepped(parts, {
+          ...notes,
+          media: { part: index, ids: [...uploaded, file.id] },
+        });
+      }
       if (next) {
         if (!media) {
           throw new ProviderError(
@@ -1127,7 +1206,9 @@ export function createMastodonProvider({
           if (waited >= mediaWaits) {
             throw new ProviderError(
               "retry",
-              `${domain} is still working on an image of this post.`,
+              part.video
+                ? `${domain} is still working on the video of this post.`
+                : `${domain} is still working on an image of this post.`,
             );
           }
           return {
@@ -1199,9 +1280,13 @@ export function createMastodonProvider({
         url: httpsUrl(status.url) ?? httpsUrl(status.uri),
         text: htmlToText(status.content),
         replyToId: status.in_reply_to_id ?? null,
-        images: (status.media_attachments ?? []).map(({ description }) => ({
-          alt: description ?? "",
-        })),
+        images: (status.media_attachments ?? [])
+          .filter(({ type }) => type !== "video")
+          .map(({ description }) => ({ alt: description ?? "" })),
+        video:
+          (status.media_attachments ?? [])
+            .filter(({ type }) => type === "video")
+            .map(({ description }) => ({ alt: description ?? "" }))[0] ?? null,
       };
     },
 

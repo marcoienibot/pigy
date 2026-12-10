@@ -40,6 +40,9 @@ function simulated() {
     read: async () => {
       throw new Error("Threads takes no bytes");
     },
+    stream: async () => {
+      throw new Error("Threads takes no bytes");
+    },
     link: async (id) => {
       const bytes = images.get(id);
       if (!bytes) throw new Error(`The test has no image ${id}`);
@@ -123,6 +126,7 @@ describeProvider("Threads, simulated", async () => {
     identifier: undefined,
     thread: "chain",
     mediaOf,
+    noVideos: true,
     counts: ["likes", "reposts", "replies", "quotes", "views"],
     credentials,
     refusedCredentials: { ...credentials, accessToken: unknownToken },

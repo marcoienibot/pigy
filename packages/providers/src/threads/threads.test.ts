@@ -1138,6 +1138,9 @@ describe("images", () => {
       read: async () => {
         throw new Error("Threads takes no bytes");
       },
+      stream: async () => {
+        throw new Error("Threads takes no bytes");
+      },
       // A link of the form of pigy's: a time at which it ends and a
       // signature of 256 bits.
       link: async (id) => {
@@ -1715,6 +1718,7 @@ describe("reading and deleting", () => {
       text: "Two",
       replyToId: first?.id,
       images: [],
+      video: null,
     });
     await test.provider.deletePost(credentials, second?.id ?? "");
     expect(

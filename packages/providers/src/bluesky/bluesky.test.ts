@@ -1,5 +1,11 @@
-import type { ContentImage, Fetch } from "@pigy/core";
-import { jpegFile, pngFile } from "@pigy/core/test-images";
+import {
+  type ContentImage,
+  type ContentVideo,
+  type Fetch,
+  memoryBytes,
+  scanVideo,
+} from "@pigy/core";
+import { jpegFile, pngFile, videoFile } from "@pigy/core/test-images";
 import {
   type BlueskySimulator,
   createBlueskySimulator,
@@ -12,6 +18,7 @@ import {
 } from "@pigy/simulators/world";
 import { describe, expect, it } from "vitest";
 import { newClientKey } from "../../test/bluesky-keys.ts";
+import { memoryMedia } from "../../test/media.ts";
 import { ProviderError } from "../errors.ts";
 import type { Json, PublishProgress } from "../provider.ts";
 import { claims } from "./identity.ts";
@@ -1736,16 +1743,7 @@ describe("publishing images", () => {
         content: { parts } as never,
         key: "target",
         progress,
-        media: {
-          read: async (id) => {
-            const file = files.get(id);
-            if (!file) throw new Error(`The test has no image ${id}`);
-            return file;
-          },
-          link: async () => {
-            throw new Error("Bluesky takes bytes");
-          },
-        },
+        media: memoryMedia(files),
       });
       steps.push(progress);
       if (steps.length > 20) throw new Error("The post does not end");
@@ -1847,10 +1845,7 @@ describe("publishing images", () => {
         content: { parts },
         key: "target",
         progress,
-        media: {
-          read: async () => files.get("one") as Uint8Array,
-          link: async () => "",
-        },
+        media: memoryMedia(files),
       });
     }
     const noted = progress?.state as { rkey: string } | undefined;
@@ -1967,6 +1962,235 @@ describe("publishing images", () => {
     );
     expect(tooLarge.message).toContain("too large");
     expect(feed(test.world)).toEqual([]);
+  });
+});
+
+describe("publishing a video", () => {
+  /** Runs the steps of a post with a video to the end, each once. */
+  async function publishVideo(
+    test: Setup,
+    credentials: Json,
+    parts: { text: string; video?: ContentVideo }[],
+    files: Map<string, Uint8Array>,
+  ): Promise<PublishProgress[]> {
+    const steps: PublishProgress[] = [];
+    let progress: PublishProgress | null = null;
+    while (!progress?.done) {
+      progress = await test.provider.publishStep({
+        credentials,
+        content: { parts },
+        key: "target",
+        progress,
+        media: memoryMedia(files),
+      });
+      steps.push(progress);
+      if (steps.length > 40) throw new Error("The post does not end");
+    }
+    return steps;
+  }
+
+  /** A video of a second, as the content names it, with its bytes. */
+  async function video(id: string, alt = "") {
+    const bytes = videoFile({ width: 640, height: 360, frames: 30 });
+    const { facts } = await scanVideo(memoryBytes(bytes));
+    const named: ContentVideo = { id, ...facts, alt };
+    return { video: named, files: new Map([[id, bytes]]) };
+  }
+
+  /** What the steps noted of the video, step by step. */
+  const notedVideos = (steps: PublishProgress[]) =>
+    steps.map(
+      ({ state }) =>
+        (state as { video?: { jobId: string; blob?: unknown } } | undefined)
+          ?.video,
+    );
+
+  it("hands the video to the video service with a service token that the PDS issued for an upload, and embeds the blob that the service made", async () => {
+    const test = await setup();
+    const { credentials } = (await connected(test)).access;
+    const issued: string[] = [];
+    test.intercept(async (request, simulator) => {
+      const answer = await simulator(request);
+      // The first answer may ask for a nonce of DPoP, and has no token.
+      if (
+        request.url.includes("/com.atproto.server.getServiceAuth") &&
+        answer.ok
+      ) {
+        issued.push(((await answer.clone().json()) as { token: string }).token);
+      }
+      return answer;
+    });
+    const { video: clip, files } = await video("clip", "A pier at dawn");
+    const from = test.requests.length;
+    const steps = await publishVideo(
+      test,
+      credentials,
+      [{ text: "A video", video: clip }],
+      files,
+    );
+
+    const sent = test.requests.slice(from).map((line) => {
+      const [method, address = ""] = line.split(" ");
+      const url = new URL(address);
+      return { method, url };
+    });
+    const asked = sent.findLast(({ url }) =>
+      url.pathname.endsWith("/com.atproto.server.getServiceAuth"),
+    );
+    // A token for the PDS of the account, for an upload of a blob alone.
+    expect(asked?.url.host).toBe(pds);
+    expect(Object.fromEntries(asked?.url.searchParams ?? [])).toMatchObject({
+      aud: `did:web:${pds}`,
+      lxm: "com.atproto.repo.uploadBlob",
+    });
+    const uploads = sent.filter(({ url }) =>
+      url.pathname.endsWith("/app.bsky.video.uploadVideo"),
+    );
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]?.url.host).toBe("video.bsky.app");
+    expect(uploads[0]?.url.searchParams.get("did")).toBe(test.ada.id);
+    // The token is a secret: it is in no progress, which is stored.
+    expect(issued).toHaveLength(1);
+    for (const step of steps) {
+      expect(JSON.stringify(step)).not.toContain(issued[0]);
+    }
+
+    // The job, waits for the service, the blob, the key, the record.
+    const noted = notedVideos(steps);
+    expect(noted[0]).toEqual({ jobId: expect.any(String) });
+    expect(steps.slice(1).some(({ waitSeconds }) => waitSeconds)).toBe(true);
+    expect(noted).toContainEqual({
+      jobId: noted[0]?.jobId,
+      blob: expect.objectContaining({ mimeType: "video/mp4" }),
+    });
+    const [{ post } = { post: undefined }] = feed(test.world);
+    expect(post?.video).toMatchObject({ alt: "A pier at dawn" });
+    const { embed } = (post as unknown as { record: { embed: unknown } })
+      .record;
+    expect(embed).toMatchObject({
+      $type: "app.bsky.embed.video",
+      alt: "A pier at dawn",
+      aspectRatio: { width: 640, height: 360 },
+      video: { mimeType: "video/mp4" },
+    });
+  });
+
+  it("takes the job that the service has of the file when the step that hands it over is run again", async () => {
+    const test = await setup();
+    const { credentials } = (await connected(test)).access;
+    const answered: number[] = [];
+    test.intercept(async (request, simulator) => {
+      const answer = await simulator(request);
+      if (request.url.includes("/app.bsky.video.uploadVideo")) {
+        answered.push(answer.status);
+      }
+      return answer;
+    });
+    const { video: clip, files } = await video("clip");
+    const request = {
+      credentials,
+      content: { parts: [{ text: "Twice", video: clip }] },
+      key: "target",
+      progress: null,
+      media: memoryMedia(files),
+    };
+    const first = await test.provider.publishStep(request);
+    const again = await test.provider.publishStep(request);
+    // The service knows the file by its bytes, and names its job.
+    expect(answered).toEqual([200, 409]);
+    expect(again.state).toEqual(first.state);
+  });
+
+  it("hands the video over again once when the service no longer knows its job, and fails if it loses it again", async () => {
+    const test = await setup();
+    const { credentials } = (await connected(test)).access;
+    let uploads = 0;
+    test.intercept(async (request, simulator) => {
+      if (request.url.includes("/app.bsky.video.getJobStatus")) {
+        return Response.json(
+          { error: "NotFound", message: "Job not found" },
+          { status: 404 },
+        );
+      }
+      if (request.url.includes("/app.bsky.video.uploadVideo")) uploads += 1;
+      return simulator(request);
+    });
+    const { video: clip, files } = await video("clip");
+    const refused = await failure(() =>
+      publishVideo(test, credentials, [{ text: "x", video: clip }], files),
+    );
+    expect(refused).toMatchObject({ kind: "fail" });
+    expect(refused.message).toBe(
+      "Bluesky's video service lost the video of this post, also after pigy uploaded it again.",
+    );
+    expect(uploads).toBe(2);
+    expect(feed(test.world)).toEqual([]);
+  });
+
+  it("fails with what the service said when it could not take the video", async () => {
+    const test = await setup();
+    const { credentials } = (await connected(test)).access;
+    test.intercept(async (request, simulator) => {
+      if (!request.url.includes("/app.bsky.video.getJobStatus")) {
+        return simulator(request);
+      }
+      const jobId = new URL(request.url).searchParams.get("jobId");
+      return Response.json({
+        jobStatus: {
+          jobId,
+          did: test.ada.id,
+          state: "JOB_STATE_FAILED",
+          error: "Unprocessable",
+          message: "Video is too long",
+        },
+      });
+    });
+    const { video: clip, files } = await video("clip");
+    const refused = await failure(() =>
+      publishVideo(test, credentials, [{ text: "x", video: clip }], files),
+    );
+    expect(refused.kind).toBe("fail");
+    expect(refused.message).toBe(
+      "Bluesky could not take the video of this post: Video is too long",
+    );
+  });
+
+  it("waits longer every time for a service that goes on working on the video, and has the step tried again later after a while", async () => {
+    const test = await setup();
+    const { credentials } = (await connected(test)).access;
+    test.intercept(async (request, simulator) => {
+      if (!request.url.includes("/app.bsky.video.getJobStatus")) {
+        return simulator(request);
+      }
+      const jobId = new URL(request.url).searchParams.get("jobId");
+      return Response.json({
+        jobStatus: { jobId, did: test.ada.id, state: "JOB_STATE_ENCODING" },
+      });
+    });
+    const { video: clip, files } = await video("clip");
+    const waits: number[] = [];
+    const refused = await failure(async () => {
+      let progress: PublishProgress | null = null;
+      while (!progress?.done) {
+        progress = await test.provider.publishStep({
+          credentials,
+          content: { parts: [{ text: "x", video: clip }] },
+          key: "target",
+          progress,
+          media: memoryMedia(files),
+        });
+        if (progress.waitSeconds) waits.push(progress.waitSeconds);
+      }
+    });
+    expect(refused).toMatchObject({ kind: "retry" });
+    expect(refused.message).toBe(
+      "Bluesky is still working on the video of this post.",
+    );
+    // Longer and longer, up to a minute, for about twelve minutes.
+    expect(waits.slice(0, 5)).toEqual([2, 5, 10, 30, 60]);
+    expect(waits.reduce((sum, seconds) => sum + seconds, 0)).toBeGreaterThan(
+      10 * 60,
+    );
   });
 });
 

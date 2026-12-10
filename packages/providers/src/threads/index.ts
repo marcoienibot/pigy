@@ -1435,6 +1435,7 @@ export function createThreadsProvider({
             : (media.children?.data ?? []).map((item) => ({
                 alt: item.alt_text ?? "",
               })),
+        video: null,
       };
     },
 

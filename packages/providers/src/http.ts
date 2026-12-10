@@ -335,3 +335,12 @@ export function base64Url(bytes: ArrayBuffer | Uint8Array): string {
 export async function sha256(text: string): Promise<ArrayBuffer> {
   return crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 }
+
+/**
+ * What a request with a stream for its body adds to its `RequestInit`:
+ * that it sends the body as it goes, before an answer comes, which the
+ * Fetch standard asks of every request whose body is a stream. A runtime
+ * that sends such a body anyway ignores it. The DOM types of TypeScript
+ * do not have it yet.
+ */
+export const streamed = { duplex: "half" } as RequestInit;

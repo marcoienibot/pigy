@@ -173,15 +173,17 @@ export const publishProgressSchema = z.strictObject({
 export type PublishProgress = z.infer<typeof publishProgressSchema>;
 
 /**
- * Where a step has the images of a post from. The content names each
- * image, `id` of an image of a part, and says what it is: its type, its
- * size and its dimensions, which are those of the bytes that this hands
- * out. The caller has made every image fit the network before a step is
- * run, so a provider sends what it reads and makes nothing of it.
+ * Where a step has the images and the videos of a post from. The content
+ * names each, `id` of an image of a part or of its video, and says what
+ * it is: its type, its size and its dimensions, which are those of the
+ * bytes that this hands out. The caller has made every image fit the
+ * network before a step is run, and has checked that the network takes
+ * every video as it is, so a provider sends what it reads and makes
+ * nothing of it.
  *
- * Both ways out are for the image as it is published, and for nothing
- * else of the caller's: a name that is no image of the content is
- * refused.
+ * The ways out are for the file as it is published, and for nothing
+ * else of the caller's: a name that is no image or video of the content
+ * is refused.
  */
 export type MediaSource = {
   /**
@@ -192,6 +194,25 @@ export type MediaSource = {
    * the caller's own storage fails.
    */
   read(id: string): Promise<Uint8Array>;
+  /**
+   * The bytes of the image or the video `id` as a stream, with how many
+   * they are: for a video, which is too large to be held whole. `frame`
+   * goes around the file, `before` in front of it and `after` behind it,
+   * which is how a provider makes the body of a form of several parts
+   * without holding the file: the stream is the whole body, and `size`
+   * counts the frame. The caller makes a stream whose length the runtime
+   * knows, so that it is sent with a `Content-Length`, as a network
+   * wants an upload. Each call reads the file anew from its start, and
+   * whoever calls reads the stream to its end or cancels it. It fails as
+   * `read` does.
+   *
+   * A request whose body is such a stream is made with `streamed` of
+   * `http.ts`.
+   */
+  stream(
+    id: string,
+    frame?: { before: Uint8Array; after: Uint8Array },
+  ): Promise<{ body: ReadableStream<Uint8Array>; size: number }>;
   /**
    * An address at which the network can fetch the image `id` itself,
    * without anything else: for a network that takes no bytes and asks for
@@ -227,9 +248,10 @@ export type PublishRequest = {
   /** Public references from uploadCardPicture by part, null where absent. */
   cardPictures?: readonly Json[];
   /**
-   * Where the images of `content` are read from. Left out by a caller
-   * that publishes no images: a step that needs one and has no source
-   * fails.
+   * Where the images and the videos of `content` are read from. Left out
+   * by a caller that publishes neither: a step that needs one and has no
+   * source fails. A video is uploaded like an image, in a step of its
+   * own, and read as a stream: see `stream`.
    *
    * An image is something that a step sends, so it is part of what a
    * step looks for: a post is the delivery's own only if it has the
@@ -298,6 +320,11 @@ export type RemotePost = {
    * what the network keeps as its description: empty where it keeps none.
    */
   images: { alt: string }[];
+  /**
+   * The video of the post, with what the network keeps as its
+   * description, or null for a post without one.
+   */
+  video: { alt: string } | null;
 };
 
 /** A count of what people did with a post. */

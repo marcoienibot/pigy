@@ -40,6 +40,7 @@ export function linkedInLiveHarness(options: {
     redirectUri: "https://pigy.invalid/connect/linkedin/callback",
     identifier: undefined,
     thread: "joined",
+    noVideos: true,
     counts: [],
     credentials,
     refusedCredentials: { ...credentials, accessToken: unknownToken },

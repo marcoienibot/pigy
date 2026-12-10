@@ -11,6 +11,7 @@ import {
   feed,
 } from "@pigy/simulators/world";
 import { describe, expect, it } from "vitest";
+import { memoryMedia } from "../../test/media.ts";
 import { cardOf } from "../card.ts";
 import { ProviderError } from "../errors.ts";
 import type { MediaSource, PublishProgress } from "../provider.ts";
@@ -779,16 +780,8 @@ describe("images", () => {
   /** Where the steps read the bytes of `images` from. */
   const sourceOf = (
     images: { image: ContentImage; bytes: Uint8Array }[],
-  ): MediaSource => ({
-    read: async (id) => {
-      const found = images.find(({ image }) => image.id === id);
-      if (!found) throw new Error(`No image ${id}`);
-      return found.bytes;
-    },
-    link: async () => {
-      throw new Error("LinkedIn fetches nothing");
-    },
-  });
+  ): MediaSource =>
+    memoryMedia(new Map(images.map(({ image, bytes }) => [image.id, bytes])));
 
   /**
    * Runs the steps of a post until it is done, moving the clock of the

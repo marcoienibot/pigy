@@ -35,6 +35,7 @@ export function threadsLiveHarness(options: {
     // Threads fetches an image from an address, and a live run has none
     // that Threads could reach: a pigy that is deployed serves them.
     noImages: true,
+    noVideos: true,
     counts: ["likes", "reposts", "replies", "quotes", "views"],
     credentials,
     refusedCredentials: { ...credentials, accessToken: unknownToken },

@@ -1,5 +1,6 @@
 import {
   type ContentImage,
+  type ContentVideo,
   cardMaker,
   countCharacters,
   detectEntities,
@@ -7,11 +8,14 @@ import {
   type LinkCard,
   limitsSchema,
   mediaLimitsOf,
+  memoryBytes,
   type Network,
   type PostContent,
+  scanVideo,
   validateContent,
+  videoLimitsOf,
 } from "@pigy/core";
-import { jpegFile, pngFile } from "@pigy/core/test-images";
+import { jpegFile, pngFile, videoFile } from "@pigy/core/test-images";
 import {
   entitiesOf,
   feed,
@@ -31,6 +35,7 @@ import {
   publish,
   withCredentials,
 } from "../../src/index.ts";
+import { memoryMedia } from "../media.ts";
 import { type Leftover, removeAll } from "./cleanup.ts";
 
 /**
@@ -106,6 +111,8 @@ export type Shown = {
   card: { url: string; title: string; picture?: string } | null;
   /** Its images, in order: what each is said to show, and how large it is. */
   images: { alt: string; width: number; height: number }[];
+  /** Its video, the same way, or null without one. */
+  video: { alt: string; width: number; height: number } | null;
 };
 
 /** What `network` of the simulated `world` shows, for `Simulation.shown`. */
@@ -125,6 +132,13 @@ export function shownIn(world: SimWorld, network: Network): Shown[] {
       width,
       height,
     })),
+    video: post.video
+      ? {
+          alt: post.video.alt,
+          width: post.video.width,
+          height: post.video.height,
+        }
+      : null,
   }));
 }
 
@@ -192,6 +206,13 @@ export type Harness = {
   /** True for a run that cannot publish an image: see `mediaOf`. */
   noImages?: boolean;
   /**
+   * True for a run that cannot publish a video: where the adapter
+   * publishes none yet, and in a live run, whose network would have to
+   * play the video that the tests make byte by byte, which has no picture
+   * in it. PLAN.md section 19 has what a live run of videos takes.
+   */
+  noVideos?: boolean;
+  /**
    * Hears of every refresh that a test makes, with what it returned. A
    * live run renews the credentials that it is given, and a network that
    * replaces the refresh token, as Bluesky does, ends the session when the
@@ -250,6 +271,8 @@ async function failure(action: () => Promise<unknown>): Promise<ProviderError> {
 
 /** An image of a test: as a content names it, and its bytes. */
 type TestImage = { image: ContentImage; bytes: Uint8Array };
+
+type TestVideo = { video: ContentVideo; bytes: Uint8Array };
 
 /** Fails unless `whole` holds every one of `parts`, in their order. */
 function expectInOrder(whole: string, parts: string[]) {
@@ -320,6 +343,8 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         cardPictures?: Json[];
         /** The images of each part, by its place: see `imagesOf`. */
         images?: (TestImage[] | undefined)[];
+        /** The video of each part, by its place: see `videoOf`. */
+        videos?: (TestVideo | undefined)[];
       } = {},
     ) {
       const { provider } = harness;
@@ -349,30 +374,42 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         parts: texts.map((text, index) => {
           const card = options.cards?.[index];
           const images = options.images?.[index];
+          const video = options.videos?.[index];
           return {
             text,
             ...(card && { card }),
             ...(images && { media: images.map(({ image }) => image) }),
+            ...(video && { video: video.video }),
           };
         }),
       };
       const key = options.key ?? `${harness.tag}-${++keys}`;
-      const bytes = new Map(
-        (options.images ?? []).flatMap((images) =>
+      const videos = (options.videos ?? []).flatMap((video) =>
+        video ? [video] : [],
+      );
+      const bytes = new Map([
+        ...(options.images ?? []).flatMap((images) =>
           (images ?? []).map(({ image, bytes }): [string, Uint8Array] => [
             image.id,
             bytes,
           ]),
         ),
-      );
-      const media: MediaSource = harness.mediaOf?.(bytes) ?? {
+        ...videos.map(({ video, bytes }): [string, Uint8Array] => [
+          video.id,
+          bytes,
+        ]),
+      ]);
+      const source: MediaSource =
+        harness.mediaOf?.(bytes) ?? memoryMedia(bytes);
+      // A video is too large to be held whole: a provider reads it as a
+      // stream, and never with `read`.
+      const media: MediaSource = {
+        ...source,
         read: async (id) => {
-          const found = bytes.get(id);
-          if (!found) throw new Error(`The test has no image ${id}`);
-          return found;
-        },
-        link: async () => {
-          throw new Error("This run serves no images at an address");
+          if (videos.some(({ video }) => video.id === id)) {
+            throw new Error(`The provider read the video ${id} whole`);
+          }
+          return source.read(id);
         },
       };
       const progress = await publish(
@@ -382,7 +419,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
           content,
           key,
           ...(options.cardPictures && { cardPictures: options.cardPictures }),
-          ...(options.images && { media }),
+          ...((options.images || options.videos) && { media }),
         },
         runner,
         options.from ?? null,
@@ -421,6 +458,35 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         }),
       );
     }
+
+    let videoCount = 0;
+
+    /**
+     * A video for a part, which says that it shows `alt`: an MP4 of a
+     * second, laid out as a phone writes one and without a picture in its
+     * frames, each of another size, so that one is told from the other.
+     * It comes as the content names it, with what pigy read of it, and
+     * with its bytes.
+     */
+    async function videoOf(alt: string): Promise<TestVideo> {
+      const number = ++videoCount;
+      const bytes = videoFile({
+        width: 320 + number * 16,
+        height: 240,
+        frames: 30,
+        frameRate: 30,
+        frameBytes: 512,
+      });
+      const { facts } = await scanVideo(memoryBytes(bytes));
+      return { bytes, video: { id: `video-${number}`, ...facts, alt } };
+    }
+
+    /** What a network is to show of `video`. */
+    const shownVideo = ({ video: { alt, width, height } }: TestVideo) => ({
+      alt,
+      width,
+      height,
+    });
 
     /** What a network is to show of `images`. */
     const shownOf = (images: TestImage[]) =>
@@ -1479,6 +1545,194 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         expect(
           shown.map((post) => post.images).sort((a, b) => a.length - b.length),
         ).toEqual([[], shownOf(images)]);
+      });
+    });
+
+    describe("publishing a video", () => {
+      it("publishes a part with its video and what it shows, read as a stream", async ({
+        skip,
+      }) => {
+        const harness = await setup();
+        if (harness.noVideos) return skip("This run publishes no videos");
+        const text = `${harness.tag} A post with a video`;
+        const video = await videoOf("Waves on a beach, seen from a pier");
+        let steps = 0;
+        const { progress } = await publishParts(harness, [text], {
+          videos: [video],
+          runner: {
+            sleep: (_name, seconds) => harness.sleep(seconds),
+            run: async (_name, step) => {
+              const next = recorded(await step());
+              // What a step made at the network for the video is in the
+              // progress, which holds no secret: the service token of an
+              // upload either.
+              for (const secret of harness.secrets) {
+                expect(JSON.stringify(next)).not.toContain(secret);
+              }
+              expect(++steps).toBeLessThan(50);
+              return next;
+            },
+          },
+        });
+        expect(progress.done).toBe(true);
+        expect(progress.parts).toHaveLength(1);
+        if (harness.simulation) {
+          expect(harness.simulation.shown()).toMatchObject([
+            { text, images: [], video: shownVideo(video) },
+          ]);
+        }
+        const [part] = progress.parts;
+        const { readPost } = harness.provider;
+        if (part && readPost) {
+          const post = await withAccess(harness, (credentials) =>
+            readPost(credentials, part.id),
+          );
+          expect(post).toMatchObject({
+            images: [],
+            video: { alt: video.video.alt },
+          });
+        }
+      });
+
+      it("publishes a part that is a video and no text, and is told of one that plays too long before", async ({
+        skip,
+      }) => {
+        const harness = await setup();
+        if (harness.noVideos) return skip("This run publishes no videos");
+        const video = await videoOf(`${harness.tag} A video by itself`);
+        const limits = await withAccess(harness, (credentials) =>
+          harness.provider.limits(credentials),
+        );
+        const content = { parts: [{ text: "", video: video.video }] };
+        expect(validateContent(limits, content)).toEqual([]);
+        // Nothing is made of a video for a network, so what it would
+        // refuse is said before: by the limits that the provider read.
+        const tooLong = {
+          ...video.video,
+          duration: videoLimitsOf(limits).maxDuration + 1000,
+        };
+        expect(
+          validateContent(limits, {
+            parts: [{ text: "", video: tooLong }],
+          }),
+        ).toMatchObject([{ code: "video_refused", rule: "duration" }]);
+
+        const { progress } = await publishParts(harness, [""], {
+          videos: [video],
+        });
+        expect(progress.done).toBe(true);
+        if (harness.simulation) {
+          expect(harness.simulation.shown()).toMatchObject([
+            { text: "", images: [], video: shownVideo(video) },
+          ]);
+        }
+      });
+
+      it("publishes a thread whose parts have a video and images", async ({
+        skip,
+      }) => {
+        const harness = await setup();
+        if (harness.noVideos) return skip("This run publishes no videos");
+        if (harness.thread !== "chain") {
+          // No network that joins a thread publishes a video yet.
+          return skip("A thread of this network is one post");
+        }
+        const texts = ["first", "second", "third"].map(
+          (part) => `${harness.tag} The ${part} part of a thread with a video`,
+        );
+        const second = await videoOf("The video of the second part");
+        const third = await imagesOf("The image of the third part");
+        const { progress } = await publishParts(harness, texts, {
+          videos: [undefined, second],
+          images: [undefined, undefined, third],
+        });
+        expect(progress.done).toBe(true);
+        expect(progress.parts).toHaveLength(texts.length);
+        if (!harness.simulation) return;
+        expect(harness.simulation.shown()).toMatchObject([
+          { text: texts[0], images: [], video: null },
+          { text: texts[1], images: [], video: shownVideo(second) },
+          { text: texts[2], images: shownOf(third), video: null },
+        ]);
+      });
+
+      it("publishes a post with a video once when every step is run twice", async ({
+        skip,
+      }) => {
+        const harness = await setup();
+        if (harness.noVideos) return skip("This run publishes no videos");
+        if (!harness.provider.repeatsSafely) {
+          return skip("The steps of this provider are never run twice");
+        }
+        const texts = ["first", "second"].map(
+          (part) => `${harness.tag} The ${part} part, with a video, twice`,
+        );
+        const videos = [
+          await videoOf("Of the first part"),
+          await videoOf("Of the second part"),
+        ];
+        const { progress } = await publishParts(harness, texts, {
+          videos,
+          runner: {
+            sleep: (_name, seconds) => harness.sleep(seconds),
+            // Every step twice, the uploads too: a second upload may
+            // leave a file at the network that is in no post, and
+            // nothing else.
+            run: async (_name, step) => {
+              const first = await step();
+              const second = await step();
+              expect(second.parts).toEqual(first.parts);
+              return second;
+            },
+          },
+        });
+        expect(progress.done).toBe(true);
+        if (!harness.simulation) return;
+        const shown = harness.simulation.shown();
+        expect(shown).toHaveLength(2);
+        expect(shown).toMatchObject(
+          texts.map((text, index) => ({
+            text,
+            video: shownVideo(videos[index] as TestVideo),
+          })),
+        );
+      });
+
+      it("does not take a post without the video of its part for the part", async ({
+        skip,
+      }) => {
+        const harness = await setup();
+        if (harness.noVideos) return skip("This run publishes no videos");
+        if (!harness.simulation || !harness.provider.repeatsSafely) {
+          return skip("Takes a provider that looks for what it has sent");
+        }
+        // As for images: the same words, posted by hand without the
+        // video while the delivery is under way.
+        const text = `${harness.tag} The same words, with a video this time`;
+        const video = await videoOf("What the other post does not have");
+        let steps = 0;
+        const { progress } = await publishParts(harness, [text], {
+          videos: [video],
+          runner: {
+            sleep: (_name, seconds) => harness.sleep(seconds),
+            run: async (_name, step) => {
+              const next = await step();
+              if (++steps === 1) {
+                expect(next.parts).toEqual([]);
+                await publishParts(harness, [text]);
+              }
+              return next;
+            },
+          },
+        });
+        expect(progress.done).toBe(true);
+        const shown = harness.simulation.shown();
+        expect(shown.map((post) => post.text)).toEqual([text, text]);
+        expect(
+          shown
+            .map((post) => post.video)
+            .sort((a, b) => Number(a !== null) - Number(b !== null)),
+        ).toEqual([null, shownVideo(video)]);
       });
     });
 

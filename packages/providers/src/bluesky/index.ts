@@ -15,6 +15,7 @@ import {
   retryAfter,
   send,
   sendFollowing,
+  streamed,
 } from "../http.ts";
 import {
   type Json,
@@ -178,6 +179,12 @@ export type BlueskyProviderOptions = {
    * Bluesky's own, which answers anybody without a token.
    */
   appView?: string;
+  /**
+   * The host of Bluesky's video service, which takes the video of a post,
+   * works on it and puts the blob that it made into the PDS of the
+   * account.
+   */
+  videoService?: string;
   /** How long to wait for a server to answer. 30 seconds by default. */
   timeoutMs?: number;
 };
@@ -342,9 +349,50 @@ const postSchema = z.object({
   text: z.string(),
   reply: z.object({ parent: z.object({ uri: z.string() }) }).optional(),
   embed: z
-    .object({ images: z.array(z.object({ alt: z.string() })).optional() })
+    .object({
+      $type: z.string().optional(),
+      images: z.array(z.object({ alt: z.string() })).optional(),
+      // Of a video.
+      alt: z.string().optional(),
+    })
     .optional(),
 });
+
+/**
+ * How far the video service has come with a video: `app.bsky.video.defs`
+ * `#jobStatus`. `blob` is there once it is done, `error` and `message`
+ * where it failed.
+ */
+const jobSchema = z.object({
+  jobId: z.string().min(1),
+  state: z.string(),
+  blob: blobSchema.optional(),
+  error: z.string().optional(),
+  message: z.string().optional(),
+});
+
+/**
+ * What `uploadVideo` and `getJobStatus` answer with: the lexicons wrap the
+ * status in `jobStatus`, and Bluesky's own example reads the answer of an
+ * upload as the status itself. GUESS: both are taken.
+ */
+const jobAnswerSchema = z.union([
+  z.object({ jobStatus: jobSchema }).transform(({ jobStatus }) => jobStatus),
+  jobSchema,
+]);
+
+/** What `com.atproto.server.getServiceAuth` answers with: a secret. */
+const serviceAuthSchema = z.object({ token: z.string().min(1) });
+
+// How long a step waits for the video service before it asks again, in
+// seconds, by how often it has waited, and how often it asks: about
+// twelve minutes, as for an image on Mastodon.
+const videoWaitSeconds = [2, 5, 10, 30, 60];
+const videoWaits = 15;
+
+// How much longer than for an answer an upload of a video is given,
+// besides a second for every megabyte that it sends.
+const uploadTimeFactor = 4;
 
 /** What com.atproto.repo.uploadBlob answers with. */
 const uploadedSchema = z.object({ blob: blobSchema });
@@ -420,6 +468,20 @@ const notesSchema = z.strictObject({
    * It is done once for a part: a server that drops them again fails it.
    */
   blobsAgain: z.literal(true).optional(),
+  /**
+   * The video of the next part, once a step has handed it to the video
+   * service: the job that the service works on it in, and the blob that
+   * it made of it, once it is done. Recorded before the key of the record
+   * is chosen. Left out by a part without a video.
+   */
+  video: z
+    .strictObject({
+      jobId: z.string().min(1),
+      blob: blobSchema.optional(),
+      /** How often a step has waited for the job. */
+      waited: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
 });
 
 type Notes = z.infer<typeof notesSchema>;
@@ -490,6 +552,10 @@ type Call = {
   json?: unknown;
   /** A body of bytes, with their type: a blob. */
   bytes?: { body: Uint8Array; type: string };
+  /** A body of bytes as a stream, with their type: a video. */
+  stream?: { body: ReadableStream<Uint8Array>; type: string };
+  /** How long to wait for the answer, if not for as long as for any. */
+  within?: number;
   /** A body, as a form. OAuth takes its parameters this way. */
   form?: Record<string, string>;
   /** What the request carries that must not show up in a message. */
@@ -531,12 +597,21 @@ export function createBlueskyProvider({
   dnsResolver = "cloudflare-dns.com",
   plcDirectory = "plc.directory",
   appView = "public.api.bsky.app",
+  videoService = "video.bsky.app",
   timeoutMs = 30_000,
 }: BlueskyProviderOptions): Provider {
   /** Sends a request and returns the answer as it is. */
   async function request(
     url: string,
-    { method = "GET", json, form, bytes, secrets = [] }: Call,
+    {
+      method = "GET",
+      json,
+      form,
+      bytes,
+      stream,
+      within = timeoutMs,
+      secrets = [],
+    }: Call,
     headers: Record<string, string> = {},
   ): Promise<Answer> {
     const { host } = new URL(url);
@@ -551,13 +626,15 @@ export function createBlueskyProvider({
           ...(json !== undefined && { "Content-Type": "application/json" }),
           ...(form && { "Content-Type": "application/x-www-form-urlencoded" }),
           ...(bytes && { "Content-Type": bytes.type }),
+          ...(stream && { "Content-Type": stream.type }),
           ...headers,
         },
         ...(json !== undefined && { body: JSON.stringify(json) }),
         ...(form && { body: new URLSearchParams(form).toString() }),
         ...(bytes && { body: bytes.body as Uint8Array<ArrayBuffer> }),
+        ...(stream && { ...streamed, body: stream.body }),
       },
-      { timeoutMs, maxBytes },
+      { timeoutMs: within, maxBytes },
     );
     return { ...answer, host, secrets };
   }
@@ -1047,6 +1124,84 @@ export function createBlueskyProvider({
   }
 
   /**
+   * Hands the video `video` to Bluesky's video service, read from `media`
+   * as a stream, and returns the job that the service works on it in.
+   *
+   * The service takes the file in the name of the account with a token
+   * that the PDS of the account issues for the purpose: a service token
+   * for the upload of a blob, `getServiceAuth`, whose audience is the
+   * PDS. It is a secret, and the step forgets it with the request.
+   * GUESS: that a session of OAuth with the scope `blob:video/*` may ask
+   * for it, PLAN.md section 19.
+   */
+  async function uploadVideo(
+    credentials: BlueskyCredentials,
+    video: { id: string; type: string; size: number },
+    media: NonNullable<Parameters<Provider["publishStep"]>[0]["media"]>,
+  ): Promise<string> {
+    const { pds, did, accessToken, dpopKey } = credentials;
+    const authorization = await withProof(
+      `${pds}/xrpc/com.atproto.server.getServiceAuth?${new URLSearchParams({
+        aud: `did:web:${new URL(pds).hostname}`,
+        lxm: "com.atproto.repo.uploadBlob",
+        // Long enough for the upload of the largest file that Bluesky
+        // takes, in seconds since the epoch.
+        exp: String(Math.floor(now().getTime() / 1000) + 30 * 60),
+      })}`,
+      dpopKey,
+      new Map(),
+      { accessToken },
+    );
+    if (authorization.status !== 200) {
+      throw failure(authorization, accessToken);
+    }
+    const { token } = understood(
+      serviceAuthSchema,
+      authorization.json,
+      "Bluesky",
+    );
+    const { body, size } = await media.stream(video.id);
+    const name = `${randomToken(12)}.${video.type === "video/quicktime" ? "mov" : "mp4"}`;
+    const answer = await request(
+      `https://${videoService}/xrpc/app.bsky.video.uploadVideo?${new URLSearchParams({ did, name })}`,
+      {
+        method: "POST",
+        stream: { body, type: video.type },
+        // The whole file goes before the answer comes.
+        within: timeoutMs * uploadTimeFactor + size / 1_000,
+        secrets: [token],
+      },
+      { Authorization: `Bearer ${token}` },
+    );
+    // A file that the service has already: it names the job that it has
+    // of it. GUESS, from what the service answers, PLAN.md section 19.
+    if (answer.status === 409 && errorOf(answer) === "already_exists") {
+      const known = z
+        .object({ jobId: z.string().min(1) })
+        .safeParse(answer.json).data;
+      if (known) return known.jobId;
+    }
+    if (answer.status !== 200) throw failure(answer);
+    return understood(jobAnswerSchema, answer.json, videoService).jobId;
+  }
+
+  /**
+   * How far the video service has come with the job `jobId`, or null if
+   * it does not know the job. Anybody may ask: no token. GUESS, from
+   * Bluesky's own example, and that a job that is not known is a 404 or
+   * a 400, as XRPC refuses what it does not find.
+   */
+  async function jobStatus(jobId: string) {
+    const answer = await request(
+      `https://${videoService}/xrpc/app.bsky.video.getJobStatus?${new URLSearchParams({ jobId })}`,
+      {},
+    );
+    if (answer.status === 404 || answer.status === 400) return null;
+    if (answer.status !== 200) throw failure(answer);
+    return understood(jobAnswerSchema, answer.json, videoService);
+  }
+
+  /**
    * A record of the repository of `did` at `pds`, or null if there is
    * none. Records are public: no token is sent.
    */
@@ -1470,9 +1625,16 @@ export function createBlueskyProvider({
           rkey: next.rkey,
           refs: next.refs,
           ...(next.facets && { facets: next.facets }),
-          ...(next.embed && { embed: next.embed }),
+          // As it is stored: without what is left out, as the description
+          // of a video that has none.
+          ...(next.embed && {
+            embed: JSON.parse(JSON.stringify(next.embed)) as Json,
+          }),
           ...(next.blobs && { blobs: next.blobs }),
           ...(next.blobsAgain && { blobsAgain: true }),
+          ...(next.video && {
+            video: JSON.parse(JSON.stringify(next.video)) as Json,
+          }),
         },
       });
       const index = parts.length;
@@ -1500,6 +1662,84 @@ export function createBlueskyProvider({
       // dropped by the PDS after a while: a step that uploads may be run
       // again. The images go into the embed of the record, which has one
       // embed: a part with images has no card.
+      //
+      // A part with a video takes steps before those two as well. The
+      // first hands the file to Bluesky's video service, which encodes it
+      // and puts the blob that it made into the PDS of the account, and
+      // notes the job that the service works on it in. The steps after it
+      // ask how far the job has come, and wait, until the service has the
+      // blob, which goes into the embed. A step that hands the file over
+      // and is run again hands it over a second time: the service knows
+      // the file by its bytes and answers with the job that it has
+      // already, GUESS, and a second blob would be one that no record
+      // refers to, which the PDS drops.
+      const { video } = part;
+      if (video && notes.rkey === null && !notes.video?.blob) {
+        if (!notes.video) {
+          if (!media) {
+            throw new ProviderError(
+              "fail",
+              "pigy cannot read the video of this post.",
+            );
+          }
+          const jobId = await uploadVideo(access, video, media);
+          return stepped(parts, {
+            did: notes.did,
+            refs: notes.refs,
+            rkey: null,
+            video: { jobId },
+            ...(notes.blobsAgain && { blobsAgain: true }),
+          });
+        }
+        const job = await jobStatus(notes.video.jobId);
+        // The service no longer knows the job, as one that a delivery
+        // takes up days later: the file is handed over again, once.
+        if (!job) {
+          if (notes.blobsAgain) {
+            throw new ProviderError(
+              "fail",
+              "Bluesky's video service lost the video of this post, also after pigy uploaded it again.",
+            );
+          }
+          return stepped(parts, {
+            did: notes.did,
+            refs: notes.refs,
+            rkey: null,
+            blobsAgain: true,
+          });
+        }
+        if (job.state === "JOB_STATE_FAILED") {
+          const said = quotable(job.message ?? job.error ?? "", []);
+          throw new ProviderError(
+            "fail",
+            said
+              ? `Bluesky could not take the video of this post: ${said}`
+              : "Bluesky could not take the video of this post.",
+          );
+        }
+        if (job.state === "JOB_STATE_COMPLETED" && job.blob) {
+          return stepped(parts, {
+            ...notes,
+            video: { jobId: notes.video.jobId, blob: job.blob },
+          });
+        }
+        const waited = notes.video.waited ?? 0;
+        if (waited >= videoWaits) {
+          throw new ProviderError(
+            "retry",
+            "Bluesky is still working on the video of this post.",
+          );
+        }
+        return {
+          ...stepped(parts, {
+            ...notes,
+            video: { jobId: notes.video.jobId, waited: waited + 1 },
+          }),
+          waitSeconds:
+            videoWaitSeconds[Math.min(waited, videoWaitSeconds.length - 1)] ??
+            60,
+        };
+      }
       const images = part.media ?? [];
       if (notes.rkey === null && (notes.blobs?.length ?? 0) < images.length) {
         const uploaded = notes.blobs ?? [];
@@ -1523,8 +1763,15 @@ export function createBlueskyProvider({
         const before = notes.refs.at(-1);
         const mentions = await mentionsOf(part.text);
         const blobs = notes.blobs ?? [];
-        const embed: Embed | undefined =
-          images.length > 0
+        const embed: Embed | undefined = video
+          ? {
+              $type: "app.bsky.embed.video",
+              // There, as the steps above saw to.
+              video: notes.video?.blob as Blob,
+              ...(video.alt !== "" && { alt: video.alt }),
+              aspectRatio: { width: video.width, height: video.height },
+            }
+          : images.length > 0
             ? {
                 $type: "app.bsky.embed.images",
                 images: images.map(({ alt, width, height }, at) => ({
@@ -1645,7 +1892,8 @@ export function createBlueskyProvider({
           // them again has something else wrong with it. GUESS: how a
           // PDS says so, from the code of Bluesky's, PLAN.md section 19.
           if (
-            embed?.$type === "app.bsky.embed.images" &&
+            (embed?.$type === "app.bsky.embed.images" ||
+              embed?.$type === "app.bsky.embed.video") &&
             error instanceof ProviderError &&
             error.status === 400 &&
             error.code === "BlobNotFound"
@@ -1653,7 +1901,9 @@ export function createBlueskyProvider({
             if (notes.blobsAgain) {
               throw new ProviderError(
                 "fail",
-                "Bluesky no longer had the images of this post when pigy wrote it, also after pigy uploaded them again.",
+                embed.$type === "app.bsky.embed.video"
+                  ? "Bluesky no longer had the video of this post when pigy wrote it, also after pigy uploaded it again."
+                  : "Bluesky no longer had the images of this post when pigy wrote it, also after pigy uploaded them again.",
                 { status: error.status, code: error.code, cause: error },
               );
             }
@@ -1705,6 +1955,10 @@ export function createBlueskyProvider({
         text: post.text,
         replyToId: post.reply?.parent.uri ?? null,
         images: (post.embed?.images ?? []).map(({ alt }) => ({ alt })),
+        video:
+          post.embed?.$type === "app.bsky.embed.video"
+            ? { alt: post.embed.alt ?? "" }
+            : null,
       };
     },
 

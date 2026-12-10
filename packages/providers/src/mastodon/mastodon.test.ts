@@ -1,5 +1,12 @@
-import type { Fetch, PostContent } from "@pigy/core";
-import { gifFile, pngFile } from "@pigy/core/test-images";
+import {
+  type ContentVideo,
+  defaultVideoLimits,
+  type Fetch,
+  memoryBytes,
+  type PostContent,
+  scanVideo,
+} from "@pigy/core";
+import { gifFile, pngFile, videoFile } from "@pigy/core/test-images";
 import {
   createMastodonSimulator,
   type Instance,
@@ -7,6 +14,7 @@ import {
 import { answerConsent, createWorld, feed } from "@pigy/simulators/world";
 import { describe, expect, it } from "vitest";
 import { memoryAppStore } from "../../test/mastodon-apps.ts";
+import { memoryMedia } from "../../test/media.ts";
 import { ProviderError } from "../errors.ts";
 import type { PublishProgress } from "../provider.ts";
 import { type PublishRunner, publish } from "../publish.ts";
@@ -121,16 +129,7 @@ function publishAll(
       },
       content,
       key,
-      media: {
-        read: async (id) => {
-          const file = files.get(id);
-          if (!file) throw new Error(`The test has no image ${id}`);
-          return file;
-        },
-        link: async () => {
-          throw new Error("Mastodon takes bytes");
-        },
-      },
+      media: memoryMedia(files),
     },
     { run, sleep: async () => {} },
     from,
@@ -638,6 +637,15 @@ describe("limits", () => {
         animated: true,
         maxAltLength: 1500,
         maxAspectRatio: null,
+        // And of a video, with what Mastodon ships for the rest.
+        video: {
+          ...defaultVideoLimits.mastodon,
+          maxBytes: 103_809_024,
+          maxPixels: 8_294_400,
+          maxFrameRate: 120,
+          types: ["video/mp4", "video/quicktime"],
+          maxAltLength: 1500,
+        },
       },
     });
   });
@@ -683,6 +691,55 @@ describe("limits", () => {
         configuration.statuses.max_media_attachments = 2;
       }),
     ).toMatchObject({ media: { maxAltLength: 1500, maxImages: 2 } });
+  });
+
+  it("say what an instance takes of a video, as much of it as the instance says, and nothing of a video where it plays none", async () => {
+    const sim = setup();
+    const { credentials } = await connect(sim);
+    const changed = async (
+      change: (
+        media: Record<string, unknown> & { supported_mime_types: string[] },
+      ) => void,
+    ) => {
+      sim.hooks.intercept = async (request) => {
+        if (!request.url.endsWith("/api/v2/instance")) return undefined;
+        const instance = (await (
+          await sim.simulator.fetch(request)
+        ).json()) as {
+          configuration: {
+            media_attachments: Record<string, unknown> & {
+              supported_mime_types: string[];
+            };
+          };
+        };
+        change(instance.configuration.media_attachments);
+        return Response.json(instance);
+      };
+      return sim.provider.limits(credentials);
+    };
+    const larger = await changed((media) => {
+      media.video_size_limit = 200 * 1024 * 1024;
+      media.video_frame_rate_limit = 60;
+      // An instance of before 4.x says nothing of a picture's size.
+      delete media.video_matrix_limit;
+      media.supported_mime_types = media.supported_mime_types.filter(
+        (type) => type !== "video/quicktime",
+      );
+    });
+    expect(larger.media?.video).toEqual({
+      ...defaultVideoLimits.mastodon,
+      maxBytes: 200 * 1024 * 1024,
+      maxFrameRate: 60,
+      types: ["video/mp4"],
+      maxAltLength: 1500,
+    });
+    const none = await changed((media) => {
+      media.supported_mime_types = media.supported_mime_types.filter(
+        (type) => !type.startsWith("video/"),
+      );
+    });
+    expect(none.media).toBeDefined();
+    expect(none.media).not.toHaveProperty("video");
   });
 });
 
@@ -914,6 +971,167 @@ describe("publishing images", () => {
       }),
     );
     expect(error.kind).toBe("fail");
+  });
+});
+
+describe("publishing a video", () => {
+  /** A video of a second, as the content names it, with its bytes. */
+  async function video(
+    id: string,
+    alt = "",
+    options: Parameters<typeof videoFile>[0] = {},
+  ) {
+    const bytes = videoFile({
+      width: 640,
+      height: 360,
+      frames: 30,
+      ...options,
+    });
+    const { facts } = await scanVideo(memoryBytes(bytes));
+    const named: ContentVideo = { id, ...facts, alt };
+    return { video: named, files: new Map([[id, bytes]]) };
+  }
+
+  it("uploads the video as a stream, in a form whose description comes before the file, and posts it once the instance has worked on it", async () => {
+    const sim = setup();
+    const { credentials } = await connect(sim);
+    const { video: clip, files } = await video("clip", "A pier at dawn");
+    const waits: number[] = [];
+    await publishAll(
+      sim,
+      credentials,
+      { parts: [{ text: "A video", video: clip }] },
+      {
+        files,
+        run: async (_name, step) => {
+          const progress = await step();
+          waits.push(progress.waitSeconds);
+          return progress;
+        },
+      },
+    );
+    const [upload, ...more] = sim.requests.filter(
+      ({ method, url }) => method === "POST" && url.endsWith("/api/v2/media"),
+    );
+    expect(more).toEqual([]);
+    const type = upload?.headers.get("Content-Type") ?? "";
+    const boundary = /^multipart\/form-data; boundary=(pigy-[\w-]+)$/.exec(
+      type,
+    )?.[1];
+    expect(boundary).toBeDefined();
+    // The form as the adapter writes it around the stream of the file,
+    // read as bytes: the file is no text.
+    const body = new Uint8Array(await (upload as Request).arrayBuffer());
+    const head = new TextEncoder().encode(
+      `--${boundary}\r\nContent-Disposition: form-data; name="description"\r\n\r\nA pier at dawn\r\n` +
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="video.mp4"\r\nContent-Type: video/mp4\r\n\r\n`,
+    );
+    const tail = new TextEncoder().encode(`\r\n--${boundary}--\r\n`);
+    const bytes = files.get("clip") as Uint8Array;
+    expect(body.length).toBe(head.length + bytes.length + tail.length);
+    expect(body.subarray(0, head.length)).toEqual(head);
+    expect(body.subarray(head.length, head.length + bytes.length)).toEqual(
+      bytes,
+    );
+    expect(body.subarray(head.length + bytes.length)).toEqual(tail);
+    // The instance answers a video with 202 and works on it: a step
+    // waits before the status is posted.
+    expect(waits.filter((seconds) => seconds > 0).length).toBeGreaterThan(0);
+    expect(
+      sim.paths().filter((path) => path === "POST /api/v1/statuses"),
+    ).toHaveLength(1);
+    expect(feed(sim.world)[0]?.post.video).toMatchObject({
+      alt: "A pier at dawn",
+      width: 640,
+      height: 360,
+    });
+  });
+
+  it("sends no description for a video that has none, and names a QuickTime file as one", async () => {
+    const sim = setup();
+    const { credentials } = await connect(sim);
+    const { video: clip, files } = await video("clip", "", { brand: "qt  " });
+    expect(clip.type).toBe("video/quicktime");
+    await publishAll(
+      sim,
+      credentials,
+      { parts: [{ text: "", video: clip }] },
+      { files },
+    );
+    const upload = sim.requests.find(
+      ({ method, url }) => method === "POST" && url.endsWith("/api/v2/media"),
+    ) as Request;
+    const form = await upload.formData();
+    expect([...form.keys()]).toEqual(["file"]);
+    expect(form.get("file")).toMatchObject({
+      name: "video.mov",
+      type: "video/quicktime",
+    });
+    expect(feed(sim.world)[0]?.post.video).toMatchObject({ alt: "" });
+  });
+
+  it("gives the upload of a video a second more for every megabyte, because the whole file goes before the answer", async () => {
+    // An upload is given four times as long as an answer: 40 ms here.
+    const sim = setup({}, { timeoutMs: 10 });
+    const { credentials } = await connect(sim);
+    // A megabyte and a half: a second and a half more.
+    const { video: clip, files } = await video("clip", "", {
+      frames: 30,
+      frameBytes: 50_000,
+    });
+    expect(clip.size).toBeGreaterThan(1_500_000);
+    sim.hooks.intercept = async (request) => {
+      if (request.method === "POST" && request.url.endsWith("/api/v2/media")) {
+        // Half a second, as an instance that reads a large file, or
+        // until the adapter gives up, as a `fetch` does when its signal
+        // says so.
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 500);
+          request.signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(request.signal.reason);
+          });
+        });
+      }
+      return undefined;
+    };
+    await publishAll(
+      sim,
+      credentials,
+      { parts: [{ text: "A long upload", video: clip }] },
+      { files },
+    );
+    expect(feed(sim.world).map(({ post }) => post.video?.size)).toEqual([
+      clip.size,
+    ]);
+  });
+
+  it("says that the instance is still working on the video when it goes on working on it", async () => {
+    const sim = setup();
+    const { credentials } = await connect(sim);
+    sim.hooks.intercept = async (request) => {
+      if (request.method !== "GET" || !request.url.includes("/api/v1/media/")) {
+        return undefined;
+      }
+      const answer = await sim.simulator.fetch(request);
+      return new Response(await answer.text(), {
+        status: 206,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    const { video: clip, files } = await video("clip");
+    const error = await failure(() =>
+      publishAll(
+        sim,
+        credentials,
+        { parts: [{ text: "x", video: clip }] },
+        { files },
+      ),
+    );
+    expect(error).toMatchObject({
+      kind: "retry",
+      message: `${domain} is still working on the video of this post.`,
+    });
   });
 });
 
@@ -1562,6 +1780,7 @@ describe("reading a post", () => {
       text,
       replyToId: null,
       images: [],
+      video: null,
     });
   });
 

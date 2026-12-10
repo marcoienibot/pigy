@@ -161,8 +161,35 @@ export const imagesSchema = z.strictObject({
 
 export type Images = z.infer<typeof imagesSchema>;
 
-/** What a post embeds: the card of a link, or images. One of the two. */
-export const embedSchema = z.union([externalSchema, imagesSchema]);
+/**
+ * The video of a post, as a record embeds it: `app.bsky.embed.video`,
+ * with the blob that Bluesky's video service made of the file. The
+ * description is left out where there is none: the lexicon has it
+ * optional.
+ */
+export const videoEmbedSchema = z.strictObject({
+  $type: z.literal("app.bsky.embed.video"),
+  video: blobSchema,
+  alt: z.string().optional(),
+  aspectRatio: z
+    .strictObject({
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+    })
+    .optional(),
+});
+
+export type VideoEmbed = z.infer<typeof videoEmbedSchema>;
+
+/**
+ * What a post embeds: the card of a link, images, or a video. One of the
+ * three.
+ */
+export const embedSchema = z.union([
+  externalSchema,
+  imagesSchema,
+  videoEmbedSchema,
+]);
 
 export type Embed = z.infer<typeof embedSchema>;
 
