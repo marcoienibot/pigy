@@ -1,6 +1,6 @@
 import { defaultMediaLimits, sandboxMastodonDomain } from "@pigy/core";
 import { feed } from "@pigy/simulators/world";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { limitsLifetimeMs } from "../src/publish/workflow.ts";
 import { channelsOf, connectInSandbox, worldEntries } from "./channels.ts";
 import { realMastodonDomain } from "./helpers.ts";
@@ -62,6 +62,28 @@ it("publishes a post to a simulated account in the sandbox", async () => {
   // The world of the sandbox answered everything: nothing went to where
   // the real networks are.
   expect(test.network.requests).toEqual([]);
+});
+
+it("waits, in the steps of a test, for the server to confirm a publish that a change of another device comes before", async () => {
+  const { browser, workspaces } = await started();
+  const { channel = "" } = await connectInSandbox(browser, workspaces.sandbox);
+  const client = new SyncClient();
+  await client.connect(browser, workspaces.sandbox);
+  const draft = await writeDraft(client, workspaces.sandbox, "Confirmed");
+  // Another device changes the workspace, and the patch that tells this
+  // client of it waits unread: the server sends it before the answer to
+  // what the client sends next, as it does for an image that it has made
+  // ready while a test publishes.
+  const other = new SyncClient();
+  await other.connect(browser, workspaces.sandbox);
+  await writeDraft(other, workspaces.sandbox, "Elsewhere");
+  await vi.waitFor(() => expect(client.unread).toBeGreaterThan(0));
+
+  await publishTo(client, draft.postId, channel);
+  // The copy has what the server confirmed: the post is on its way, and
+  // no longer a draft that a test would take for one that has ended.
+  expect(postOf(client, draft.postId).status).not.toBe("draft");
+  expect(await ended(client, draft.postId)).toMatchObject({ status: "sent" });
 });
 
 it("publishes a post to a real account through the fetch of the app", async () => {

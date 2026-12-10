@@ -192,7 +192,7 @@ export async function writeDraft(
     partId: partIds[0] ?? "",
     text: first,
   });
-  await client.patch();
+  expect(await client.confirmed()).toEqual([]);
   for (const [index, text] of more.entries()) {
     client.mutate("part.add", {
       id: partIds[index + 1] ?? "",
@@ -202,7 +202,7 @@ export async function writeDraft(
       afterId: partIds[index] ?? null,
       text,
     });
-    await client.patch();
+    expect(await client.confirmed()).toEqual([]);
   }
   return { postId, partIds };
 }
@@ -231,8 +231,10 @@ export async function publishTo(
       client.mutation("post.publish", { id: postId }),
     ],
   });
-  const { rejected } = await client.patch();
-  expect(rejected).toEqual([]);
+  // The first patch can be of something else that has changed, such as
+  // an image that the server has made ready: the post is not sending
+  // before the server has confirmed it.
+  expect(await client.confirmed()).toEqual([]);
   return targetIds;
 }
 
@@ -273,18 +275,29 @@ export function targetOf(
  */
 export async function retry(client: SyncClient, targetId: string) {
   client.mutate("target.retry", { id: targetId });
-  const { rejected } = await client.patch();
-  expect(rejected).toEqual([]);
+  expect(await client.confirmed()).toEqual([]);
 }
 
-/** Follows `client` until the post has left `sending`, and returns it. */
+/**
+ * Follows `client` until the post has left `sending`, and returns it: a
+ * post that the copy has as a draft has not been confirmed as sent yet,
+ * and is waited for as well.
+ */
 export async function ended(
   client: SyncClient,
   postId: string,
 ): Promise<Row<"post">> {
-  await follow(client, () => postOf(client, postId).status !== "sending");
+  await follow(client, () => !underWay(postOf(client, postId)));
   return postOf(client, postId);
 }
+
+/**
+ * Whether a post that a test has asked to be published is still on its
+ * way, as far as the copy of a client says: a draft until the server has
+ * confirmed that, and sending until it has been.
+ */
+export const underWay = ({ status }: Row<"post">) =>
+  status === "draft" || status === "sending";
 
 /**
  * What `client` has of the parts that a target has published: the ID of

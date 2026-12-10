@@ -295,6 +295,24 @@ export class SyncClient {
     };
   }
 
+  /**
+   * Applies the patches that arrive until the server has confirmed the
+   * mutations of this client up to `id`, the last that it sent unless
+   * said otherwise, and returns the rejections among them. A patch that
+   * comes in between, of what the server or another client changed, is
+   * applied too, and confirms nothing: the first patch after a mutation
+   * is not always its answer.
+   */
+  async confirmed(
+    id = this.nextMutationId - 1,
+  ): Promise<ReceivedPatch["rejected"]> {
+    const rejected: ReceivedPatch["rejected"] = [];
+    while (this.lastMutationId < id) {
+      rejected.push(...(await this.patch()).rejected);
+    }
+    return rejected;
+  }
+
   private put<Table extends TableName>(table: Table, row: Row<Table>): void {
     this.rows[table].set(row.id, row);
   }

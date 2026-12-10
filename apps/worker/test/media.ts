@@ -14,7 +14,7 @@ import {
 import { joined, pngFile } from "@pigy/core/test-images";
 import { expect, vi } from "vitest";
 import type { Browser } from "./helpers.ts";
-import { follow, patience, postOf } from "./publishing.ts";
+import { follow, patience, postOf, underWay } from "./publishing.ts";
 import { newId, objectOf, type SyncClient } from "./sync-client.ts";
 
 /**
@@ -85,8 +85,7 @@ export async function createMedia(
     size: file.length,
     ...says,
   });
-  const { rejected } = await client.patch();
-  expect(rejected).toEqual([]);
+  expect(await client.confirmed()).toEqual([]);
   return id;
 }
 
@@ -167,8 +166,7 @@ export async function attach(
 ): Promise<string> {
   const id = newId();
   client.mutate("media.attach", { id, partId, mediaId, alt });
-  const { rejected } = await client.patch();
-  expect(rejected).toEqual([]);
+  expect(await client.confirmed()).toEqual([]);
   return id;
 }
 
@@ -199,7 +197,8 @@ export async function look(workspaceId: string): Promise<void> {
 
 /**
  * Follows `client` until the post has left `sending`, and returns it,
- * like `ended` of publishing.ts, for a delivery that makes a smaller
+ * like `ended` of publishing.ts, which also waits for a post that the
+ * copy has as a draft, for a delivery that makes a smaller
  * image on its way: that takes seconds on a machine under load, in which
  * the server has nothing to say, and a client gives a message two.
  */
@@ -207,7 +206,7 @@ export async function endedWithImages(
   client: SyncClient,
   postId: string,
 ): Promise<Row<"post">> {
-  while (postOf(client, postId).status === "sending") {
+  while (underWay(postOf(client, postId))) {
     await vi.waitFor(() => expect(client.unread).toBeGreaterThan(0), patience);
     await client.patch();
   }
