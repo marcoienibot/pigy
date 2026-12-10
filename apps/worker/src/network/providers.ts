@@ -6,6 +6,7 @@ import { createMastodonProvider } from "@pigy/providers/mastodon";
 import { createThreadsProvider } from "@pigy/providers/threads";
 import { drizzle } from "drizzle-orm/d1";
 import type { Bindings } from "../env.ts";
+import { sandboxLimits } from "../sim/world.ts";
 import type { Vault } from "../vault.ts";
 import type { WorkspaceIdentity } from "../workspace/store.ts";
 import {
@@ -94,7 +95,18 @@ export function providerOf(
   context: ProviderContext,
 ): { provider: Provider; reach: Reach } {
   const reach = reachOf(workspace, context.env, context.fetch);
-  return { provider: adapters[network](reach, context), reach };
+  const provider = adapters[network](reach, context);
+  if (!reach.simulated) return { provider, reach };
+  // What a simulated world takes of a video is less than its network
+  // takes: `maxWorldVideoBytes`.
+  return {
+    provider: {
+      ...provider,
+      limits: async (credentials) =>
+        sandboxLimits(await provider.limits(credentials)),
+    },
+    reach,
+  };
 }
 
 /**

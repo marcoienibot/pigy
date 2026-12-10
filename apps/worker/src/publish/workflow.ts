@@ -8,6 +8,7 @@ import {
   cardMaker,
   channelLimits,
   contentImageSchema,
+  contentVideoSchema,
   linkCardSchema,
   type MutatorArgs,
   mediaLimitsOf,
@@ -33,7 +34,12 @@ import type { AppDependencies, Bindings } from "../env.ts";
 import { type LogContext, log } from "../log.ts";
 import { mediaLinksWith, sandboxMediaOrigin } from "../media/links.ts";
 import { imagesTransformer } from "../media/transform.ts";
-import { ImageUnavailable, imagesFor, mediaSource } from "../media/variants.ts";
+import {
+  ImageUnavailable,
+  imagesFor,
+  mediaSource,
+  videosFor,
+} from "../media/variants.ts";
 import { blueskyKeysWithoutRequest } from "../network/bluesky-client.ts";
 import type { providerOf } from "../network/providers.ts";
 import type { Reach } from "../network/reach.ts";
@@ -882,7 +888,10 @@ export async function deliver(
     content,
     progress,
   }: Prepared): Promise<PostContent> => {
-    if (progress?.done || content.parts.every(({ media }) => !media?.length)) {
+    if (
+      progress?.done ||
+      content.parts.every(({ media, video }) => !media?.length && !video)
+    ) {
       return content;
     }
     const made = await tried("media", async () => {
@@ -900,6 +909,14 @@ export async function deliver(
             imagesTransformer(env.IMAGES),
             workspace.id,
             mediaLimitsOf(limits),
+            content,
+            progress?.parts.length ?? 0,
+          ),
+          // Nothing is made of a video: the step checks that the bucket
+          // has it still.
+          videos: await videosFor(
+            env.MEDIA,
+            workspace.id,
             content,
             progress?.parts.length ?? 0,
           ),
@@ -923,10 +940,21 @@ export async function deliver(
     });
     // What a step returned is read like everything that was stored.
     const images = contentImageSchema.array().array().parse(made.images);
+    // Left out by a run of the step from before pigy published videos.
+    const videos = contentVideoSchema
+      .nullable()
+      .array()
+      .optional()
+      .parse(made.videos);
     return {
       parts: content.parts.map((part, index) => {
         const ofPart = images[index] ?? [];
-        return ofPart.length > 0 ? { ...part, media: ofPart } : part;
+        const video = videos?.[index];
+        return {
+          ...part,
+          ...(ofPart.length > 0 && { media: ofPart }),
+          ...(video && { video }),
+        };
       }),
     };
   };

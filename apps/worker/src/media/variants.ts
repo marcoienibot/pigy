@@ -1,5 +1,6 @@
 import {
   type ContentImage,
+  type ContentVideo,
   type MediaLimits,
   type PostContent,
   variantFor,
@@ -114,6 +115,40 @@ export async function imageFor(
   };
 }
 
+const videoGoneMessage =
+  "pigy no longer keeps the video of this post: it lets go of a video some time after its post was sent.";
+
+/**
+ * The video of every part of `content` as its network gets it, or null
+ * for a part without one: the video as the workspace keeps it, since
+ * nothing is made of a video for a network. What `validateContent` found
+ * of it is all that a network is checked against. Throws
+ * `ImageUnavailable` for a video whose bytes are gone.
+ */
+export async function videosFor(
+  bucket: R2Bucket,
+  workspaceId: string,
+  content: PostContent,
+  /** How many of the first parts are published and need nothing. */
+  published: number,
+): Promise<(ContentVideo | null)[]> {
+  const videos: (ContentVideo | null)[] = [];
+  for (const [index, part] of content.parts.entries()) {
+    const video = index < published ? undefined : part.video;
+    if (!video) {
+      videos.push(null);
+      continue;
+    }
+    const [mediaId = ""] = video.id.split("/");
+    if (!(await bucket.head(mediaKeys(workspaceId, mediaId).original))) {
+      throw new ImageUnavailable(videoGoneMessage);
+    }
+    const { missing: _, ...kept } = video;
+    videos.push(kept);
+  }
+  return videos;
+}
+
 /** The images of every part of `content`, each as `imageFor` has it. */
 export async function imagesFor(
   bucket: R2Bucket,
@@ -139,9 +174,12 @@ export async function imagesFor(
 }
 
 /**
- * Where the adapter of a network reads the images of a delivery of
- * `workspaceId` from: the bucket, by the names that the content has for
- * them, and nothing else of it. `link` signs an address at `origin`, the
+ * Where the adapter of a network reads the images and the videos of a
+ * delivery of `workspaceId` from: the bucket, by the names that the
+ * content has for them, and nothing else of it. A video is read as a
+ * stream, with the frame that the adapter puts around it, into one whose
+ * length the runtime knows, `FixedLengthStream`: so the request that
+ * sends it has a `Content-Length`, and the Worker never holds it. `link` signs an address at `origin`, the
  * address of the app as the network reaches it, or fails where this pigy
  * does not know that address or has nothing to sign with.
  */
@@ -163,6 +201,32 @@ export function mediaSource(
       const file = await bucket.get(keyOf(id));
       if (!file) throw new ProviderError("fail", goneMessage);
       return new Uint8Array(await file.arrayBuffer());
+    },
+    async stream(id, frame) {
+      const file = await bucket.get(keyOf(id));
+      if (!file) throw new ProviderError("fail", videoGoneMessage);
+      if (!frame) return { body: file.body, size: file.size };
+      const size = frame.before.length + file.size + frame.after.length;
+      const { readable, writable } = new FixedLengthStream(size);
+      // Written as the network reads: an error on either side ends both.
+      (async () => {
+        const writer = writable.getWriter();
+        const reader = file.body.getReader();
+        try {
+          await writer.write(frame.before);
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            await writer.write(value);
+          }
+          await writer.write(frame.after);
+          await writer.close();
+        } catch (error) {
+          await writer.abort(error).catch(() => {});
+          await reader.cancel(error).catch(() => {});
+        }
+      })();
+      return { body: readable, size };
     },
     async link(id) {
       keyOf(id);

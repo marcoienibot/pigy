@@ -1,9 +1,12 @@
-import type {
-  Fetch,
-  SandboxFault,
-  SandboxFaults,
-  SandboxFeed,
-  SandboxPost,
+import {
+  type Fetch,
+  type Limits,
+  mediaLimitsOf,
+  type SandboxFault,
+  type SandboxFaults,
+  type SandboxFeed,
+  type SandboxPost,
+  videoLimitsOf,
 } from "@pigy/core";
 import {
   linkedInAuthorizationHost,
@@ -19,6 +22,71 @@ import type { ArmOutcome, WorldContents, WorldRequest } from "./object.ts";
  * way for a request to a simulated network. The others are for a person
  * who looks at their sandbox: what is published there, and the faults.
  */
+
+/**
+ * The most bytes of a video that the simulated networks of a sandbox
+ * take: 24 MiB. A request to a simulated network crosses into the object
+ * of its world whole, as plain data, and a call into an object carries
+ * 32 MiB at most; the world keeps 48 MiB of what it was sent,
+ * `maxBlobBytes` of @pigy/simulators/world. So the limits of a channel
+ * in a sandbox say this of a video, `sandboxLimits`, and the editor
+ * tells a person who attaches a longer one, as for every limit.
+ */
+export const maxWorldVideoBytes = 24 * 1024 * 1024;
+
+/**
+ * The most bytes of a request that the world is sent: a video and the
+ * form around it. A request with more is answered by the world, with a
+ * 413, as a network answers what is more than it takes, and is never
+ * read whole.
+ */
+const maxWorldRequestBytes = maxWorldVideoBytes + 1024 * 1024;
+
+/** The limits of an account in a sandbox: those of its network, with a video of `maxWorldVideoBytes` at most. */
+export function sandboxLimits(limits: Limits): Limits {
+  const video = videoLimitsOf(limits);
+  return {
+    ...limits,
+    media: {
+      ...mediaLimitsOf(limits),
+      video: {
+        ...video,
+        maxBytes: Math.min(video.maxBytes, maxWorldVideoBytes),
+      },
+    },
+  };
+}
+
+/**
+ * The body of `request`, read whole, or null where it has more than
+ * `max` bytes: then no more of it is read.
+ */
+async function boundedBody(
+  request: Request,
+  max: number,
+): Promise<ArrayBuffer | null> {
+  if (!request.body) return null;
+  const reader = request.body.getReader();
+  const pieces: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.length;
+    if (length > max) {
+      await reader.cancel();
+      return null;
+    }
+    pieces.push(value);
+  }
+  const whole = new Uint8Array(length);
+  let at = 0;
+  for (const piece of pieces) {
+    whole.set(piece, at);
+    at += piece.length;
+  }
+  return whole.buffer;
+}
 
 /**
  * What the `fetch` of a simulated world fails with for a host that the
@@ -92,13 +160,23 @@ export function worldFetch(
   };
   return async (input, init) => {
     const request = new Request(input, init);
+    const sent = await boundedBody(request, maxWorldRequestBytes);
+    if (request.body && sent === null) {
+      return Response.json(
+        {
+          error: "payload_too_large",
+          message: `The simulated world of a sandbox takes no request of more than ${maxWorldRequestBytes} bytes.`,
+        },
+        { status: 413 },
+      );
+    }
     // What a network sees of a request, and nothing else of it, such as
     // the signal that would end it.
     const answer = await ask({
       url: request.url,
       method: request.method,
       headers: [...request.headers],
-      body: request.body && (await request.arrayBuffer()),
+      body: sent,
       ...(pigy !== undefined && { pigy }),
     });
     if (!answer) throw foreign(workspace);
