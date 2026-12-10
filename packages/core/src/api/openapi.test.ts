@@ -136,8 +136,8 @@ it("says of every route which scope it takes, and what a write can be refused wi
     ).toEqual(operation.path.match(/\{\w+\}/g) ?? []);
   }
   // A route that names something can answer that there is none, and so
-  // can the write that makes a post and names none: its repeat is
-  // answered with the post that it made, which can be gone. The posting
+  // can the write that makes a post, or an image, and names none: its
+  // repeat is answered with what it made, which can be gone. The posting
   // schedule cannot.
   const withNotFound = Object.entries<ApiOperation>(apiOperations)
     .filter(
@@ -154,7 +154,19 @@ it("says of every route which scope it takes, and what a write can be refused wi
       "getPostTarget",
       "movePost",
       "updatePost",
+      "uploadMedia",
     ].sort(),
+  );
+  // What a route that takes images is refused for besides: an image that
+  // took too long, and the uploads of a person in a minute.
+  const takingImages = Object.entries<ApiOperation>(apiOperations)
+    .filter(
+      ([, { path, method }]) =>
+        "408" in ((document.paths[path]?.[method]?.responses ?? {}) as object),
+    )
+    .map(([name]) => name);
+  expect(takingImages.sort()).toEqual(
+    ["createPost", "updatePost", "uploadMedia"].sort(),
   );
 });
 
