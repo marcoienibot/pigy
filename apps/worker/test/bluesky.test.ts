@@ -1,5 +1,7 @@
 import {
   connectErrorSchema,
+  defaultMediaLimits,
+  defaultVideoLimits,
   type Fetch,
   sandboxBlueskyHandles,
 } from "@pigy/core";
@@ -10,6 +12,7 @@ import {
 import { feed } from "@pigy/simulators/world";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { developmentBlueskyClientKeys } from "../src/development-keys.ts";
+import { maxWorldVideoBytes } from "../src/sim/world.ts";
 import { WorkspaceStore } from "../src/workspace/store.ts";
 import {
   channelsOf,
@@ -178,7 +181,20 @@ describe("connecting a Bluesky account", () => {
         connectedAt: test.clock.time.getTime(),
         // Bluesky does not say when an access ends.
         expiresAt: null,
-        limits: { network: "bluesky", maxCharacters: 300, maxBytes: 3000 },
+        limits: {
+          network: "bluesky",
+          maxCharacters: 300,
+          maxBytes: 3000,
+          // Bluesky's, with no more bytes of a video than the world of a
+          // sandbox holds.
+          media: {
+            ...defaultMediaLimits.bluesky,
+            video: {
+              ...defaultVideoLimits.bluesky,
+              maxBytes: maxWorldVideoBytes,
+            },
+          },
+        },
         limitsCheckedAt: test.clock.time.getTime(),
       },
     ]);

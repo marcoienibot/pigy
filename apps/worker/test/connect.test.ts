@@ -2,12 +2,14 @@ import { runInDurableObject } from "cloudflare:test";
 import {
   connectErrorSchema,
   defaultMediaLimits,
+  defaultVideoLimits,
   maxConnectIdentifierLength,
   sandboxMastodonDomain,
 } from "@pigy/core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pendingLifetimeMs } from "../src/channels/pending.ts";
 import { oauthStates } from "../src/db/schema.ts";
+import { maxWorldVideoBytes } from "../src/sim/world.ts";
 import { WorkspaceStore } from "../src/workspace/store.ts";
 import {
   channelsOf,
@@ -94,8 +96,16 @@ it("connects a simulated account to a sandbox without leaving the Worker", async
         network: "mastodon",
         maxCharacters: 500,
         charactersPerUrl: 23,
-        // What the instance takes of images, which it says too.
-        media: defaultMediaLimits.mastodon,
+        // What the instance takes of images and videos, which it says
+        // too, with no more bytes of a video than the world of a sandbox
+        // holds.
+        media: {
+          ...defaultMediaLimits.mastodon,
+          video: {
+            ...defaultVideoLimits.mastodon,
+            maxBytes: maxWorldVideoBytes,
+          },
+        },
       },
       limitsCheckedAt: test.clock.time.getTime(),
     },
