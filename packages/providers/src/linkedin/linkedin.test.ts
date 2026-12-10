@@ -936,6 +936,65 @@ describe("images", () => {
     expect(published(test)).toEqual(["Taken later"]);
   });
 
+  it("fails slowly for an image that LinkedIn cannot work on, which it cannot tell from one that LinkedIn works on for long: 19 posts and two uploads in about half an hour", async () => {
+    const test = setup();
+    const { credentials } = await connect(test);
+    // Bytes that LinkedIn cannot read, which pigy's own reading of a file
+    // keeps from LinkedIn, and which it takes in all the same and fails
+    // as PROCESSING_FAILED when it has worked on them.
+    const bytes = new TextEncoder().encode("<svg></svg>");
+    const image: ContentImage = {
+      id: "one",
+      type: "image/png",
+      size: bytes.length,
+      width: 10,
+      height: 10,
+      alt: "",
+    };
+    const content: PostContent = {
+      parts: [{ text: "Never readable", media: [image] }],
+    };
+    const at: { progress: PublishProgress | null } = { progress: null };
+    const next = () =>
+      test.provider.publishStep({
+        credentials,
+        content,
+        key: "target-1",
+        progress: at.progress,
+        media: sourceOf([{ image, bytes }]),
+      });
+    const began = test.world.now().getTime();
+    const failed = await failure(async () => {
+      for (let steps = 0; steps < 30; steps++) {
+        at.progress = await next();
+        test.world.advance(at.progress.waitSeconds * 1000);
+      }
+    });
+    // The tries of the publishing workflow after a step that asks to be
+    // tried again, which name no time: its waits of 1, 2, 4, 8 and 16
+    // minutes, `retryWaitSeconds` of apps/worker/src/publish/retry.ts,
+    // and then it gives up. Each posts once and asks again.
+    const errors = [failed];
+    for (const minutes of [1, 2, 4, 8, 16]) {
+      test.world.advance(minutes * 60_000);
+      errors.push(await failure(next));
+    }
+    for (const error of errors) {
+      expect(error).toMatchObject({
+        kind: "retry",
+        message: expect.stringMatching(
+          /^LinkedIn did not take an image of the post, also after pigy uploaded the images again: .*The image urn:li:image:\S+ is not available: it is PROCESSING_FAILED$/,
+        ),
+      });
+    }
+    expect(test.requests.filter(posts)).toHaveLength(19);
+    expect(test.requests.filter(initializes)).toHaveLength(2);
+    // All within the hour after which a run of refusals begins anew: the
+    // attempt ends there.
+    expect(test.world.now().getTime() - began).toBeLessThan(60 * 60_000);
+    expect(published(test)).toEqual([]);
+  });
+
   it("does not take a refusal of the post that names no image of it for one of an image", async () => {
     const test = setup();
     const { credentials } = await connect(test);

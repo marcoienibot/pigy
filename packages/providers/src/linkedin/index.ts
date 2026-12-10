@@ -681,7 +681,11 @@ export function createLinkedInProvider({
      * caller's waits and limits take over. Such a run of refusals is
      * counted from the first for an hour, `refusalsLastMs`: an attempt
      * that a person begins later goes through the waits and the upload
-     * anew as the first did.
+     * anew as the first did. An image that LinkedIn could not work on,
+     * `PROCESSING_FAILED`, is refused as one that it is still working on,
+     * as far as the step can tell, so a post with one fails only once all
+     * of that has been tried: in about half an hour, with the waits of
+     * the publishing workflow.
      *
      * That step records nothing before it sends, because nothing would
      * help a later run: LinkedIn lets pigy read no posts and takes no key
