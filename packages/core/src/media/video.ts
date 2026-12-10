@@ -1,0 +1,1078 @@
+/**
+ * What pigy takes for a video, found out by reading the bytes, as
+ * image.ts does for an image: the container by its `ftyp` box, the
+ * length, the picture's size, the frames a second and the codecs of its
+ * tracks by the boxes of its movie header, never by a name or by what a
+ * client says. Nothing is decoded and nothing is encoded again: pigy
+ * cannot transcode in a Worker, so a video goes out as it came, and what
+ * a network would refuse of it is said before it is published, by
+ * `validateContent`.
+ *
+ * Two containers, which are one format: MP4 and QuickTime, the boxes of
+ * ISO/IEC 14496-12, which is what phones write. Not WebM, which is
+ * another format and another parser: PLAN.md section 10 has why.
+ *
+ * A phone writes the movie header, `moov`, after the media data, `mdat`,
+ * once it knows where every frame is. So a scan cannot be one walk
+ * forward through the first bytes of a file: it reads the headers of the
+ * boxes at the top of the file, jumps over the media data, and reads the
+ * movie header whole, wherever it is. It reads through `VideoBytes`,
+ * which the device makes of `Blob.slice` and the server of ranged reads
+ * of the bucket: neither holds the file, only the movie header, which is
+ * `maxMovieBytes` at most.
+ *
+ * The same scan plans the copy that pigy keeps and publishes, which is
+ * the file with what a camera wrote next to the picture made blank,
+ * `cleanVideo`. Without transcoding the boxes cannot be taken out: the
+ * movie header says where every frame is by its offset in the file. So
+ * the copy has the length of the file, every box where it was, and what
+ * is not kept is overwritten in place:
+ *
+ * - A box that is not kept becomes a `free` box of the same length, with
+ *   nothing in it but zeros: at the top of the file everything but the
+ *   file type, the movie header and the media data, and in the movie
+ *   header and its tracks everything that a player does not play from.
+ *   That takes `udta`, where a phone writes the place, `©xyz`, and
+ *   `meta`, where it writes the place and the device again, and `uuid`,
+ *   where XMP is.
+ * - The movie keeps its first track of pictures and its first track of
+ *   sound. Any other track, as the timed metadata in which a phone can
+ *   write where it was frame by frame, is left out the same way.
+ * - Of the media data, the bytes that the two tracks refer to are kept,
+ *   and every other byte is zero: the samples of a track that is left
+ *   out, and whatever no track refers to, where anything can hide.
+ * - The times at which the movie and its tracks were made and changed
+ *   are zero. They say when the video was taken.
+ *
+ * What is kept as it is: the description of how the samples are coded,
+ * which a decoder needs, and whatever an encoder wrote into it, and the
+ * samples themselves. What a camera writes into a frame is not looked
+ * at.
+ *
+ * A file whose boxes do not end where the file ends is refused: a file
+ * that is a video and something else behind it, or before it, is not
+ * taken. So is a file in fragments, which phones do not write.
+ *
+ * Every length that a file declares is checked against the file before
+ * anything is read or made room for, and against what pigy reads: a box
+ * that is longer than what it is in, a movie header of more than
+ * `maxMovieBytes`, more than `maxTopLevelBoxes` boxes at the top or
+ * `maxMovieBoxes` in the movie header, a table of more chunks than
+ * `maxChunks`. Boxes are looked into only where their type says what is
+ * in them, so nesting has the depth of the format and no more.
+ */
+
+/** The types of video that pigy takes, as media types. */
+export const videoTypes = ["video/mp4", "video/quicktime"] as const;
+
+export type VideoType = (typeof videoTypes)[number];
+
+/** Whether `type` is one of `videoTypes`. */
+export const isVideoType = (type: string): type is VideoType =>
+  (videoTypes as readonly string[]).includes(type);
+
+/** The most bytes of a video that pigy takes: 512 MiB. */
+export const maxVideoBytes = 512 * 1024 * 1024;
+
+/**
+ * The most bytes of the movie header that pigy reads, which is in memory
+ * while it is read: 16 MiB. An hour of a phone's video has a header of a
+ * few megabytes.
+ */
+export const maxMovieBytes = 16 * 1024 * 1024;
+
+/** The most boxes at the top of a file. A phone writes four or five. */
+export const maxTopLevelBoxes = 100;
+
+/** The most boxes in the movie header that are looked at. */
+export const maxMovieBoxes = 10_000;
+
+/**
+ * The most chunks of media data that the kept tracks have together: far
+ * more than an hour of video at one frame to a chunk.
+ */
+export const maxChunks = 1_000_000;
+
+/** The most pixels of a video's picture, as of an image's: 64 million. */
+export const maxVideoPixels = 64_000_000;
+
+/** The codecs of a picture that pigy knows, by what their boxes say. */
+export const videoCodecs = ["h264", "hevc", "av1", "vp9"] as const;
+
+export type VideoCodec = (typeof videoCodecs)[number];
+
+/** The codecs of sound that pigy knows, by what their boxes say. */
+export const audioCodecs = [
+  "aac",
+  "mp3",
+  "opus",
+  "ac3",
+  "eac3",
+  "alac",
+  "flac",
+  "pcm",
+] as const;
+
+export type AudioCodec = (typeof audioCodecs)[number];
+
+/** The names that codecs are said with to people. */
+export const codecNames: Record<VideoCodec | AudioCodec, string> = {
+  h264: "H.264",
+  hevc: "HEVC",
+  av1: "AV1",
+  vp9: "VP9",
+  aac: "AAC",
+  mp3: "MP3",
+  opus: "Opus",
+  ac3: "AC-3",
+  eac3: "E-AC-3",
+  alac: "ALAC",
+  flac: "FLAC",
+  pcm: "PCM",
+};
+
+// The formats of a sample description, as ISO/IEC 14496-15 and the
+// registrations of the MP4 registration authority name them. `mp4a` is
+// AAC as nearly every file has it: MP3 in MP4 is `mp4a` too, with an
+// object type that is not read here, and is said as AAC.
+const videoFormats: Record<string, VideoCodec> = {
+  avc1: "h264",
+  avc3: "h264",
+  hvc1: "hevc",
+  hev1: "hevc",
+  av01: "av1",
+  vp09: "vp9",
+};
+
+const audioFormats: Record<string, AudioCodec> = {
+  mp4a: "aac",
+  ".mp3": "mp3",
+  Opus: "opus",
+  "ac-3": "ac3",
+  "ec-3": "eac3",
+  alac: "alac",
+  fLaC: "flac",
+  lpcm: "pcm",
+  sowt: "pcm",
+  twos: "pcm",
+  in24: "pcm",
+  in32: "pcm",
+  fl32: "pcm",
+  fl64: "pcm",
+  ipcm: "pcm",
+  fpcm: "pcm",
+};
+
+// The brands of a file type box that say MP4, and the one of QuickTime.
+// What else begins with a file type box, as HEIF, AVIF, 3GPP or the raw
+// files of a camera, is not taken.
+const mp4Brands = new Set([
+  "isom",
+  "iso2",
+  "iso3",
+  "iso4",
+  "iso5",
+  "iso6",
+  "iso7",
+  "iso8",
+  "iso9",
+  "mp41",
+  "mp42",
+  "mp71",
+  "avc1",
+  "M4V ",
+  "M4VH",
+  "M4VP",
+  "MSNV",
+]);
+const quickTimeBrand = "qt  ";
+
+/** What reading a video found. */
+export type VideoFacts = {
+  type: VideoType;
+  /** In pixels, as the picture is shown: a video that a phone turned is turned. */
+  width: number;
+  height: number;
+  /** How long it plays, in milliseconds. */
+  duration: number;
+  /**
+   * Frames a second, on average over the track, to a thousandth, or null
+   * where the track does not say how long it is.
+   */
+  frameRate: number | null;
+  videoCodec: VideoCodec;
+  /** Null for a video without sound. */
+  audioCodec: AudioCodec | null;
+  /** How many bytes the copy has that pigy keeps: as many as the file. */
+  size: number;
+};
+
+/** Why a file is not taken as a video. */
+export type VideoRefusal =
+  /** It does not begin as an MP4 or a QuickTime file does. */
+  | "not_a_video"
+  /** It begins as one and is not laid out as one. */
+  | "damaged"
+  | "too_large"
+  /** It is laid out as a video, in a way or with codecs that pigy does not take. */
+  | "unsupported";
+
+/** Thrown for a file that pigy does not take as a video. */
+export class VideoRefused extends Error {
+  constructor(
+    readonly code: VideoRefusal,
+    /** For people. */
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const damaged = (what: string) =>
+  new VideoRefused("damaged", `The file is not a complete video: ${what}.`);
+
+const unsupported = (what: string) =>
+  new VideoRefused("unsupported", `pigy does not take this video: ${what}.`);
+
+const notAVideo = () =>
+  new VideoRefused(
+    "not_a_video",
+    "The file is not a video that pigy takes: MP4 or QuickTime.",
+  );
+
+/**
+ * A file that can be read anywhere in it: on a device a `Blob`, with
+ * `slice`, and on the server an object of the bucket, with ranged reads.
+ */
+export type VideoBytes = {
+  /** How many bytes the file has. */
+  size: number;
+  /**
+   * The bytes from `offset` on, `length` of them, or fewer where the file
+   * ends first. What it hands out is the caller's.
+   */
+  read(offset: number, length: number): Promise<Uint8Array>;
+};
+
+/**
+ * What the copy changes of the file: the bytes at `at` become `bytes`,
+ * and the bytes from `from` up to `to` become zero. Sorted, and none
+ * overlaps another.
+ */
+type Edit = { at: number; bytes: Uint8Array };
+type Blank = { from: number; to: number };
+
+/** What `scanVideo` found, with what `cleanVideo` changes of the file. */
+export type VideoScan = {
+  facts: VideoFacts;
+  /** @internal The changes of the copy, in the order of the file. */
+  readonly plan: { edits: readonly Edit[]; blanks: readonly Blank[] };
+};
+
+const free = Uint8Array.of(0x66, 0x72, 0x65, 0x65);
+
+/** How much more than it is asked for a read of a file takes. */
+const readAhead = 64 * 1024;
+
+/** The most reads that a scan makes of a file. */
+const maxReads = maxTopLevelBoxes * 2 + 8;
+
+/** Reads a file in windows, so that boxes that are close take one read. */
+class Reader {
+  private window = new Uint8Array(0);
+  private windowAt = 0;
+  private reads = 0;
+
+  constructor(private readonly file: VideoBytes) {}
+
+  /** `length` bytes from `offset`, which have to be in the file. */
+  async bytes(offset: number, length: number): Promise<Uint8Array> {
+    if (offset < 0 || length < 0 || offset + length > this.file.size) {
+      throw damaged("it ends in the middle of a box");
+    }
+    if (
+      offset >= this.windowAt &&
+      offset + length <= this.windowAt + this.window.length
+    ) {
+      return this.window.subarray(
+        offset - this.windowAt,
+        offset - this.windowAt + length,
+      );
+    }
+    this.reads += 1;
+    if (this.reads > maxReads) {
+      throw damaged("it has more boxes than a video has");
+    }
+    const want = Math.min(Math.max(length, readAhead), this.file.size - offset);
+    const got = await this.file.read(offset, want);
+    if (got.length < length) throw damaged("it ends early");
+    this.window = got.subarray(0, want);
+    this.windowAt = offset;
+    return got.subarray(0, length);
+  }
+}
+
+const ascii = (bytes: Uint8Array, at: number, length: number) =>
+  String.fromCharCode(...bytes.subarray(at, at + length));
+
+const u16 = (bytes: Uint8Array, at: number) =>
+  ((bytes[at] ?? 0) << 8) | (bytes[at + 1] ?? 0);
+
+const u32 = (bytes: Uint8Array, at: number) =>
+  (((bytes[at] ?? 0) << 24) |
+    ((bytes[at + 1] ?? 0) << 16) |
+    ((bytes[at + 2] ?? 0) << 8) |
+    (bytes[at + 3] ?? 0)) >>>
+  0;
+
+const i32 = (bytes: Uint8Array, at: number) => u32(bytes, at) | 0;
+
+/**
+ * A 64-bit number, or Infinity where it is more than a file that pigy
+ * takes can hold: it is a length or an offset, and is compared with one.
+ */
+function u64(bytes: Uint8Array, at: number): number {
+  const high = u32(bytes, at);
+  if (high >= 1 << 21) return Number.POSITIVE_INFINITY;
+  return high * 2 ** 32 + u32(bytes, at + 4);
+}
+
+/** A box: where it is in the file, and where its contents are. */
+type Box = {
+  type: string;
+  /** Where the box begins, in the file. */
+  start: number;
+  /** Where its contents begin, after its header. */
+  body: number;
+  /** Where it ends. */
+  end: number;
+};
+
+/**
+ * The header of the box that begins at `head[at]`, which is `offset` in
+ * the file, and is within what ends at `limit`. `head` has the header,
+ * eight bytes or sixteen. A length of 0 says that the box goes on to the
+ * end of the file, which only a box at the top of the file may.
+ */
+function boxAt(
+  head: Uint8Array,
+  at: number,
+  offset: number,
+  limit: number,
+  topLevel: boolean,
+): Box {
+  const declared = u32(head, at);
+  const type = ascii(head, at + 4, 4);
+  let length: number;
+  let headerLength = 8;
+  if (declared === 1) {
+    headerLength = 16;
+    if (offset + 16 > limit) throw damaged("it ends in the middle of a box");
+    length = u64(head, at + 8);
+  } else if (declared === 0) {
+    if (!topLevel) throw damaged("a box in the movie header has no length");
+    length = limit - offset;
+  } else {
+    length = declared;
+  }
+  if (length < headerLength) throw damaged("a box is shorter than its header");
+  if (offset + length > limit) {
+    throw damaged("a box is longer than what it is in");
+  }
+  return {
+    type,
+    start: offset,
+    body: offset + headerLength,
+    end: offset + length,
+  };
+}
+
+/** The boxes of `bytes` from `from` up to `to`: those in a box of the movie header. */
+function* childrenOf(
+  bytes: Uint8Array,
+  base: number,
+  from: number,
+  to: number,
+  counter: { boxes: number },
+): Generator<Box> {
+  let at = from;
+  while (at < to) {
+    counter.boxes += 1;
+    if (counter.boxes > maxMovieBoxes) {
+      throw damaged("its movie header has more boxes than a video has");
+    }
+    if (at + 8 > to) throw damaged("it ends in the middle of a box");
+    const box = boxAt(bytes, at - base, at, to, false);
+    yield box;
+    at = box.end;
+  }
+}
+
+/** What the copy does with a box, as the scan finds it. */
+type Plan = { edits: Edit[]; blanks: Blank[] };
+
+/** Makes `box` a `free` box of the same length, with nothing in it. */
+function leaveOut(plan: Plan, box: Box): void {
+  plan.edits.push({ at: box.start + 4, bytes: free });
+  if (box.end > box.body) plan.blanks.push({ from: box.body, to: box.end });
+}
+
+/** What the scan reads of a track. */
+type Track = {
+  box: Box;
+  /** What its own boxes change in the copy, if it is kept. */
+  plan: Plan;
+  handler: string;
+  enabled: boolean;
+  /** As the track header says, in pixels, before it is turned. */
+  width: number;
+  height: number;
+  /** Whether the picture is turned a quarter, which swaps its sides. */
+  quarterTurned: boolean;
+  timescale: number;
+  duration: number;
+  /** The format of the first sample description, and how many there are. */
+  format: string;
+  descriptions: number;
+  /** The size of the picture as the sample description says it. */
+  codedWidth: number;
+  codedHeight: number;
+  sampleSize: number;
+  sampleCount: number;
+  /** The sizes of the samples, where they differ: 4 bytes each. */
+  sampleSizes: Uint8Array | null;
+  /** first chunk, samples per chunk, in runs. */
+  chunkRuns: { first: number; samples: number }[];
+  chunkOffsets: number[];
+};
+
+/**
+ * Notes the version of a box with times, and the edit that makes its two
+ * times zero: when it was made, and when it was changed.
+ */
+function zeroTimes(plan: Plan, bytes: Uint8Array, base: number, box: Box) {
+  const version = bytes[box.body - base];
+  const length = version === 1 ? 16 : 8;
+  if (box.body + 4 + length > box.end) throw damaged("a header is too short");
+  plan.blanks.push({ from: box.body + 4, to: box.body + 4 + length });
+  return version;
+}
+
+function readTrack(
+  bytes: Uint8Array,
+  base: number,
+  trak: Box,
+  counter: { boxes: number },
+): Track {
+  const plan: Plan = { edits: [], blanks: [] };
+  const track: Track = {
+    box: trak,
+    plan,
+    handler: "",
+    enabled: false,
+    width: 0,
+    height: 0,
+    quarterTurned: false,
+    timescale: 0,
+    duration: 0,
+    format: "",
+    descriptions: 0,
+    codedWidth: 0,
+    codedHeight: 0,
+    sampleSize: 0,
+    sampleCount: 0,
+    sampleSizes: null,
+    chunkRuns: [],
+    chunkOffsets: [],
+  };
+  let header = false;
+  let media = false;
+  let table = false;
+  const at = (box: Box, offset: number) => box.body - base + offset;
+  for (const box of childrenOf(bytes, base, trak.body, trak.end, counter)) {
+    switch (box.type) {
+      case "tkhd": {
+        if (header) throw damaged("a track has two headers");
+        header = true;
+        const version = zeroTimes(plan, bytes, base, box);
+        const fields = version === 1 ? 92 : 80;
+        if (box.end - box.body < fields + 4) {
+          throw damaged("a track header is too short");
+        }
+        track.enabled = ((bytes[at(box, 3)] ?? 0) & 1) === 1;
+        const matrix = at(box, version === 1 ? 52 : 40);
+        const [a, b, c, d] = [0, 4, 12, 16].map((offset) =>
+          i32(bytes, matrix + offset),
+        );
+        track.quarterTurned = a === 0 && d === 0 && b !== 0 && c !== 0;
+        track.width = u32(bytes, at(box, fields - 4)) >>> 16;
+        track.height = u32(bytes, at(box, fields)) >>> 16;
+        break;
+      }
+      case "mdia":
+        if (media) throw damaged("a track has two kinds of media");
+        media = true;
+        for (const inner of childrenOf(
+          bytes,
+          base,
+          box.body,
+          box.end,
+          counter,
+        )) {
+          switch (inner.type) {
+            case "mdhd": {
+              const version = zeroTimes(plan, bytes, base, inner);
+              const need = version === 1 ? 32 : 20;
+              if (inner.end - inner.body < need) {
+                throw damaged("a media header is too short");
+              }
+              track.timescale = u32(bytes, at(inner, version === 1 ? 20 : 12));
+              track.duration =
+                version === 1
+                  ? u64(bytes, at(inner, 24))
+                  : u32(bytes, at(inner, 16));
+              break;
+            }
+            case "hdlr":
+              if (inner.end - inner.body < 12) {
+                throw damaged("a handler is too short");
+              }
+              track.handler = ascii(bytes, at(inner, 8), 4);
+              break;
+            case "minf":
+              for (const part of childrenOf(
+                bytes,
+                base,
+                inner.body,
+                inner.end,
+                counter,
+              )) {
+                switch (part.type) {
+                  case "stbl":
+                    table = true;
+                    readTable(bytes, base, part, track, counter);
+                    break;
+                  case "dinf":
+                    checkReferences(bytes, base, part, counter);
+                    break;
+                  case "vmhd":
+                  case "smhd":
+                  case "gmhd":
+                  case "nmhd":
+                  case "sthd":
+                  case "hmhd":
+                  case "hdlr":
+                    break;
+                  default:
+                    leaveOut(plan, part);
+                }
+              }
+              break;
+            case "elng":
+              break;
+            default:
+              leaveOut(plan, inner);
+          }
+        }
+        break;
+      case "edts":
+      case "tref":
+      case "tapt":
+        break;
+      default:
+        leaveOut(plan, box);
+    }
+  }
+  if (!header || !media || !table) {
+    throw damaged("a track lacks what a track has");
+  }
+  return track;
+}
+
+/**
+ * Refuses a track whose media is in another file: a data reference that
+ * does not say that the media is in this one. Such a reference names the
+ * other file, by a path or an address.
+ */
+function checkReferences(
+  bytes: Uint8Array,
+  base: number,
+  dinf: Box,
+  counter: { boxes: number },
+): void {
+  for (const dref of childrenOf(bytes, base, dinf.body, dinf.end, counter)) {
+    if (dref.type !== "dref") continue;
+    if (dref.end - dref.body < 8)
+      throw damaged("a data reference is too short");
+    for (const entry of childrenOf(
+      bytes,
+      base,
+      dref.body + 8,
+      dref.end,
+      counter,
+    )) {
+      // A full box whose flag 1 says that the media is in this file.
+      if (
+        entry.end - entry.body < 4 ||
+        ((bytes[entry.body - base + 3] ?? 0) & 1) !== 1
+      ) {
+        throw unsupported("its media is in another file");
+      }
+    }
+  }
+}
+
+/** Reads what the sample table says: the codec, and where the samples are. */
+function readTable(
+  bytes: Uint8Array,
+  base: number,
+  stbl: Box,
+  track: Track,
+  counter: { boxes: number },
+): void {
+  const at = (box: Box, offset: number) => box.body - base + offset;
+  for (const box of childrenOf(bytes, base, stbl.body, stbl.end, counter)) {
+    const length = box.end - box.body;
+    switch (box.type) {
+      case "stsd": {
+        if (length < 8) throw damaged("a sample description is too short");
+        track.descriptions = u32(bytes, at(box, 4));
+        if (track.descriptions < 1 || length < 16) {
+          throw damaged("a track describes no samples");
+        }
+        const entry = boxAt(bytes, at(box, 8), box.body + 8, box.end, false);
+        track.format = ascii(bytes, entry.start + 4 - base, 4);
+        // A visual sample entry has its width and height 24 bytes in.
+        if (entry.end - entry.body >= 28) {
+          track.codedWidth = u16(bytes, entry.body - base + 24);
+          track.codedHeight = u16(bytes, entry.body - base + 26);
+        }
+        break;
+      }
+      case "stsz": {
+        if (length < 12) throw damaged("a table of sample sizes is too short");
+        track.sampleSize = u32(bytes, at(box, 4));
+        track.sampleCount = u32(bytes, at(box, 8));
+        if (track.sampleSize === 0) {
+          if (length < 12 + track.sampleCount * 4) {
+            throw damaged("a table of sample sizes is too short");
+          }
+          track.sampleSizes = bytes.subarray(
+            at(box, 12),
+            at(box, 12) + track.sampleCount * 4,
+          );
+        }
+        break;
+      }
+      case "stz2":
+        throw unsupported("its sample sizes are written in a way that is rare");
+      case "stsc": {
+        if (length < 8) throw damaged("a table of chunks is too short");
+        const count = u32(bytes, at(box, 4));
+        if (length < 8 + count * 12) {
+          throw damaged("a table of chunks is too short");
+        }
+        for (let index = 0; index < count; index++) {
+          const first = u32(bytes, at(box, 8 + index * 12));
+          const samples = u32(bytes, at(box, 12 + index * 12));
+          const before = track.chunkRuns.at(-1);
+          if (first < 1 || (before && first <= before.first)) {
+            throw damaged("a table of chunks is out of order");
+          }
+          track.chunkRuns.push({ first, samples });
+        }
+        break;
+      }
+      case "stco":
+      case "co64": {
+        if (length < 8) throw damaged("a table of chunk offsets is too short");
+        const count = u32(bytes, at(box, 4));
+        const size = box.type === "co64" ? 8 : 4;
+        if (count > maxChunks) {
+          throw damaged("it has more chunks than pigy reads");
+        }
+        if (length < 8 + count * size) {
+          throw damaged("a table of chunk offsets is too short");
+        }
+        for (let index = 0; index < count; index++) {
+          const offset = at(box, 8 + index * size);
+          track.chunkOffsets.push(
+            size === 8 ? u64(bytes, offset) : u32(bytes, offset),
+          );
+        }
+        break;
+      }
+    }
+  }
+}
+
+/**
+ * The bytes of the media data that `track` refers to, as ranges of the
+ * file, each within one of `media`. Throws for a track whose tables do
+ * not agree, or that refers to bytes outside the media data.
+ */
+function rangesOf(track: Track, media: readonly Blank[], into: Blank[]) {
+  const { chunkOffsets, chunkRuns, sampleSize, sampleSizes, sampleCount } =
+    track;
+  if (chunkOffsets.length > 0 && chunkRuns[0]?.first !== 1) {
+    throw damaged("a table of chunks does not begin with the first");
+  }
+  let sample = 0;
+  let run = 0;
+  for (let chunk = 1; chunk <= chunkOffsets.length; chunk++) {
+    while ((chunkRuns[run + 1]?.first ?? Number.POSITIVE_INFINITY) <= chunk) {
+      run += 1;
+    }
+    const samples = chunkRuns[run]?.samples ?? 0;
+    if (sample + samples > sampleCount) {
+      throw damaged("a track has more samples in its chunks than it lists");
+    }
+    let length = 0;
+    if (sampleSizes) {
+      for (let index = sample; index < sample + samples; index++) {
+        length += u32(sampleSizes, index * 4);
+      }
+    } else {
+      length = samples * sampleSize;
+    }
+    sample += samples;
+    const from = chunkOffsets[chunk - 1] ?? 0;
+    const to = from + length;
+    if (length === 0) continue;
+    if (!media.some((data) => from >= data.from && to <= data.to)) {
+      throw damaged("a track refers to bytes outside its media data");
+    }
+    into.push({ from, to });
+  }
+  if (sample !== sampleCount) {
+    throw damaged("a track lists samples that are in no chunk");
+  }
+}
+
+/**
+ * Reads a video and says what it is, with what the copy of `cleanVideo`
+ * changes of it. Throws `VideoRefused` for a file that pigy does not
+ * take.
+ */
+export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
+  if (file.size > maxVideoBytes) {
+    throw new VideoRefused(
+      "too_large",
+      `The video is larger than the ${maxVideoBytes / 1024 / 1024} MB that pigy takes.`,
+    );
+  }
+  if (file.size < 16) throw notAVideo();
+  const reader = new Reader(file);
+  const plan: Plan = { edits: [], blanks: [] };
+  const media: Blank[] = [];
+  let type: VideoType | undefined;
+  let movie: Box | undefined;
+  let at = 0;
+  let boxes = 0;
+  while (at < file.size) {
+    boxes += 1;
+    if (boxes > maxTopLevelBoxes) {
+      throw damaged("it has more boxes than a video has");
+    }
+    if (at + 8 > file.size) throw damaged("it ends in the middle of a box");
+    const head = await reader.bytes(at, Math.min(16, file.size - at));
+    let box: Box;
+    try {
+      box = boxAt(head, 0, at, file.size, true);
+    } catch (error) {
+      if (at === 0) throw notAVideo();
+      throw error;
+    }
+    if (at === 0) {
+      if (box.type !== "ftyp" || box.end - box.body < 8) throw notAVideo();
+      if (box.end - box.body > 4096) throw damaged("its file type is too long");
+      const brands = await reader.bytes(box.body, box.end - box.body);
+      type = typeOf(brands);
+    } else {
+      switch (box.type) {
+        case "ftyp":
+          throw damaged("it has two file types");
+        case "moov":
+          if (movie) throw damaged("it has two movie headers");
+          if (box.end - box.body > maxMovieBytes) {
+            throw new VideoRefused(
+              "too_large",
+              `The header of the video is larger than the ${maxMovieBytes / 1024 / 1024} MB that pigy reads.`,
+            );
+          }
+          movie = box;
+          break;
+        case "mdat":
+          media.push({ from: box.body, to: box.end });
+          break;
+        case "free":
+        case "skip":
+        case "wide":
+          if (box.end > box.body) {
+            plan.blanks.push({ from: box.body, to: box.end });
+          }
+          break;
+        case "moof":
+        case "mfra":
+        case "sidx":
+        case "ssix":
+        case "styp":
+        case "emsg":
+        case "prft":
+          throw unsupported("it is written in fragments");
+        default:
+          leaveOut(plan, box);
+      }
+    }
+    at = box.end;
+  }
+  if (!type) throw notAVideo();
+  if (!movie) throw damaged("it has no movie header");
+  if (media.length === 0) throw damaged("it has no media data");
+
+  const bytes = await reader.bytes(movie.body, movie.end - movie.body);
+  // A copy of its own: the reader's window is not to be kept.
+  const header = bytes.slice();
+  const base = movie.body;
+  const counter = { boxes: 0 };
+  let timescale = 0;
+  let duration = 0;
+  let movieHeader = false;
+  const tracks: Track[] = [];
+  for (const box of childrenOf(header, base, movie.body, movie.end, counter)) {
+    switch (box.type) {
+      case "mvhd": {
+        if (movieHeader) throw damaged("it has two movie headers");
+        movieHeader = true;
+        const version = zeroTimes(plan, header, base, box);
+        if (box.end - box.body < (version === 1 ? 32 : 20)) {
+          throw damaged("its movie header is too short");
+        }
+        const fields = box.body - base + (version === 1 ? 20 : 12);
+        timescale = u32(header, fields);
+        duration =
+          version === 1 ? u64(header, fields + 4) : u32(header, fields + 4);
+        break;
+      }
+      case "trak":
+        tracks.push(readTrack(header, base, box, counter));
+        break;
+      case "iods":
+        break;
+      case "mvex":
+        throw unsupported("it is written in fragments");
+      case "cmov":
+        throw unsupported("its header is compressed");
+      default:
+        leaveOut(plan, box);
+    }
+  }
+  if (!movieHeader) throw damaged("it has no movie header");
+
+  const first = (handler: string) =>
+    tracks.find((track) => track.handler === handler && track.enabled) ??
+    tracks.find((track) => track.handler === handler);
+  const video = first("vide");
+  const audio = first("soun");
+  if (!video) throw unsupported("it has no picture");
+  const videoCodec = videoFormats[video.format];
+  if (!videoCodec) {
+    throw unsupported(
+      `its picture is coded in a way that pigy does not know, "${printable(video.format)}". pigy takes H.264, HEVC, AV1 and VP9`,
+    );
+  }
+  const audioCodec = audio ? audioFormats[audio.format] : null;
+  if (audioCodec === undefined) {
+    throw unsupported(
+      `its sound is coded in a way that pigy does not know, "${printable(audio?.format ?? "")}"`,
+    );
+  }
+  for (const track of [video, audio]) {
+    if (track && track.descriptions !== 1) {
+      throw unsupported("a track changes how it is coded on the way");
+    }
+  }
+
+  // The kept tracks keep what is theirs, and every other track is left
+  // out, with what is in it.
+  const kept: Blank[] = [];
+  for (const track of tracks) {
+    if (track === video || track === audio) {
+      plan.edits.push(...track.plan.edits);
+      plan.blanks.push(...track.plan.blanks);
+      rangesOf(track, media, kept);
+      if (kept.length > maxChunks) {
+        throw damaged("it has more chunks than pigy reads");
+      }
+    } else {
+      leaveOut(plan, track.box);
+    }
+  }
+  // The media data that no kept track refers to is made blank.
+  kept.sort((a, b) => a.from - b.from);
+  for (const data of media) {
+    let from = data.from;
+    for (const range of kept) {
+      if (range.to <= from || range.from >= data.to) continue;
+      if (range.from > from) plan.blanks.push({ from, to: range.from });
+      from = Math.max(from, range.to);
+    }
+    if (from < data.to) plan.blanks.push({ from, to: data.to });
+  }
+
+  const seconds = (count: number, scale: number) =>
+    scale > 0 && Number.isFinite(count) ? count / scale : 0;
+  const length =
+    seconds(duration, timescale) || seconds(video.duration, video.timescale);
+  if (!(length > 0) || length > 24 * 60 * 60) {
+    throw damaged("it does not say how long it plays");
+  }
+  const videoLength = seconds(video.duration, video.timescale);
+  const frameRate =
+    videoLength > 0 && video.sampleCount > 0
+      ? Math.round((video.sampleCount / videoLength) * 1000) / 1000
+      : null;
+  let width = video.width || video.codedWidth;
+  let height = video.height || video.codedHeight;
+  if (width === 0 || height === 0) throw damaged("its picture has no size");
+  if (width * height > maxVideoPixels) {
+    throw unsupported("its picture has more pixels than pigy takes");
+  }
+  if (video.quarterTurned) [width, height] = [height, width];
+
+  return {
+    facts: {
+      type,
+      width,
+      height,
+      duration: Math.max(1, Math.round(length * 1000)),
+      frameRate,
+      videoCodec,
+      audioCodec,
+      size: file.size,
+    },
+    plan: ordered(plan),
+  };
+}
+
+/** A format as it is said to people: printable, whatever its bytes. */
+const printable = (format: string) => format.replace(/[^\x20-\x7e]/g, "?");
+
+/** What `brands`, the contents of a file type box, say the file is. */
+function typeOf(brands: Uint8Array): VideoType {
+  const major = ascii(brands, 0, 4);
+  const compatible: string[] = [];
+  for (let at = 8; at + 4 <= brands.length; at += 4) {
+    compatible.push(ascii(brands, at, 4));
+  }
+  if (major === quickTimeBrand) return "video/quicktime";
+  if (mp4Brands.has(major)) return "video/mp4";
+  if (compatible.includes(quickTimeBrand)) return "video/quicktime";
+  if (compatible.some((brand) => mp4Brands.has(brand))) return "video/mp4";
+  throw notAVideo();
+}
+
+/** The edits and blanks of `plan`, sorted, after a check that none overlap. */
+function ordered(plan: Plan): VideoScan["plan"] {
+  const edits = [...plan.edits].sort((a, b) => a.at - b.at);
+  const blanks = [...plan.blanks]
+    .filter(({ from, to }) => to > from)
+    .sort((a, b) => a.from - b.from);
+  const all = [
+    ...edits.map(({ at, bytes }) => ({ from: at, to: at + bytes.length })),
+    ...blanks,
+  ].sort((a, b) => a.from - b.from);
+  for (let index = 1; index < all.length; index++) {
+    const [before, after] = [all[index - 1], all[index]];
+    if (before && after && after.from < before.to) {
+      throw damaged("its boxes overlap");
+    }
+  }
+  return { edits, blanks };
+}
+
+/**
+ * Reads the video that `scanVideo` has read, which found `scan`, as a
+ * stream, and hands the copy that pigy keeps to `emit`, a piece for each
+ * piece of `source`: the file with what is not kept made blank, every
+ * byte where it was. Each piece is `emit`'s own. Throws if the file is
+ * not as long as it was when it was scanned.
+ */
+export async function cleanVideo(
+  source: AsyncIterable<Uint8Array>,
+  scan: VideoScan,
+  emit: (bytes: Uint8Array) => void | Promise<void>,
+): Promise<void> {
+  const { edits, blanks } = scan.plan;
+  let position = 0;
+  let edit = 0;
+  let blank = 0;
+  for await (const piece of source) {
+    const start = position;
+    const end = start + piece.length;
+    position = end;
+    if (end > scan.facts.size) {
+      throw new Error("The video changed between two readings of it");
+    }
+    while ((blanks[blank]?.to ?? Number.POSITIVE_INFINITY) <= start) blank++;
+    while (
+      (edits[edit]?.at ?? Number.POSITIVE_INFINITY) +
+        (edits[edit]?.bytes.length ?? 0) <=
+      start
+    ) {
+      edit++;
+    }
+    const out = piece.slice();
+    for (let index = blank; index < blanks.length; index++) {
+      const range = blanks[index];
+      if (!range || range.from >= end) break;
+      out.fill(
+        0,
+        Math.max(range.from, start) - start,
+        Math.min(range.to, end) - start,
+      );
+    }
+    for (let index = edit; index < edits.length; index++) {
+      const change = edits[index];
+      if (!change || change.at >= end) break;
+      for (let byte = 0; byte < change.bytes.length; byte++) {
+        const offset = change.at + byte;
+        if (offset >= start && offset < end) {
+          out[offset - start] = change.bytes[byte] ?? 0;
+        }
+      }
+    }
+    await emit(out);
+  }
+  if (position !== scan.facts.size) {
+    throw new Error("The video changed between two readings of it");
+  }
+}
+
+/** A `Blob` as `VideoBytes`, for a device that reads a file. */
+export function blobBytes(blob: Blob): VideoBytes {
+  return {
+    size: blob.size,
+    read: async (offset, length) =>
+      new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer()),
+  };
+}
+
+/** `bytes` as `VideoBytes`, for a file that is in memory: in tests. */
+export function memoryBytes(bytes: Uint8Array): VideoBytes {
+  return {
+    size: bytes.length,
+    read: async (offset, length) => bytes.slice(offset, offset + length),
+  };
+}
+
+/** How long a video plays, as people read it: "0:07", "12:03", "1:02:03". */
+export function formatDuration(milliseconds: number): string {
+  const total = Math.round(milliseconds / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = String(total % 60).padStart(2, "0");
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}`
+    : `${minutes}:${seconds}`;
+}

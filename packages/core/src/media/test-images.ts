@@ -366,3 +366,6 @@ export async function* inPieces(
     yield bytes.subarray(at, at + size);
   }
 }
+
+// The videos, made the same way.
+export * from "./test-videos.ts";
