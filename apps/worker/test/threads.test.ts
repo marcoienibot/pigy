@@ -23,14 +23,7 @@ import {
 } from "./channels.ts";
 import { clock } from "./clock.ts";
 import { adminEmail, setup, signedIn, urlOf } from "./helpers.ts";
-import {
-  attach,
-  endedWithImages,
-  gpsText,
-  holds,
-  photo,
-  upload,
-} from "./media.ts";
+import { attach, gpsText, holds, photo, upload } from "./media.ts";
 import {
   ended,
   eventsOf,
@@ -528,7 +521,7 @@ describe("publishing to Threads", () => {
         context.channel,
       );
 
-      expect(await endedWithImages(client, draft.postId)).toMatchObject({
+      expect(await ended(client, draft.postId)).toMatchObject({
         status: "sent",
       });
       expect(targetOf(client, targetId)).toMatchObject({
@@ -606,7 +599,7 @@ describe("publishing to Threads", () => {
       context.channel,
     );
 
-    await endedWithImages(client, draft.postId);
+    await ended(client, draft.postId);
     expect(targetOf(client, targetId)).toMatchObject({
       status: "sent",
       attempt: 1,
@@ -634,7 +627,7 @@ describe("publishing to Threads", () => {
       context.channel,
     );
 
-    await endedWithImages(client, draft.postId);
+    await ended(client, draft.postId);
     expect(targetOf(client, targetId)).toMatchObject({
       status: "error",
       error: expect.stringContaining("APP_URL"),

@@ -20,7 +20,7 @@ import {
   realMastodonDomain,
   signedIn,
 } from "./helpers.ts";
-import { attach, endedWithImages, kept, look, photo, upload } from "./media.ts";
+import { attach, kept, look, photo, upload } from "./media.ts";
 import {
   connectAccount,
   ended,
@@ -463,7 +463,7 @@ it("records a delivery whose images could not be made ready as failed and its re
   // The person tries it again once the bucket works: a request of its
   // own, which goes out with the image.
   await retry(client, targetId);
-  expect(await endedWithImages(client, draft.postId)).toMatchObject({
+  expect(await ended(client, draft.postId)).toMatchObject({
     status: "sent",
   });
   expect(

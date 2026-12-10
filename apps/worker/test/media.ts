@@ -12,9 +12,9 @@ import {
   uploadStateSchema,
 } from "@pigy/core";
 import { joined, pngFile } from "@pigy/core/test-images";
-import { expect, vi } from "vitest";
+import { expect } from "vitest";
 import type { Browser } from "./helpers.ts";
-import { follow, patience, postOf, underWay } from "./publishing.ts";
+import { follow } from "./publishing.ts";
 import { newId, objectOf, type SyncClient } from "./sync-client.ts";
 
 /**
@@ -193,22 +193,4 @@ export async function kept(workspaceId: string): Promise<string[]> {
 /** Runs the alarm of a workspace now. */
 export async function look(workspaceId: string): Promise<void> {
   await runDurableObjectAlarm(objectOf(workspaceId));
-}
-
-/**
- * Follows `client` until the post has left `sending`, and returns it,
- * like `ended` of publishing.ts, which also waits for a post that the
- * copy has as a draft, for a delivery that makes a smaller
- * image on its way: that takes seconds on a machine under load, in which
- * the server has nothing to say, and a client gives a message two.
- */
-export async function endedWithImages(
-  client: SyncClient,
-  postId: string,
-): Promise<Row<"post">> {
-  while (underWay(postOf(client, postId))) {
-    await vi.waitFor(() => expect(client.unread).toBeGreaterThan(0), patience);
-    await client.patch();
-  }
-  return postOf(client, postId);
 }

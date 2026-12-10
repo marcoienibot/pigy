@@ -32,7 +32,6 @@ import {
   attach,
   beginUpload,
   createMedia,
-  endedWithImages,
   factsOf,
   gpsText,
   holds,
@@ -251,7 +250,7 @@ it("makes a smaller image for Bluesky of one that is over its limit, once, and p
   await attach(client, draft.partIds[0] ?? "", large.id, "The harbour");
   await attach(client, draft.partIds[0] ?? "", small.id, "A detail");
   const [firstTarget] = await publishTo(client, draft.postId, channel);
-  expect(await endedWithImages(client, draft.postId)).toMatchObject({
+  expect(await ended(client, draft.postId)).toMatchObject({
     status: "sent",
   });
 
@@ -301,7 +300,7 @@ it("makes a smaller image for Bluesky of one that is over its limit, once, and p
   const second = await writeDraft(client, workspaceId, "Once more");
   await attach(client, second.partIds[0] ?? "", large.id);
   await publishTo(client, second.postId, channel);
-  expect(await endedWithImages(client, second.postId)).toMatchObject({
+  expect(await ended(client, second.postId)).toMatchObject({
     status: "sent",
   });
   const after = await env.MEDIA.head(`${workspaceId}/${variant}`);
@@ -325,7 +324,7 @@ it("lets go of the image of a post 30 days after it was sent everywhere, and kee
   const draft = await writeDraft(client, workspaceId, "Still a draft");
   await attach(client, draft.partIds[0] ?? "", kept_.id);
   await publishTo(client, post.postId, channel);
-  expect(await endedWithImages(client, post.postId)).toMatchObject({
+  expect(await ended(client, post.postId)).toMatchObject({
     status: "sent",
   });
   // The original, the small picture, and what was made for Bluesky.
@@ -539,7 +538,7 @@ it("looks the bucket through a day after it let go of bytes, and deletes what no
   await attach(client, draft.partIds[0] ?? "", given);
   await beginUpload(browser, workspaceId, given);
   await publishTo(client, post.postId, channel);
-  expect(await endedWithImages(client, post.postId)).toMatchObject({
+  expect(await ended(client, post.postId)).toMatchObject({
     status: "sent",
   });
   // Bytes of an image that has no row: what a bucket that failed after
@@ -686,7 +685,7 @@ it("leaves the small picture of an image whose bytes it let go of alone, look af
   const post = await writeDraft(client, workspaceId, "Sent");
   await attach(client, post.partIds[0] ?? "", image.id);
   await publishTo(client, post.postId, channel);
-  expect(await endedWithImages(client, post.postId)).toMatchObject({
+  expect(await ended(client, post.postId)).toMatchObject({
     status: "sent",
   });
   // The bytes go, and the small picture stays, by the row. The person

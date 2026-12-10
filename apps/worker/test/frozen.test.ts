@@ -33,7 +33,6 @@ import {
   beginUpload,
   completeUpload,
   createMedia,
-  endedWithImages,
   kept,
   photo,
   sendChunk,
@@ -540,7 +539,7 @@ it("ends a delivery with an image that waits its turn at the freeze as any other
   const again = new SyncClient();
   await again.connect(back, live);
   await retry(again, waiting);
-  expect(await endedWithImages(again, second.postId)).toMatchObject({
+  expect(await ended(again, second.postId)).toMatchObject({
     status: "sent",
   });
   expect(

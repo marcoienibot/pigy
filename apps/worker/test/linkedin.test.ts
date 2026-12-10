@@ -27,14 +27,7 @@ import {
 } from "./channels.ts";
 import { clock } from "./clock.ts";
 import { adminEmail, expectErrors, setup, signedIn, urlOf } from "./helpers.ts";
-import {
-  attach,
-  endedWithImages,
-  gpsText,
-  holds,
-  photo,
-  upload,
-} from "./media.ts";
+import { attach, gpsText, holds, photo, upload } from "./media.ts";
 import {
   ended,
   follow,
@@ -787,9 +780,9 @@ describe("images on LinkedIn", () => {
         context.channel,
       );
 
-      expect(await endedWithImages(context.client, draft.postId)).toMatchObject(
-        { status: "sent" },
-      );
+      expect(await ended(context.client, draft.postId)).toMatchObject({
+        status: "sent",
+      });
       expect(targetOf(context.client, targetId)).toMatchObject({
         status: "sent",
         attempt: 1,
@@ -844,7 +837,7 @@ describe("images on LinkedIn", () => {
       context.channel,
     );
 
-    expect(await endedWithImages(context.client, draft.postId)).toMatchObject({
+    expect(await ended(context.client, draft.postId)).toMatchObject({
       status: "sent",
     });
     expect(targetOf(context.client, targetId)).toMatchObject({
@@ -893,7 +886,7 @@ describe("images on LinkedIn", () => {
     using run = await runOf(context.workspace, targetId);
     await run.restart();
 
-    expect(await endedWithImages(context.client, draft.postId)).toMatchObject({
+    expect(await ended(context.client, draft.postId)).toMatchObject({
       status: "sent",
     });
     expect(targetOf(context.client, targetId)).toMatchObject({
@@ -939,7 +932,7 @@ describe("images on LinkedIn", () => {
       context.channel,
     );
 
-    await endedWithImages(context.client, draft.postId);
+    await ended(context.client, draft.postId);
     expect(targetOf(context.client, targetId)).toMatchObject({
       status: "sent",
       attempt: 1,

@@ -281,13 +281,19 @@ export async function retry(client: SyncClient, targetId: string) {
 /**
  * Follows `client` until the post has left `sending`, and returns it: a
  * post that the copy has as a draft has not been confirmed as sent yet,
- * and is waited for as well.
+ * and is waited for as well. Each patch is given `patience`, and not the
+ * two seconds of `SyncClient.patch`: a delivery can go for seconds
+ * without a word to the client, through tries that send nothing or a
+ * smaller image that it makes on its way, on a machine under load.
  */
 export async function ended(
   client: SyncClient,
   postId: string,
 ): Promise<Row<"post">> {
-  await follow(client, () => !underWay(postOf(client, postId)));
+  while (underWay(postOf(client, postId))) {
+    await vi.waitFor(() => expect(client.unread).toBeGreaterThan(0), patience);
+    await client.patch();
+  }
   return postOf(client, postId);
 }
 
