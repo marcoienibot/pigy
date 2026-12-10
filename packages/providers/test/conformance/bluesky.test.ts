@@ -54,8 +54,21 @@ async function simulated() {
   // has taken the code of the callback", as `Simulation.arm` has it: the
   // server has issued the tokens, and pigy gets the fault in their place.
   let duringConnect: Parameters<Simulation["arm"]>[0] | undefined;
+  // The fault for the next request that writes a post. The simulated PDS
+  // strikes the next request that publishes, which in a part with images
+  // is the upload of the first: so it is armed when the post is on its
+  // way.
+  let atPost: Parameters<Simulation["arm"]>[0] | undefined;
   const fetch: Fetch = async (input, init) => {
     const request = new Request(input, init);
+    if (
+      atPost !== undefined &&
+      request.method === "POST" &&
+      request.url.endsWith("/xrpc/com.atproto.repo.createRecord")
+    ) {
+      simulator.arm({ kind: atPost, operation: "publish" });
+      atPost = undefined;
+    }
     const exchange =
       duringConnect !== undefined &&
       request.url.endsWith("/oauth/token") &&
@@ -124,6 +137,9 @@ async function simulated() {
     armDuringConnect: (kind: Parameters<Simulation["arm"]>[0]) => {
       duringConnect = kind;
     },
+    armAtPost: (kind: Parameters<Simulation["arm"]>[0]) => {
+      atPost = kind;
+    },
   };
 }
 
@@ -139,6 +155,7 @@ describeProvider("Bluesky, simulated", async () => {
     connect,
     publishRequests,
     armDuringConnect,
+    armAtPost,
   } = await simulated();
   const credentials = await connect();
   // Tokens as Bluesky makes them, which the simulation must refuse: the
@@ -176,12 +193,14 @@ describeProvider("Bluesky, simulated", async () => {
       arm: (kind, during = "publish") =>
         during === "connect"
           ? armDuringConnect(kind)
-          : simulator.arm({
-              kind,
-              // An upload is a request that publishes to the simulated
-              // PDS, and the first of a part with images.
-              operation: during === "upload" ? "publish" : during,
-            }),
+          : during === "publish"
+            ? armAtPost(kind)
+            : simulator.arm({
+                kind,
+                // An upload is a request that publishes to the simulated
+                // PDS, and the first of a part with images.
+                operation: during === "upload" ? "publish" : during,
+              }),
       engage: (id, more) => world.engage("bluesky", id, more),
       published: () => feed(world, ["bluesky"]).map(({ post }) => post.text),
       shown: () => shownIn(world, "bluesky"),

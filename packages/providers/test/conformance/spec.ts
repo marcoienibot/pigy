@@ -52,7 +52,8 @@ export type Simulation = {
    */
   consent(url: string, answer: "allow" | "deny"): Promise<URLSearchParams>;
   /**
-   * Arms a fault for the next request that publishes or, with "connect",
+   * Arms a fault for the next request that publishes a post, not an
+   * image of it, or, with "connect",
    * for the next request that completes a connection once the network has
    * taken the code of the callback. With "upload", for the next request
    * that hands the network an image: its bytes, or the address that the
@@ -1353,12 +1354,17 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
           // The network carries the request out, and its answer is lost.
           simulation.arm("lost-response", during);
           const errors: ProviderError[] = [];
+          // How many posts the network has at each error: the request
+          // whose answer is lost was carried out, and only the request that
+          // publishes makes a post.
+          const postsAtErrors: number[] = [];
           let progress: PublishProgress;
           try {
             ({ progress } = await publishParts(harness, [text], {
               images: [images],
               runner: patientRunner(harness, simulation, (error) => {
                 errors.push(error);
+                postsAtErrors.push(simulation.shown().length);
               }),
             }));
           } catch (error) {
@@ -1373,6 +1379,8 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
             return;
           }
           expect(errors.map(({ kind }) => kind)).toEqual(["retry"]);
+          // The fault struck the request that it was armed for.
+          expect(postsAtErrors).toEqual([during === "publish" ? 1 : 0]);
           expect(progress.done).toBe(true);
           // One post, with each image once and in its place: what a run
           // whose answer was lost uploaded is in no post, and a post that

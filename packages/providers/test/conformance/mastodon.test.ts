@@ -1,5 +1,8 @@
 import type { Fetch } from "@pigy/core";
-import { createMastodonSimulator } from "@pigy/simulators/mastodon";
+import {
+  createMastodonSimulator,
+  type MastodonFault,
+} from "@pigy/simulators/mastodon";
 import { answerConsent, createWorld, feed } from "@pigy/simulators/world";
 import {
   createMastodonProvider,
@@ -20,10 +23,19 @@ function simulated() {
   const ada = simulator.addAccount(domain, "ada", "Ada Lovelace");
   // Counts the requests that ask Mastodon to post a status.
   let publishRequests = 0;
+  // The fault for the next request that posts a status. The simulated
+  // Mastodon strikes the next request that publishes, which in a part
+  // with images is the upload of the first: so it is armed when the
+  // status is on its way.
+  let atStatus: MastodonFault["kind"] | undefined;
   const fetch: Fetch = (input, init) => {
     const request = new Request(input, init);
     if (request.method === "POST" && request.url.endsWith("/api/v1/statuses")) {
       publishRequests++;
+      if (atStatus !== undefined) {
+        simulator.arm({ kind: atStatus, operation: "publish" });
+        atStatus = undefined;
+      }
     }
     return simulator.fetch(request);
   };
@@ -60,14 +72,24 @@ function simulated() {
     consent,
     connect,
     publishRequests: () => publishRequests,
+    armAtStatus: (kind: MastodonFault["kind"]) => {
+      atStatus = kind;
+    },
   };
 }
 
 // The Mastodon adapter against the simulated Mastodon, in a new world for
 // every test.
 describeProvider("Mastodon, simulated", async () => {
-  const { world, simulator, provider, consent, connect, publishRequests } =
-    simulated();
+  const {
+    world,
+    simulator,
+    provider,
+    consent,
+    connect,
+    publishRequests,
+    armAtStatus,
+  } = simulated();
   const credentials = await connect();
   // A token as a real Mastodon makes them, which the simulation must refuse.
   const unknownToken = "ZA-Yj3aBD8U8Cm7lKUp-lm9O9BmDgdhHzDeqsY8tlL0";
@@ -92,18 +114,16 @@ describeProvider("Mastodon, simulated", async () => {
         if (kind === "token-expired") {
           throw new Error("A token of Mastodon does not expire");
         }
+        if (during === "publish") return armAtStatus(kind);
         simulator.arm({
           kind,
           // With the code exchanged for a token, the adapter asks whose
           // token it is. An upload is a request that publishes to the
           // simulated Mastodon, and the first of a part with images. The
           // counts of a status are in the status.
-          operation: {
-            connect: "account",
-            publish: "publish",
-            upload: "publish",
-            stats: "read",
-          }[during] as "account" | "publish" | "read",
+          operation: (
+            { connect: "account", upload: "publish", stats: "read" } as const
+          )[during],
         });
       },
       engage: (id, more) => world.engage("mastodon", id, more),
