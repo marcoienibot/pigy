@@ -1352,6 +1352,63 @@ describe("images", () => {
     // Asked to publish once: the step that was run again found its post.
     expect(test.requests.filter(publishes)).toHaveLength(1);
   });
+  /** A photo that a person posted by hand: other bytes, showing `alt`. */
+  const photoByHand = (alt: string) => ({
+    text: "Images",
+    media: "IMAGE" as const,
+    images: [
+      {
+        blob: "other",
+        type: "image/png" as const,
+        width: 1,
+        height: 1,
+        size: 1,
+        alt,
+      },
+    ],
+  });
+
+  it("takes no photo that a person posted with the same words for a part whose container expired, however alike its image reads", async () => {
+    const test = await withImages("");
+    // The container is made, and never published: the delivery was taken
+    // up again only after its day.
+    const made = await test.imageStep(null);
+    // Meanwhile the person posts the same words with another photo, which
+    // says nothing of what it shows, as the image of the part does not.
+    test.simulator.addPost(test.ada.id, photoByHand(""));
+    test.world.advance(day);
+
+    const error = await failure(() => test.imageStep(made));
+    expect(error).toMatchObject({
+      kind: "uncertain",
+      message: expect.stringContaining(
+        "cannot tell from it a post that somebody made by hand",
+      ),
+    });
+    // It took nothing, and made no second post.
+    expect(test.requests.filter(publishes)).toHaveLength(0);
+    expect(test.requests.filter(contains)).toHaveLength(1);
+  });
+
+  it("takes no post for a part with images whose answer was lost when another reads like it", async () => {
+    const test = await withImages("Mine");
+    const progress = await test.imageStep(null);
+    // The person posts the same words with another photo that says it
+    // shows the same, before pigy publishes its own, whose answer is lost.
+    test.simulator.addPost(test.ada.id, photoByHand("Mine"));
+    test.simulator.arm({ kind: "lost-response", operation: "publish" });
+    await expect(test.imageStep(progress)).rejects.toMatchObject({
+      kind: "retry",
+    });
+    expect(feed(test.world, ["threads"])).toHaveLength(2);
+
+    const error = await failure(() => test.imageStep(progress));
+    expect(error).toMatchObject({
+      kind: "uncertain",
+      message: expect.stringContaining("more than one post"),
+    });
+    expect(test.requests.filter(publishes)).toHaveLength(1);
+  });
 });
 
 describe("reading and deleting", () => {

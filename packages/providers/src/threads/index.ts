@@ -1047,20 +1047,20 @@ export function createThreadsProvider({
         return contain(after, items);
       }
       const container = state.container;
-      const which = content.parts.length > 1 ? `part ${index + 1}` : "the post";
+      const part = content.parts.length > 1 ? `part ${index + 1}` : "the post";
 
       /**
-       * The part as a run before this one published it, if it is among
-       * what the account has posted: a later part among the replies to
-       * the part before it, the first part among what the account has
-       * posted since the delivery began. "none" if the account has no
-       * such post, and "unknown" if that cannot be told: the list goes on
-       * beyond what a step reads, or has a post without a time, or a post
-       * that reads like the part is of the second in which the delivery
-       * began, of which the step could not note every post. The two are
-       * not the same to a caller that would publish after "none".
+       * The posts that read like the part, oldest last, among what the
+       * account has posted: for a later part among the replies to the
+       * part before it, for the first part among what the account has
+       * posted since the delivery began. "unknown" if that cannot be
+       * told: the list goes on beyond what a step reads, or has a post
+       * without a time, or a post that reads like the part is of the
+       * second in which the delivery began, of which the step could not
+       * note every post. That is not the same as none to a caller that
+       * would publish after none.
        */
-      const find = async (): Promise<PublishedPart | "none" | "unknown"> => {
+      const find = async (): Promise<readonly PublishedPart[] | "unknown"> => {
         const fields = `id,text,permalink,timestamp,is_reply_owned_by_me,${shapeFields}`;
         const since = state.after;
         const sinceTime = timeOf(since?.timestamp);
@@ -1106,17 +1106,51 @@ export function createThreadsProvider({
         ) {
           return "unknown";
         }
-        // The oldest that reads like the part: the deliveries to an
-        // account run one after the other, so what a later one has posted
-        // is newer than what this container became.
-        const found = candidates.at(-1);
-        return found ? partOf(found) : "none";
+        return candidates.map(partOf);
       };
+
+      /**
+       * Which of `found` is the part. The oldest: the deliveries to an
+       * account run one after the other, so what a later one has posted
+       * is newer than what this container became. A part with images is
+       * told by what its images show, and Threads says nothing of a post
+       * that ties it to the container that it was made of or to the
+       * bytes of its images: a photo that the person posted with the
+       * same words, whose image shows what the part's says it shows, or
+       * says nothing as most do, reads the same. So a post is taken for
+       * such a part only where Threads says that the container was
+       * published and no other post reads like it: `published`. Where
+       * either is not so, `ambiguous` says why the step cannot tell.
+       */
+      const which = (
+        found: readonly PublishedPart[],
+        madeOf: boolean,
+      ): PublishedPart | undefined | "ambiguous" => {
+        if (images.length > 0 && found.length > (madeOf ? 1 : 0)) {
+          return "ambiguous";
+        }
+        return found.at(-1);
+      };
+
+      /**
+       * For a part with images and a post that reads like it, which the
+       * step cannot tell from one that the person made: it does not take
+       * it, and does not post a second time.
+       */
+      const lookalike = (madeOf: boolean) =>
+        new ProviderError(
+          "uncertain",
+          `${
+            madeOf
+              ? `Threads says that it has published ${part}, and the account has more than one post with its words and images that show the same`
+              : `The account has a post with the words of ${part} and images that show the same, and Threads no longer says whether it published ${part}`
+          }. pigy cannot tell from it a post that somebody made by hand, because Threads says nothing of a post that ties it to the images that pigy sent. pigy does not post it a second time: look at the account, and to post it again, publish it anew.`,
+        );
 
       const cannotTell = () =>
         new ProviderError(
           "uncertain",
-          `pigy cannot tell whether Threads has published ${which}: it could not look through enough of ${
+          `pigy cannot tell whether Threads has published ${part}: it could not look through enough of ${
             before
               ? "the replies to the part before it"
               : "what the account has posted"
@@ -1131,7 +1165,7 @@ export function createThreadsProvider({
       const cannotFind = () =>
         new ProviderError(
           "uncertain",
-          `Threads says that it has published ${which}. pigy could not look through enough of the account to find it, and does not post it a second time: look at the account.`,
+          `Threads says that it has published ${part}. pigy could not look through enough of the account to find it, and does not post it a second time: look at the account.`,
         );
 
       /**
@@ -1140,9 +1174,11 @@ export function createThreadsProvider({
        * Nothing is published, however often the step is run.
        */
       const wasPublished = async (): Promise<PublishProgress> => {
-        const part = await find();
-        if (part === "unknown") throw cannotFind();
-        if (part !== "none") return published(part);
+        const found = await find();
+        if (found === "unknown") throw cannotFind();
+        const own = which(found, true);
+        if (own === "ambiguous") throw lookalike(true);
+        if (own) return published(own);
         // Not listed yet, perhaps: the step looks again a few times.
         if (state.looks < maxLooks) {
           return {
@@ -1161,7 +1197,7 @@ export function createThreadsProvider({
         // list it.
         throw new ProviderError(
           "uncertain",
-          `Threads says that it has published ${which}, and pigy cannot find it among the posts of the account: it may have been deleted or changed there. pigy does not post it a second time. To post it again, publish it anew.`,
+          `Threads says that it has published ${part}, and pigy cannot find it among the posts of the account: it may have been deleted or changed there. pigy does not post it a second time. To post it again, publish it anew.`,
         );
       };
 
@@ -1173,9 +1209,11 @@ export function createThreadsProvider({
        * second post if the first one is there.
        */
       const mayBePublished = async (): Promise<PublishProgress> => {
-        const part = await find();
-        if (part === "unknown") throw cannotTell();
-        if (part !== "none") return published(part);
+        const found = await find();
+        if (found === "unknown") throw cannotTell();
+        const own = which(found, false);
+        if (own === "ambiguous") throw lookalike(false);
+        if (own) return published(own);
         // The items of a carousel have expired with it, or are gone: they
         // are made anew first.
         if (images.length >= 2) {
