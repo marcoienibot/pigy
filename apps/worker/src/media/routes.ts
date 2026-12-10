@@ -2,6 +2,7 @@ import {
   idSchema,
   maxUploadChunks,
   maxWorkspaceMediaBytes,
+  maxWorkspaceVideoBytes,
   uploadChunkBytes,
   uploadChunkRange,
   uploadChunks,
@@ -47,7 +48,10 @@ import { countUploads } from "./uses.ts";
  * post, links.ts. The bucket has no address of its own.
  */
 
-/** The headers that every image is served with. */
+/**
+ * The headers that every image and every video is served with. `name` is
+ * what a browser that saves it calls the file.
+ */
 function imageHeaders(file: R2Object, name: string): Headers {
   const type = file.httpMetadata?.contentType ?? "application/octet-stream";
   return new Headers({
@@ -63,6 +67,35 @@ function imageHeaders(file: R2Object, name: string): Headers {
     "Content-Length": String(file.size),
     "Cache-Control": "no-store",
   });
+}
+
+/**
+ * The bytes that a request asks for of a file of `size` bytes with its
+ * `Range` header: one range of bytes, as a `<video>` asks, or null for
+ * the whole file, which is also the answer to a header that this does not
+ * read, as one of several ranges. "unsatisfiable" for a range that begins
+ * beyond the end. RFC 9110, section 14.
+ */
+export function rangeOf(
+  header: string | undefined,
+  size: number,
+): { offset: number; length: number } | "unsatisfiable" | null {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? "");
+  if (!match) return null;
+  const [, first = "", last = ""] = match;
+  if (first === "" && last === "") return null;
+  if (first === "") {
+    // The last bytes of the file.
+    const suffix = Number(last);
+    if (suffix === 0) return "unsatisfiable";
+    const length = Math.min(suffix, size);
+    return { offset: size - length, length };
+  }
+  const offset = Number(first);
+  if (offset >= size) return "unsatisfiable";
+  const end = last === "" ? size - 1 : Math.min(Number(last), size - 1);
+  if (end < offset) return null;
+  return { offset, length: end - offset + 1 };
 }
 
 export function mediaRoutes(dependencies: AppDependencies): Hono<AppEnv> {
@@ -141,10 +174,13 @@ export function mediaRoutes(dependencies: AppDependencies): Hono<AppEnv> {
       await counted(c);
       const { upload, held } = await uploadOf(c, workspace, mediaId);
       if (upload.uploadId !== null) return c.json(stateOf(upload));
-      // `held` counts this image too.
-      if (held > maxWorkspaceMediaBytes) {
-        const full =
-          "The workspace holds as many images as it can. Delete drafts with images that you no longer need, or wait: pigy lets go of the images of a post 30 days after it was sent.";
+      // `held` counts this file too, with the others of its kind: images
+      // and videos each have a limit of their own.
+      const video = upload.kind === "video";
+      if (held > (video ? maxWorkspaceVideoBytes : maxWorkspaceMediaBytes)) {
+        const full = video
+          ? "The workspace holds as many videos as it can. Delete drafts with videos that you no longer need, or wait: pigy lets go of the videos of a post 30 days after it was sent."
+          : "The workspace holds as many images as it can. Delete drafts with images that you no longer need, or wait: pigy lets go of the images of a post 30 days after it was sent.";
         await finishUpload(c.env.WORKSPACE, workspace, mediaId, {
           error: full,
         });
@@ -331,13 +367,48 @@ export function mediaRoutes(dependencies: AppDependencies): Hono<AppEnv> {
     async (c) => {
       const workspace = await workspaceOf(c);
       const keys = mediaKeys(workspace.id, mediaIdOf(c));
-      const file = await c.env.MEDIA.get(
-        c.req.param("file") === "original" ? keys.original : keys.thumbnail,
-      );
+      if (c.req.param("file") === "thumbnail") {
+        const file = await c.env.MEDIA.get(keys.thumbnail);
+        // A video has none.
+        if (!file) {
+          throw new HTTPException(404, { message: "There is no such image" });
+        }
+        return new Response(file.body, {
+          headers: imageHeaders(file, "image"),
+        });
+      }
+      // In ranges where it is asked for so, which is how a `<video>`
+      // plays a file that it does not fetch whole: the page plays a video
+      // from this address, with the cookie of the session, and holds no
+      // more of it than the browser asks for. An image is served the same
+      // way, and is fetched whole by the page.
+      const found = await c.env.MEDIA.head(keys.original);
+      if (!found) {
+        throw new HTTPException(404, { message: "There is no such image" });
+      }
+      const name = found.httpMetadata?.contentType?.startsWith("video/")
+        ? "video"
+        : "image";
+      const range = rangeOf(c.req.header("Range"), found.size);
+      if (range === "unsatisfiable") {
+        const headers = imageHeaders(found, name);
+        headers.delete("Content-Length");
+        headers.set("Content-Range", `bytes */${found.size}`);
+        return new Response(null, { status: 416, headers });
+      }
+      const file = await c.env.MEDIA.get(keys.original, range ? { range } : {});
       if (!file) {
         throw new HTTPException(404, { message: "There is no such image" });
       }
-      return new Response(file.body, { headers: imageHeaders(file, "image") });
+      const headers = imageHeaders(file, name);
+      headers.set("Accept-Ranges", "bytes");
+      if (!range) return new Response(file.body, { headers });
+      headers.set("Content-Length", String(range.length));
+      headers.set(
+        "Content-Range",
+        `bytes ${range.offset}-${range.offset + range.length - 1}/${file.size}`,
+      );
+      return new Response(file.body, { status: 206, headers });
     },
   );
 

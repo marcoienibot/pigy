@@ -3,10 +3,13 @@ import { env } from "cloudflare:workers";
 import {
   chunksOf,
   type ImageFacts,
+  type MutatorArgs,
   mediaFilePath,
   mediaUploadPath,
+  memoryBytes,
   type Row,
   scanImage,
+  scanVideo,
   uploadChunkRange,
   uploadChunks,
   uploadStateSchema,
@@ -59,9 +62,9 @@ export const holds = (bytes: Uint8Array, text: string) =>
   new TextDecoder("latin1").decode(bytes).includes(text);
 
 /**
- * Makes the row of an image as a device does, with what the device says
- * of the file: what it read in it, unless `says` says otherwise. Returns
- * the ID of the image.
+ * Makes the row of an image or of a video as a device does, with what the
+ * device says of the file: what it read in it, unless `says` says
+ * otherwise. Returns the ID of the image or the video.
  */
 export async function createMedia(
   client: SyncClient,
@@ -69,6 +72,22 @@ export async function createMedia(
   says: Partial<Row<"media">> = {},
 ): Promise<string> {
   const id = newId();
+  const video = await scanVideo(memoryBytes(file)).then(
+    ({ facts }) => facts,
+    () => null,
+  );
+  if (video && says.kind !== "image") {
+    client.mutate("media.create", {
+      id,
+      kind: "video",
+      name: "video",
+      ...video,
+      size: file.length,
+      ...says,
+    } as MutatorArgs<"media.create">);
+    expect(await client.confirmed()).toEqual([]);
+    return id;
+  }
   const facts = await factsOf(file).catch(() => ({
     type: "image/jpeg" as const,
     width: 10,
@@ -84,7 +103,7 @@ export async function createMedia(
     animated: facts.animated,
     size: file.length,
     ...says,
-  });
+  } as MutatorArgs<"media.create">);
   expect(await client.confirmed()).toEqual([]);
   return id;
 }

@@ -31,6 +31,7 @@ import {
   trashMs,
   unattachedMs,
   uploadLifetimeMs,
+  type VideoFacts,
 } from "@pigy/core";
 import {
   and,
@@ -398,6 +399,8 @@ export type Delivery = {
  */
 export type MediaUpload = {
   status: Row<"media">["status"];
+  /** Whether the file is an image or a video, which it is read as. */
+  kind: Row<"media">["kind"];
   /** How many bytes the device said the file has. */
   size: number;
   /** The upload in several parts as the bucket names it, once it has begun. */
@@ -407,7 +410,9 @@ export type MediaUpload = {
 };
 
 /** How an upload ended: what the server read in the bytes, or why it has none. */
-export type UploadOutcome = { facts: ImageFacts } | { error: string };
+export type UploadOutcome<Facts = ImageFacts | VideoFacts> =
+  | { facts: Facts }
+  | { error: string };
 
 /**
  * What `finishUpload` did, and the status that the row of the image has
@@ -1486,6 +1491,7 @@ export class WorkspaceStore {
     const row = this.db
       .select({
         status: media.status,
+        kind: media.kind,
         size: media.size,
         uploadId: media.uploadId,
         parts: media.uploadParts,
@@ -1497,11 +1503,13 @@ export class WorkspaceStore {
   }
 
   /**
-   * How many bytes of images the workspace holds: of those that the
-   * server has, and of those that are on their way, as their rows say.
+   * How many bytes of images, or of videos, the workspace holds: of those
+   * that the server has, and of those that are on their way, as their
+   * rows say. The two are counted apart, each against a limit of its own:
+   * a few videos would leave no room for images otherwise.
    */
-  get mediaBytes(): number {
-    return heldBytes(this.db);
+  mediaBytes(kind: Row<"media">["kind"]): number {
+    return heldBytes(this.db, kind);
   }
 
   /**
@@ -2752,7 +2760,7 @@ export class WorkspaceStore {
           ) {
             throw new Refused({
               code: "too_many_uploads",
-              message: `At most ${maxUploading} images can be on their way at a time, including uploads through the API. Wait for the uploads to finish`,
+              message: `At most ${maxUploading} files can be on their way at a time, including uploads through the API. Wait for the uploads to finish`,
             });
           }
         });

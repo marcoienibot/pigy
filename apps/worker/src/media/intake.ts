@@ -1,10 +1,15 @@
 import {
   chunksOf,
   cleanImage,
+  cleanVideo,
   type ImageFacts,
   ImageRefused,
   scanImage,
+  scanVideo,
   uploadChunkBytes,
+  type VideoBytes,
+  VideoRefused,
+  type VideoScan,
 } from "@pigy/core";
 import { log } from "../log.ts";
 import type { MediaUpload, UploadOutcome } from "../workspace/store.ts";
@@ -26,6 +31,9 @@ import { type ImageTransformer, makeThumbnail } from "./transform.ts";
  *
  * The file is read from the bucket as a stream, twice, and written back as
  * one. It is never in memory as a whole: only the small picture is.
+ *
+ * A video is read as what its row says it is, by `scanVideo` and
+ * `cleanVideo` in place of the two of an image: see `takeInVideo`.
  *
  * It fails, for the caller to try again, when the bucket fails. A second
  * try finds the parts put together already and goes on from there. So
@@ -53,6 +61,9 @@ export async function takeIn(
       if (!(await bucket.head(keys.upload))) throw error;
     }
   }
+  if (upload.kind === "video") {
+    return takeInVideo(bucket, keys, upload.size);
+  }
   return readIn(bucket, transformer, workspaceId, mediaId, upload.size);
 }
 
@@ -68,7 +79,7 @@ export async function readIn(
   workspaceId: string,
   mediaId: string,
   size: number,
-): Promise<UploadOutcome> {
+): Promise<UploadOutcome<ImageFacts>> {
   const keys = mediaKeys(workspaceId, mediaId);
   const refused = async (error: string): Promise<UploadOutcome> => ({
     error,
@@ -139,6 +150,64 @@ export async function readIn(
     httpMetadata: { contentType: thumbnail.facts.type },
   });
   return { facts };
+}
+
+/**
+ * Takes in a video whose parts the bucket has put together under
+ * `keys.upload`: reads what it is, `scanVideo`, with reads of ranges of
+ * the object, since a phone writes the header of a movie at the end of
+ * the file, behind the frames, and writes the copy that pigy keeps as
+ * the file is read as a stream, `cleanVideo`: with what a camera wrote
+ * next to the frames made blank, every byte where it was. Nothing is
+ * decoded, and no small picture is made: what makes pictures of images
+ * reads no video, and a screen shows a video by its length.
+ */
+async function takeInVideo(
+  bucket: R2Bucket,
+  keys: ReturnType<typeof mediaKeys>,
+  size: number,
+): Promise<UploadOutcome> {
+  const head = await bucket.head(keys.upload);
+  if (!head) throw new Error("The upload is not in the bucket");
+  if (head.size !== size) {
+    return { error: "The file is not as long as the device said." };
+  }
+  const file: VideoBytes = {
+    size,
+    async read(offset, length) {
+      const range = await bucket.get(keys.upload, {
+        range: { offset, length: Math.min(length, size - offset) },
+      });
+      if (!range) throw new Error("The upload is not in the bucket");
+      return new Uint8Array(await range.arrayBuffer());
+    },
+  };
+  let scan: VideoScan;
+  try {
+    scan = await scanVideo(file);
+  } catch (error) {
+    if (error instanceof VideoRefused) return { error: error.message };
+    throw error;
+  }
+  const { readable, writable } = new FixedLengthStream(scan.facts.size);
+  const stored = bucket.put(keys.original, readable, {
+    httpMetadata: { contentType: scan.facts.type },
+  });
+  const writer = writable.getWriter();
+  try {
+    const whole = await bucket.get(keys.upload);
+    if (!whole) throw new Error("The upload is not in the bucket");
+    await cleanVideo(chunksOf(whole.body), scan, async (piece) => {
+      await writer.write(piece);
+    });
+    await writer.close();
+    await stored;
+  } catch (error) {
+    await writer.abort(error).catch(() => {});
+    await stored.catch(() => {});
+    throw error;
+  }
+  return { facts: scan.facts };
 }
 
 /**

@@ -657,8 +657,9 @@ export function workspaceObject(
     }
 
     /**
-     * How far the upload of an image has come, with how many bytes of
-     * images the workspace holds, or null if there is no such image.
+     * How far the upload of an image or a video has come, with how many
+     * bytes of its kind the workspace holds, or null if there is no such
+     * file.
      * Returns nothing if `workspace` is not the one that the object
      * holds.
      */
@@ -670,7 +671,9 @@ export function workspaceObject(
         return undefined;
       }
       const upload = this.#store.mediaUpload(mediaId);
-      return upload ? { upload, held: this.#store.mediaBytes } : null;
+      return upload
+        ? { upload, held: this.#store.mediaBytes(upload.kind) }
+        : null;
     }
 
     /**

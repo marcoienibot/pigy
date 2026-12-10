@@ -590,7 +590,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
    */
   const makeImages = (taken: TakenImage[]) => {
     const adds = taken.reduce((bytes, { facts }) => bytes + facts.size, 0);
-    if (adds > 0 && heldBytes(db) + adds > maxWorkspaceMediaBytes) {
+    if (adds > 0 && heldBytes(db, "image") + adds > maxWorkspaceMediaBytes) {
       throw new ApiRefusal(
         413,
         "The workspace holds as many images as it can. Delete drafts with images that you no longer need, or wait: pigy lets go of the images of a post 30 days after it was sent.",
@@ -1193,15 +1193,22 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
 type Image = { mediaId: string; alt: string };
 
 /**
- * How many bytes of images the workspace holds: of those that the server
- * has, and of those that are on their way, as their rows say. What the
- * store counts, `mediaBytes`, against `maxWorkspaceMediaBytes`.
+ * Count stored and pending files against the limit for their kind.
  */
-export function heldBytes(db: DrizzleSqliteDODatabase): number {
+export function heldBytes(
+  db: DrizzleSqliteDODatabase,
+  kind: Row<"media">["kind"],
+): number {
   const held = db
     .select({ bytes: sql<number>`coalesce(sum(${media.size}), 0)` })
     .from(media)
-    .where(and(ne(media.status, "failed"), isNull(media.originalGoneAt)))
+    .where(
+      and(
+        eq(media.kind, kind),
+        ne(media.status, "failed"),
+        isNull(media.originalGoneAt),
+      ),
+    )
     .get();
   return held?.bytes ?? 0;
 }
