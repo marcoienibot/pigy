@@ -1,8 +1,12 @@
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import {
+  env,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
 import { haltedMessage, syncCloseCodes, uploadChunks } from "@pigy/core";
 import { feed } from "@pigy/simulators/world";
 import { eq } from "drizzle-orm";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   allowedEmails,
   workspaces as workspaceTable,
@@ -837,6 +841,27 @@ it("takes up no post that comes due while the stats of a delivery are read, when
     held_at: null,
   });
   expect(await frozenInObject(live)).not.toBeNull();
+});
+
+it("reads in D1 whether the workspace is frozen before a call of the public API that writes, and not before one that reads", async () => {
+  const { test, browser, workspaces } = await started();
+  const api = apiClient(test, (await makeKey(browser, workspaces.live)).secret);
+  const prepare = vi.spyOn(env.DB, "prepare");
+  onTestFinished(() => prepare.mockRestore());
+  /** How often the object of a workspace has asked D1 whether it is frozen. */
+  const freezeReads = () =>
+    prepare.mock.calls.filter(
+      ([sql]) => sql.startsWith("select") && sql.includes('"frozen_at"'),
+    ).length;
+
+  // A read changes nothing, and takes up no post that is due: what D1
+  // says is of no use to it.
+  await api.ok("/posts");
+  expect(freezeReads()).toBe(0);
+  // A write takes up the posts that are due, which a frozen workspace
+  // does not.
+  await api.create({ text: "A draft", saveToDraft: true });
+  expect(freezeReads()).toBe(1);
 });
 
 it("opens no socket for a session that was found good before the workspace was frozen", async () => {

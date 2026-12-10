@@ -31,7 +31,7 @@ import {
 } from "../publish/delivery.ts";
 import { vapidKeyOf, vapidKeyWithoutRequest } from "../push/keys.ts";
 import { pushToDevices } from "../push/notify.ts";
-import type { ApiAnswer, ApiCall } from "./api.ts";
+import { type ApiAnswer, type ApiCall, writes } from "./api.ts";
 import {
   type RenewalDependencies,
   renewAccess,
@@ -538,9 +538,10 @@ export function workspaceObject(
       if (!this.#store.bind(workspaceIdentitySchema.parse(workspace))) {
         return undefined;
       }
-      // Whether it is frozen, first: a mutation takes up the posts that
-      // are due, which a frozen workspace does not.
-      await this.#frozen();
+      // Whether it is frozen, first, for a call that writes: a mutation
+      // takes up the posts that are due, which a frozen workspace does
+      // not. A read runs none, and D1 is not asked for it.
+      if (writes(call)) await this.#frozen();
       const from = this.#store.seq;
       try {
         return this.#store.api(

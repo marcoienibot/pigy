@@ -73,6 +73,28 @@ export type ApiCall =
   | { op: "putPostingSchedule"; body: PutPostingScheduleRequest };
 
 /**
+ * Whether a call of each kind writes. A read runs no mutation, and so
+ * takes up no scheduled post that is due: the object of the workspace asks
+ * D1 whether it is frozen before a write alone, `api` of object.ts.
+ */
+const callWrites: Record<ApiCall["op"], boolean> = {
+  listChannels: false,
+  getChannel: false,
+  listPosts: false,
+  getPost: false,
+  getPostTarget: false,
+  createPost: true,
+  updatePost: true,
+  deletePost: true,
+  movePost: true,
+  getPostingSchedule: false,
+  putPostingSchedule: true,
+};
+
+/** Whether `call` writes: see `callWrites`. */
+export const writes = (call: ApiCall): boolean => callWrites[call.op];
+
+/**
  * How a call ended: the status, and the body of a success or the refusal.
  * `replayed` says that the call was not carried out now: it came with a
  * key that it had come with before, and this is what is said of it today.
