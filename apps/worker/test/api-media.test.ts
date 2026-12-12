@@ -21,6 +21,7 @@ import {
   scanVideo,
   syncCloseCodes,
   unattachedMs,
+  uploadChunkBytes,
   uploadRequestsPerMinute,
 } from "@pigy/core";
 import {
@@ -34,7 +35,7 @@ import {
   maxApiAnswerTextLength,
   maxApiUploadBytes,
 } from "@pigy/core/api";
-import { be, pngFile, videoFile } from "@pigy/core/test-images";
+import { be, box, fourCc, pngFile, videoFile } from "@pigy/core/test-images";
 import { webImages } from "@pigy/simulators/web";
 import { feed } from "@pigy/simulators/world";
 import { drizzle } from "drizzle-orm/d1";
@@ -122,6 +123,8 @@ const upload = (
     body: file,
     headers: { "Content-Type": "image/jpeg", ...headers },
   } as Parameters<ApiClient["call"]>[1]);
+
+const uploadFormats = /JPEG, PNG, WebP or GIF image.*MP4 or QuickTime video/;
 
 function imageId(asset: ApiAsset | undefined): string {
   if (!asset || !("image" in asset)) throw new Error("Expected an image");
@@ -388,7 +391,10 @@ describe.each(["live", "sandbox"] as const)(
       const { test, workspace, api, secret } = await ready(environment);
       const text = await upload(api, new TextEncoder().encode("Hello"));
       expect(text.status).toBe(400);
-      expect(await text.json()).toMatchObject({ error: "InvalidInputError" });
+      expect(await text.json()).toMatchObject({
+        error: "InvalidInputError",
+        message: expect.stringMatching(uploadFormats),
+      });
       const empty = await upload(api, new Uint8Array(0));
       expect(empty.status).toBe(400);
 
@@ -400,15 +406,18 @@ describe.each(["live", "sandbox"] as const)(
       // A raw upload can be a larger video. The JPEG prefix keeps an
       // image with no declared length to the original 20 MiB.
       const prefix = await photo();
-      let sent = 0;
+      let sent = prefix.length;
       const endless = await test.browser().send(
         new Request("https://pigy.test/api/v1/media", {
           method: "POST",
           headers: { Authorization: `Bearer ${secret}` },
           body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(prefix.subarray(0, 2));
+              controller.enqueue(prefix.subarray(2));
+            },
             pull(controller) {
               const bytes = new Uint8Array(1024 * 1024);
-              if (!sent) bytes.set(prefix);
               sent += bytes.length;
               controller.enqueue(bytes);
             },
@@ -760,6 +769,22 @@ it.each(["ready", "uploading"] as const)(
         400,
       ),
     ).toMatchObject({ field: "assets.0.video.mediaId" });
+  },
+);
+
+it.each(["heic", "avif"])(
+  "names both kinds of upload when the file has the %s brand",
+  async (brand) => {
+    const { api, workspace } = await ready("live");
+    // Only the video scanner can tell what the brands in an ftyp box mean.
+    const file = box("ftyp", fourCc(brand), be(0, 4), fourCc("mif1"));
+    const response = await upload(api, file);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      message: expect.stringMatching(uploadFormats),
+    });
+    expect(await kept(workspace)).toEqual([]);
+    expect(await intakes(workspace)).toEqual([]);
   },
 );
 
@@ -1141,23 +1166,26 @@ it("requires the requested kind, including when a URL is named twice", async () 
   );
   expect(refused.field).toBe("metadata.thread.0.assets.0.video.url");
   expect(requests).toBe(0);
-  await refusedImage(api, url);
-  expect(
-    (
-      await api.refused(
-        "/posts",
-        {
-          method: "POST",
-          json: {
-            text: "Movie",
-            saveToDraft: true,
-            assets: [{ video: { url: sandboxImage } }],
-          },
-        },
-        400,
-      )
-    ).field,
-  ).toBe("assets.0.video.url");
+  expect(await refusedImage(api, url)).toBe(
+    "The file is not an image that pigy takes: JPEG, PNG, WebP or GIF.",
+  );
+  const wrongVideo = await api.refused(
+    "/posts",
+    {
+      method: "POST",
+      json: {
+        text: "Movie",
+        saveToDraft: true,
+        assets: [{ video: { url: sandboxImage } }],
+      },
+    },
+    400,
+  );
+  expect(wrongVideo).toMatchObject({
+    field: "assets.0.video.url",
+    message:
+      "assets.0.video.url: The file is not a video that pigy takes: MP4 or QuickTime.",
+  });
   expect(await rowsOf(browser, workspace)).toEqual({
     media: [],
     partMedia: [],
@@ -2230,12 +2258,20 @@ describe("what a request leaves in the bucket", () => {
    * The uploads in several parts that the bucket begins, and whether the
    * bucket still has one and bills its parts. With `aborts: false` the
    * request cannot drop the parts itself, as one that the runtime ended
-   * before it got to that.
+   * before it got to that. For a large stream that will never complete,
+   * count the parts without making the local bucket store all the bytes.
    */
-  function watchUploads({ aborts = true }: { aborts?: boolean | Error } = {}) {
+  function watchUploads({
+    aborts = true,
+    discardParts = false,
+  }: {
+    aborts?: boolean | Error;
+    discardParts?: boolean;
+  } = {}) {
     const bucket = Object.getPrototypeOf(env.MEDIA) as R2Bucket;
     const create = bucket.createMultipartUpload;
     const begun: R2MultipartUpload[] = [];
+    const parts: number[] = [];
     const spy = vi
       .spyOn(bucket, "createMultipartUpload")
       .mockImplementation(async function (this: R2Bucket, key, options) {
@@ -2244,7 +2280,11 @@ describe("what a request leaves in the bucket", () => {
         return {
           key: upload.key,
           uploadId: upload.uploadId,
-          uploadPart: (...args) => upload.uploadPart(...args),
+          uploadPart: async (partNumber, bytes) => {
+            parts.push(partNumber);
+            if (discardParts) return { partNumber, etag: String(partNumber) };
+            return upload.uploadPart(partNumber, bytes);
+          },
           complete: (...args) => upload.complete(...args),
           abort: async () => {
             if (aborts instanceof Error) throw aborts;
@@ -2268,7 +2308,19 @@ describe("what a request leaves in the bucket", () => {
         return false;
       }
     };
-    return { begun, billed };
+    const expectAborted = async (test: TestSetup, workspace: string) => {
+      expect(await billed()).toBe(false);
+      expect(await kept(workspace)).toEqual([]);
+      // Even a successful abort leaves the upload ID for the alarm to
+      // check, without holding a place.
+      expect(await intakes(workspace)).toMatchObject([
+        { upload_id: begun[0]?.uploadId, swept_at: expect.any(Number) },
+      ]);
+      test.advance(intakeLifetimeMs);
+      await look(workspace);
+      expect(await intakes(workspace)).toEqual([]);
+    };
+    return { begun, billed, parts, expectAborted };
   }
 
   /**
@@ -2283,6 +2335,7 @@ describe("what a request leaves in the bucket", () => {
     });
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
+        controller.enqueue(videoFile());
         controller.enqueue(new Uint8Array(6 * 1024 * 1024));
       },
       async pull(controller) {
@@ -2301,28 +2354,86 @@ describe("what a request leaves in the bucket", () => {
       duplex: "half",
     } as RequestInit);
 
-  it("charges the extra chunks of a video without a length and reads a split header", async () => {
+  it("stops at an unknown split header before writing any part of a large upload", async () => {
     const { test, secret, workspace } = await ready("live");
-    const clip = videoFile();
-    // A free box is padding. Stream one MiB at a time to take a valid
-    // file just beyond the image allowance without buffering it here.
-    const padding = new Uint8Array(1024 * 1024);
+    const { begun } = watchUploads();
+    const bucket = Object.getPrototypeOf(env.MEDIA) as R2Bucket;
+    const writes = vi.spyOn(bucket, "put");
+    onTestFinished(() => writes.mockRestore());
+    const piece = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const canceled = vi.fn();
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(clip.subarray(0, 3));
-        controller.enqueue(clip.subarray(3));
-        controller.enqueue(be(maxImageBytes + 8, 4));
-        controller.enqueue(new TextEncoder().encode("free"));
-        for (let i = 0; i < 20; i++) controller.enqueue(padding);
-        controller.close();
+        controller.enqueue(piece.subarray(0, 6));
+        controller.enqueue(piece.subarray(6, 12));
       },
+      pull(controller) {
+        if (sent === 6) return controller.close();
+        sent++;
+        controller.enqueue(piece);
+      },
+      cancel: canceled,
     });
+    const response = await test.browser().send(uploadRequest(secret, body));
+    expect(response.status).toBe(400);
+    expect(begun).toHaveLength(0);
+    expect(writes).not.toHaveBeenCalled();
+    // The stream can pull one piece ahead of the reader.
+    expect(sent).toBeLessThanOrEqual(1);
+    expect(canceled).toHaveBeenCalledOnce();
+    expect(await response.json()).toMatchObject({
+      message: expect.stringMatching(uploadFormats),
+    });
+    expect(await intakes(workspace)).toEqual([]);
+    expect(await kept(workspace)).toEqual([]);
+  });
+
+  /** A multipart video padded with a free box to `size`, reusing one buffer. */
+  function paddedVideo(size: number) {
+    const clip = videoFile();
+    const padding = new Uint8Array(uploadChunkBytes);
+    const canceled = vi.fn();
+    let sent = padding.length;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          // Even the four letters of the file type box can arrive apart.
+          controller.enqueue(clip.subarray(0, 6));
+          controller.enqueue(clip.subarray(6));
+          controller.enqueue(be(size - clip.length, 4));
+          controller.enqueue(fourCc("free"));
+          // Finish the first part so each pull starts a new one.
+          controller.enqueue(padding.subarray(clip.length + 8));
+        },
+        pull(controller) {
+          if (sent === size) return controller.close();
+          // Give the last byte separately to exercise the exact limit.
+          const remaining = size - sent;
+          const piece = padding.subarray(
+            0,
+            remaining === 1 ? 1 : remaining - 1,
+          );
+          sent += piece.length;
+          controller.enqueue(piece);
+        },
+        cancel: canceled,
+      },
+      // No read ahead: a refusal at the last byte must cancel before EOF.
+      { highWaterMark: 0 },
+    );
+    return { body, canceled, sent: () => sent };
+  }
+
+  it("charges the extra chunks of a video without a length and reads a split header", async () => {
+    const { test, secret, workspace } = await ready("live");
+    const { body } = paddedVideo(maxImageBytes + 1);
     const answer = await test.browser().send(uploadRequest(secret, body));
     expect(answer.status).toBe(201);
     const media = apiMediaSchema.parse(await answer.json());
     expect(media).toMatchObject({
       type: "video/mp4",
-      size: clip.length + maxImageBytes + 8,
+      size: maxImageBytes + 1,
     });
     expect(
       await drizzle(env.DB)
@@ -2333,40 +2444,93 @@ describe("what a request leaves in the bucket", () => {
     expect(await intakes(workspace)).toEqual([]);
   });
 
-  it("abandons a video if the client leaves while the bucket takes the file", async () => {
-    const { test, workspace, secret, browser } = await ready("live");
-    const gone = new AbortController();
-    const bucket = Object.getPrototypeOf(env.MEDIA) as R2Bucket;
-    const put = bucket.put;
-    const interrupted = vi
-      .spyOn(bucket, "put")
-      .mockImplementationOnce(async function (
-        this: R2Bucket,
-        key,
-        body,
-        options,
-      ) {
-        const result = await put.call(this, key, body, options);
-        gone.abort();
-        return result;
+  it.each(["missing", "understated"])(
+    "stops a video at byte 100,000,001 when Content-Length is %s",
+    async (length) => {
+      const { test, secret, workspace } = await ready("live");
+      const { parts, expectAborted } = watchUploads({ discardParts: true });
+      const { body, canceled, sent } = paddedVideo(100_000_001);
+      const request = uploadRequest(secret, body);
+      if (length === "understated") request.headers.set("Content-Length", "1");
+      const response = await test.browser().send(request);
+      expect(response.status).toBe(413);
+      expect(await response.json()).toMatchObject({
+        message: expect.stringContaining("100 MB"),
       });
-    onTestFinished(() => interrupted.mockRestore());
-    const response = await test.browser().send(
-      new Request("https://pigy.test/api/v1/media", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${secret}` },
-        body: videoFile() as Uint8Array<ArrayBuffer>,
-        signal: gone.signal,
-      }),
-    );
-    expect(response.status).toBe(408);
-    expect(await kept(workspace)).toEqual([]);
-    expect(await intakes(workspace)).toEqual([]);
-    expect(await rowsOf(browser, workspace)).toEqual({
-      media: [],
-      partMedia: [],
-    });
+      expect(sent()).toBe(100_000_001);
+      expect(canceled).toHaveBeenCalledOnce();
+      // Only the full 5 MiB parts went out.
+      expect(parts).toHaveLength(19);
+      await expectAborted(test, workspace);
+    },
+  );
+
+  it("refuses a later video chunk before writing it when the upload allowance runs out", async () => {
+    const { api, test, secret, workspace } = await ready("live");
+    const { id: owner } = (await api.ok("/account")) as { id: string };
+    // The declared length costs three requests. A second part would be
+    // a fourth, beyond the allowance of this minute.
+    await drizzle(env.DB)
+      .insert(uploadUses)
+      .values({
+        userId: owner,
+        windowStart: Math.floor(test.clock.time.getTime() / 60_000) * 60_000,
+        count: uploadRequestsPerMinute - 3,
+      });
+    const { parts, expectAborted } = watchUploads();
+    const { body, canceled, sent } = paddedVideo(3 * uploadChunkBytes);
+    const request = uploadRequest(secret, body);
+    request.headers.set("Content-Length", String(uploadChunkBytes));
+    const response = await test.browser().send(request);
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Retry-After")).toBe("60");
+    expect(await response.json()).toMatchObject({ error: "LimitReachedError" });
+    expect(parts).toEqual([1]);
+    expect(sent()).toBe(2 * uploadChunkBytes);
+    expect(canceled).toHaveBeenCalledOnce();
+    await expectAborted(test, workspace);
   });
+
+  it.each(["upload", "original"])(
+    "abandons a video if the client leaves just after the bucket stores /%s",
+    async (which) => {
+      const { test, workspace, secret, browser } = await ready("live");
+      const gone = new AbortController();
+      const bucket = Object.getPrototypeOf(env.MEDIA) as R2Bucket;
+      const put = bucket.put;
+      const interrupted = vi
+        .spyOn(bucket, "put")
+        .mockImplementation(async function (
+          this: R2Bucket,
+          key,
+          body,
+          options,
+        ) {
+          const result = await put.call(this, key, body, options);
+          if (key.endsWith(`/${which}`)) gone.abort();
+          return result;
+        });
+      onTestFinished(() => interrupted.mockRestore());
+      const commit = vi.spyOn(WorkspaceStore.prototype, "api");
+      onTestFinished(() => commit.mockRestore());
+      const response = await test.browser().send(
+        new Request("https://pigy.test/api/v1/media", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${secret}` },
+          body: videoFile() as Uint8Array<ArrayBuffer>,
+          signal: gone.signal,
+        }),
+      );
+      expect(response.status).toBe(408);
+      expect(commit).not.toHaveBeenCalled();
+      expect(await kept(workspace)).toEqual([]);
+      expect(await intakes(workspace)).toEqual([]);
+      expect(await rowsOf(browser, workspace)).toEqual({
+        media: [],
+        partMedia: [],
+      });
+    },
+  );
 
   it("counts a file of unknown length and each image URL as a 20 MiB image", async () => {
     const { test, api, secret } = await ready("live");
@@ -2550,7 +2714,7 @@ describe("what a request leaves in the bucket", () => {
       new Request("https://pigy.test/api/v1/media", {
         method: "POST",
         headers: { Authorization: `Bearer ${secret}` },
-        body: new Uint8Array([1]),
+        body: videoFile() as Uint8Array<ArrayBuffer>,
         signal: gone.signal,
       }),
     );
@@ -2568,7 +2732,8 @@ describe("what a request leaves in the bucket", () => {
       .mockRejectedValueOnce(new Error("Bucket unavailable"));
     onTestFinished(() => deletion.mockRestore());
     const errors = expectErrors();
-    await upload(api, new Uint8Array([1]));
+    // A truncated ftyp box makes it into the bucket before the scan fails.
+    expect((await upload(api, videoFile().subarray(0, 16))).status).toBe(400);
     await Promise.all(test.keptAlive);
     expect(saidBy(errors)).toHaveLength(1);
     expect(await kept(workspace)).toHaveLength(1);

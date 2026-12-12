@@ -146,6 +146,16 @@ export const uploadTooLarge = `Send at most ${maxApiUploadBytes / 1_000_000} MB 
 
 type Kind = "image" | "video";
 
+const unknownFile =
+  "Send a JPEG, PNG, WebP or GIF image, or an MP4 or QuickTime video.";
+
+/** Only the full video scanner can tell an MP4 from another ftyp file. */
+function uploadKind(head: Uint8Array): Kind {
+  if (imageTypeOf(head)) return "image";
+  if (String.fromCharCode(...head.subarray(4, 8)) === "ftyp") return "video";
+  throw new FileRefused(unknownFile);
+}
+
 /**
  * Takes in the file that `feed` hands over, a piece at a time, as the
  * file `id` of the workspace, which the workspace has been told of with
@@ -174,9 +184,8 @@ export async function takeFile(
       }
     },
   );
-  // A URL names the scanner to use. For a raw upload choose it from
-  // the same prefix as the editor, even across a split first header.
-  // The chosen scanner still has to verify the whole file in the bucket.
+  // A URL names the scanner to use. For a raw upload collect the prefix
+  // across reads and refuse an unknown file before writing any part.
   const head = new Uint8Array(imageHeaderBytes);
   let kind = expected;
   let received = 0;
@@ -186,7 +195,7 @@ export async function takeFile(
       if (!kind) {
         head.set(piece.subarray(0, head.length - received), received);
         if (received + piece.byteLength >= head.length) {
-          kind = imageTypeOf(head) ? "image" : "video";
+          kind = uploadKind(head);
         }
       }
       received += piece.byteLength;
@@ -199,6 +208,10 @@ export async function takeFile(
       if (!(await writer.write(piece)))
         throw new FileRefused(uploadTooLarge, 413);
     });
+    if (received === 0) {
+      throw new FileRefused("The body is empty. Send an image or a video.");
+    }
+    if (!kind) throw new FileRefused(unknownFile);
     // Before close the only bytes in the bucket are multipart parts.
     intake.started.add(id);
     size = await writer.close();
@@ -224,18 +237,24 @@ export async function takeFile(
     throw error;
   }
   if (intake.signal.aborted) throw interrupted();
-  if (size === 0) {
-    throw new FileRefused("The body is empty. Send an image or a video.");
-  }
   const outcome = await readIn(
     bucket,
     transformer,
     workspaceId,
     id,
     size,
-    kind ?? "image",
+    kind,
   );
-  if ("error" in outcome) throw new FileRefused(outcome.error);
+  if ("error" in outcome) {
+    // HEIC and AVIF also begin with ftyp. Only a URL promised a video.
+    if (
+      !expected &&
+      (outcome.code === "not_a_video" || outcome.code === "not_an_image")
+    ) {
+      throw new FileRefused(unknownFile);
+    }
+    throw new FileRefused(outcome.error);
+  }
   // No row needs the raw file. Remove it while the intake record
   // still covers a failed deletion, even if the workspace never replies.
   await bucket.delete(mediaKeys(workspaceId, id).upload);

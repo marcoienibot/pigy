@@ -3,11 +3,13 @@ import {
   cleanImage,
   cleanVideo,
   type ImageFacts,
+  type ImageRefusal,
   ImageRefused,
   scanImage,
   scanVideo,
   uploadChunkBytes,
   type VideoBytes,
+  type VideoRefusal,
   VideoRefused,
   type VideoScan,
 } from "@pigy/core";
@@ -71,6 +73,9 @@ export async function takeIn(
   );
 }
 
+/** Keep the scanner's reason so the API can distinguish an unknown format from damage. */
+type ReadOutcome = UploadOutcome & { code?: ImageRefusal | VideoRefusal };
+
 /**
  * Reads the file that the bucket has as the upload of `mediaId`, which
  * is `size` bytes long, and keeps the verified copy. This is what
@@ -84,7 +89,7 @@ export async function readIn(
   mediaId: string,
   size: number,
   kind: MediaUpload["kind"],
-): Promise<UploadOutcome> {
+): Promise<ReadOutcome> {
   const keys = mediaKeys(workspaceId, mediaId);
   if (kind === "video") return takeInVideo(bucket, keys, size);
   const whole = async () => {
@@ -101,7 +106,8 @@ export async function readIn(
     }
     facts = await scanImage(chunksOf(file.body));
   } catch (error) {
-    if (error instanceof ImageRefused) return { error: error.message };
+    if (error instanceof ImageRefused)
+      return { error: error.message, code: error.code };
     throw error;
   }
 
@@ -170,7 +176,7 @@ async function takeInVideo(
   bucket: R2Bucket,
   keys: ReturnType<typeof mediaKeys>,
   size: number,
-): Promise<UploadOutcome> {
+): Promise<ReadOutcome> {
   const head = await bucket.head(keys.upload);
   if (!head) throw new Error("The upload is not in the bucket");
   if (head.size !== size) {
@@ -190,7 +196,8 @@ async function takeInVideo(
   try {
     scan = await scanVideo(file);
   } catch (error) {
-    if (error instanceof VideoRefused) return { error: error.message };
+    if (error instanceof VideoRefused)
+      return { error: error.message, code: error.code };
     throw error;
   }
   const { readable, writable } = new FixedLengthStream(scan.facts.size);
