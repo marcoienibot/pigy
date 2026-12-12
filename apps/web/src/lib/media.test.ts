@@ -500,7 +500,7 @@ describe("videos", () => {
     });
   });
 
-  it("puts one video into a part that has nothing else, and nothing into a part with a video", async () => {
+  it("keeps a video as the only attachment in a part", async () => {
     const made: [MutatorName, Record<string, unknown>][] = [];
     const clip = videoFile({ width: 640, height: 360 });
     const refusals = await attachFiles(
@@ -530,8 +530,8 @@ describe("videos", () => {
       duration: 1000,
     });
     expect(refusals).toEqual([
-      "two.mp4 was not added: a part with a video has nothing else in it.",
-      "a.jpg was not added: a part with a video has nothing else in it.",
+      "two.mp4 was not added. This part already has a video.",
+      "a.jpg was not added. This part already has a video.",
     ]);
   });
 

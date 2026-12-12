@@ -413,7 +413,7 @@ export function PartImagesField({
         {full && (
           <span className="text-xs text-muted-foreground">
             {video
-              ? "A part with a video has nothing else in it."
+              ? "A video must be the only attachment."
               : `A part has ${maxImagesPerPart} images at most.`}
           </span>
         )}

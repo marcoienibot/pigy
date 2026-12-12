@@ -419,9 +419,7 @@ export async function attachFiles(
   for (const file of files) {
     const name = file.name || "The file";
     if (video) {
-      refusals.push(
-        `${name} was not added: a part with a video has nothing else in it.`,
-      );
+      refusals.push(`${name} was not added. This part already has a video.`);
       continue;
     }
     if (images >= maxImagesPerPart) {

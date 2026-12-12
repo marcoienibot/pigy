@@ -91,7 +91,9 @@ test("a video goes into a part of its own, is described, and goes out to a simul
   // The server reads the video again, which takes its time on a machine
   // that runs other tests.
   await expect(tile.getByRole("status")).toHaveCount(0, { timeout: 30_000 });
-  // A part with a video has nothing else in it.
+  await expect(
+    page.getByText("A video must be the only attachment."),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: "Add more" })).toBeDisabled();
   await expect(page.getByText("The video has no description.")).toBeVisible();
   await tile
@@ -169,14 +171,12 @@ test("a part takes a video or images, never both, and an account that takes no v
   await choose(page, [file("boats.png", png(64, 48)), pier()]);
   await expect(
     page.getByRole("listitem").filter({
-      hasText:
-        "boats.png was not added: a part with a video has nothing else in it.",
+      hasText: "boats.png was not added. This part already has a video.",
     }),
   ).toBeVisible();
   await expect(
     page.getByRole("listitem").filter({
-      hasText:
-        "pier.mp4 was not added: a part with a video has nothing else in it.",
+      hasText: "pier.mp4 was not added. This part already has a video.",
     }),
   ).toBeVisible();
   await expect(videoOf(page).getByRole("listitem")).toHaveCount(1);
