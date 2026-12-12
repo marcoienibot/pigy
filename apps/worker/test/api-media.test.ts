@@ -817,7 +817,19 @@ it("fetches a video once for a thread and its override, even on a repeat after t
     saveToDraft: true,
     assets,
     metadata: {
-      thread: [{ text: "Two", assets }],
+      thread: [
+        {
+          text: "Two",
+          assets: [
+            {
+              video: {
+                url: "https://IMAGES.example.com:443/photo.jpg?token=short-lived#t=10",
+                metadata: { altText: "A ferry" },
+              },
+            },
+          ],
+        },
+      ],
       mastodon: { assets, thread: [{ text: "Three", assets }] },
     },
   };
@@ -826,6 +838,11 @@ it("fetches a video once for a thread and its override, even on a repeat after t
   expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
   expect(await replay.json()).toEqual(made);
   expect(requests).toBe(1);
+  // A fragment, host casing and the default port change no bytes
+  // requested. The upload allowance is charged once, even on a replay.
+  expect(
+    await drizzle(env.DB).select({ count: uploadUses.count }).from(uploadUses),
+  ).toEqual([{ count: 105 }]);
   const rows = await rowsOf(browser, workspace);
   expect(rows.media).toMatchObject([
     { kind: "video", status: "ready", type: "video/mp4" },
@@ -970,7 +987,7 @@ it("requires the requested kind, including when a URL is named twice", async () 
     }),
   });
   const image = { image: { url } };
-  const video = { video: { url } };
+  const video = { video: { url: `${url}#t=10` } };
   const refused = await api.refused(
     "/posts",
     {

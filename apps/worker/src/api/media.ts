@@ -287,7 +287,11 @@ export function addressesOf(
       const { url } = file;
       if (url === undefined) return;
       const field = `${base}.${index}.${kind}.url`;
-      let address = found.get(url);
+      // Count the initial request as fetchAsset sends it, including
+      // the query but without the fragment. Leave invalid addresses
+      // for takeAddresses, after the replay check.
+      const initial = askableUrl(url) ?? url;
+      let address = found.get(initial);
       if (address && address.kind !== kind) {
         throw new InvalidField(
           field,
@@ -306,7 +310,7 @@ export function addressesOf(
           );
         }
         address = { field, url, kind, id: uuidv7(now) };
-        found.set(url, address);
+        found.set(initial, address);
       }
       delete file.url;
       file.mediaId = address.id;
