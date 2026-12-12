@@ -732,6 +732,11 @@ it("leaves the small picture of an image whose bytes it let go of alone, look af
   test.advance(originalLifetimeMs / 2);
   expect((await browser.fetch("/api/workspaces")).status).toBe(200);
   test.advance(originalLifetimeMs / 2 + 1000);
+  // The first stats read can still be in the alarm that ran when
+  // the post went out. Until it reschedules, there is no alarm to run.
+  await runInDurableObject(objectOf(workspaceId), (_, state) => {
+    vi.spyOn(state.storage, "getAlarm").mockResolvedValueOnce(null);
+  });
   await look(workspaceId);
   expect(await kept(workspaceId)).toEqual([`${image.id}/thumbnail`]);
 

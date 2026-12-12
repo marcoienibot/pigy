@@ -12,9 +12,9 @@ import {
   uploadStateSchema,
 } from "@pigy/core";
 import { joined, pngFile } from "@pigy/core/test-images";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import type { Browser } from "./helpers.ts";
-import { follow } from "./publishing.ts";
+import { follow, patience } from "./publishing.ts";
 import { newId, objectOf, type SyncClient } from "./sync-client.ts";
 
 /**
@@ -192,5 +192,10 @@ export async function kept(workspaceId: string): Promise<string[]> {
 
 /** Runs the alarm of a workspace now. */
 export async function look(workspaceId: string): Promise<void> {
-  await runDurableObjectAlarm(objectOf(workspaceId));
+  // An earlier alarm can still be reading stats. Wait for it to set
+  // the next alarm. Once an alarm has run, never run it a second time.
+  await vi.waitUntil(
+    () => runDurableObjectAlarm(objectOf(workspaceId)),
+    patience,
+  );
 }
