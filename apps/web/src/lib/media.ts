@@ -277,8 +277,7 @@ export async function readFile(
 
 const notAnImage = "is not a JPEG, PNG, WebP or GIF image";
 
-/** The share target takes only images, even when a video has an image name. */
-export async function readImage(
+async function readImage(
   file: Blob,
 ): Promise<{ facts: ImageFacts } | { refused: string }> {
   try {
@@ -359,22 +358,17 @@ type Mutate = <Name extends MutatorName>(
   args: MutatorArgs<Name>,
 ) => void;
 
+/** A checked file. A share can show it before making any change. */
+export type CheckedFile = { file: File; facts: ImageFacts | VideoFacts };
+
 /**
- * Puts `files` into the part `partId`, which has `has` in it: makes the
- * row of each with what the device reads in it, puts it into the part,
- * and hands the file to the uploads of the tab. Returns what to tell the
- * person of the files that were not taken, one line for each.
- *
- * A part has images, up to `maxImagesPerPart`, or one video and nothing
- * else: no network takes both in a post.
+ * Check the files in order, for the editor and the share screen. The
+ * first accepted file decides whether this part takes images or a video.
  */
-export async function attachFiles(
+export async function checkFiles(
   files: readonly File[],
-  partId: string,
   has: readonly PartImage[],
-  workspaceId: string,
-  mutate: Mutate,
-  uploads: Uploads,
+  accept: (file: CheckedFile) => void | Promise<void>,
 ): Promise<string[]> {
   const refusals: string[] = [];
   let images = has.filter((image) => !isVideo(image)).length;
@@ -396,8 +390,6 @@ export async function attachFiles(
       refusals.push(`${name} ${read.refused}.`);
       continue;
     }
-    const mediaId = uuidv7(new Date());
-    const fileName = file.name.slice(0, rowLimits.nameLength);
     if ("video" in read) {
       if (images > 0) {
         refusals.push(
@@ -406,34 +398,46 @@ export async function attachFiles(
         continue;
       }
       video = true;
-      mutate("media.create", {
-        id: mediaId,
-        kind: "video",
-        name: fileName,
-        ...read.video,
-      });
+      await accept({ file, facts: read.video });
     } else {
       images += 1;
-      const { type, width, height, animated } = read.facts;
-      mutate("media.create", {
-        id: mediaId,
-        name: fileName,
-        type,
-        size: file.size,
-        width,
-        height,
-        animated,
-      });
+      await accept({ file, facts: read.facts });
     }
-    mutate("media.attach", {
-      id: uuidv7(new Date()),
-      partId,
-      mediaId,
-      alt: "",
-    });
-    await uploads.add(workspaceId, mediaId, file);
   }
   return refusals;
+}
+
+/** Start the same local upload from an editor selection or a saved share. */
+export async function attachCheckedFile(
+  { file, facts }: CheckedFile,
+  partId: string,
+  workspaceId: string,
+  mutate: Mutate,
+  uploads: Uploads,
+): Promise<void> {
+  const mediaId = uuidv7(new Date());
+  const name = file.name.slice(0, rowLimits.nameLength);
+  if ("duration" in facts) {
+    mutate("media.create", { id: mediaId, kind: "video", name, ...facts });
+  } else {
+    // The device sends the original. The cleaned copy can be smaller.
+    mutate("media.create", { id: mediaId, name, ...facts, size: file.size });
+  }
+  mutate("media.attach", { id: uuidv7(new Date()), partId, mediaId, alt: "" });
+  await uploads.add(workspaceId, mediaId, file);
+}
+
+export function attachFiles(
+  files: readonly File[],
+  partId: string,
+  has: readonly PartImage[],
+  workspaceId: string,
+  mutate: Mutate,
+  uploads: Uploads,
+): Promise<string[]> {
+  return checkFiles(files, has, (file) =>
+    attachCheckedFile(file, partId, workspaceId, mutate, uploads),
+  );
 }
 
 /**

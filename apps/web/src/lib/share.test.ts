@@ -1,10 +1,10 @@
 import { maxPartTextLength } from "@pigy/core";
-import { videoFile } from "@pigy/core/test-images";
+import { jpegFile, videoFile } from "@pigy/core/test-images";
 import { describe, expect, it } from "vitest";
-import { readImage } from "./media.ts";
+import { checkFiles } from "./media.ts";
 import {
   sharedFrom,
-  sharedImages,
+  sharedMedia,
   sharedText,
   sharesSomething,
 } from "./share.ts";
@@ -101,44 +101,62 @@ it("reads the name of the files that the service worker keeps for a share, and a
   expect(sharesSomething(sharedFrom("text=+"))).toBe(false);
 });
 
-describe("sharedImages", () => {
-  const file = (name: string, text: string) => ({
+describe("sharedMedia", () => {
+  const file = (name: string, bytes: Uint8Array) => ({
     name,
     type: "image/png",
-    file: new Blob([text]),
+    file: new Blob([bytes as Uint8Array<ArrayBuffer>]),
   });
-  // Reads a file as the editor does: here, by what it holds.
-  const read = async (blob: Blob) =>
-    (await blob.text()) === "image"
-      ? { facts: {} }
-      : { refused: "is not a JPEG, PNG, WebP or GIF image" };
+  const image = file("photo.png", jpegFile(40, 30));
+  const clip = file("clip.png", videoFile());
 
-  it("shows the files that are images, by their bytes, and says of the others why not", async () => {
-    const { images, notes } = await sharedImages(
+  it("keeps compatible files in order and explains what it left out", async () => {
+    const { files, notes } = await sharedMedia(
       {
         id: "share",
         at: 0,
         files: [
-          file("photo.png", "image"),
-          // A page that says that it is a picture.
-          file("page.png", "<html>"),
-          file("", "nothing"),
+          image,
+          clip,
+          file("page.png", new TextEncoder().encode("<html>")),
+          image,
         ],
         left: 2,
       },
-      read,
+      checkFiles,
     );
-    expect(images.map(({ name, type }) => ({ name, type }))).toEqual([
-      { name: "photo.png", type: "image/png" },
+    expect(files.map(({ facts }) => facts.type)).toEqual([
+      "image/jpeg",
+      "image/jpeg",
     ]);
     expect(notes).toEqual([
-      "page.png is not a JPEG, PNG, WebP or GIF image.",
-      "A file is not a JPEG, PNG, WebP or GIF image.",
-      "2 more files were shared. A post takes 4 images, of 20 MB at most each.",
+      expect.stringContaining("clip.png was not added"),
+      expect.stringContaining("page.png is not a JPEG"),
+      expect.stringContaining(
+        "2 files were too large or beyond the file limit",
+      ),
     ]);
   });
 
-  it("refuses a shared video even if the sender calls it a PNG", async () => {
+  it("keeps just the first video, even with other images and videos", async () => {
+    const { files, notes } = await sharedMedia(
+      {
+        id: "share",
+        at: 0,
+        files: [clip, image, clip],
+        left: 0,
+      },
+      checkFiles,
+    );
+    expect(files).toHaveLength(1);
+    expect(files[0]?.facts.type).toBe("video/mp4");
+    expect(notes).toEqual([
+      "photo.png was not added. This part already has a video.",
+      "clip.png was not added. This part already has a video.",
+    ]);
+  });
+
+  it("recognizes a shared video even if the sender calls it a PNG", async () => {
     const file = new Blob([videoFile() as Uint8Array<ArrayBuffer>]);
     const share = {
       id: "share",
@@ -146,9 +164,14 @@ describe("sharedImages", () => {
       files: [{ file, name: "clip.png", type: "image/png" }],
       left: 0,
     };
-    expect(await sharedImages(share, readImage)).toEqual({
-      images: [],
-      notes: ["clip.png is not a JPEG, PNG, WebP or GIF image."],
+    expect(await sharedMedia(share, checkFiles)).toMatchObject({
+      files: [
+        {
+          file: { name: "clip.png" },
+          facts: { type: "video/mp4", width: 320, height: 240, duration: 1000 },
+        },
+      ],
+      notes: [],
     });
   });
 
@@ -160,25 +183,24 @@ describe("sharedImages", () => {
       left,
       ...(tooLarge && { tooLarge }),
     });
-    expect(await sharedImages(none(1), read)).toEqual({
-      images: [],
-      notes: [
-        "The file that was shared is larger than 20 MB. A post takes 4 images, of 20 MB at most each.",
-      ],
-    });
-    expect((await sharedImages(none(3), read)).notes).toEqual([
-      "The 3 files that were shared are larger than 20 MB each. A post takes 4 images, of 20 MB at most each.",
-    ]);
-    expect((await sharedImages(none(0, true), read)).notes).toEqual([
-      "What was shared is too large for pigy to read. A post takes 4 images, of 20 MB at most each.",
-    ]);
+    for (const [share, reason] of [
+      [none(1), "1 file was too large"],
+      [none(3), "3 files were too large"],
+      [none(0, true), "What was shared is too large"],
+    ] as const) {
+      const { files, notes } = await sharedMedia(share, checkFiles);
+      expect(files).toEqual([]);
+      expect(notes[0]).toContain(reason);
+      expect(notes[0]).toContain("20 MiB per file");
+      expect(notes[0]).toContain("Add images or a video");
+    }
   });
 
-  it("says that the images are gone where the device no longer has them", async () => {
-    expect(await sharedImages(undefined, read)).toEqual({
-      images: [],
+  it("says that the files are gone where the device no longer has them", async () => {
+    expect(await sharedMedia(undefined, checkFiles)).toEqual({
+      files: [],
       notes: [
-        "The images of this share are no longer on this device. Share them again.",
+        "The files of this share are no longer on this device. Share them again.",
       ],
     });
   });

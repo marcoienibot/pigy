@@ -1,6 +1,6 @@
 /**
  * What is shared to pigy with files: the share target of the manifest
- * takes images, which a browser can only hand over as the body of a
+ * takes images and videos, which a browser can only hand over as the body of a
  * `POST` with `multipart/form-data`. That is a navigation to `/share`,
  * which the service worker answers, `receiveShare`: it keeps the files on
  * the device and sends the browser on to the share screen, with the text
@@ -44,8 +44,9 @@ export const sharesDatabase = "pigy-shares";
 export const sharedFilesParameter = "files";
 
 /**
- * The name of the files in the form of a share: `params.files` of the
- * share target in apps/web/public/manifest.webmanifest.
+ * Keep the original field for both kinds. An older worker already saves
+ * these files, and an older page explains why it cannot use a video.
+ * See `params.files` of the share target in public/manifest.webmanifest.
  */
 export const sharedFilesField = "images";
 
@@ -53,10 +54,10 @@ export const sharedFilesField = "images";
 export const keptShareMs = 60 * 60 * 1000;
 
 /**
- * How many files of a share are kept, and how large one may be: what a
- * part of a post takes, `maxImagesPerPart` and `maxImageBytes` of
- * @pigy/core, which a service worker does not load. A test holds the two
- * to those.
+ * Keep the image limits even for video. This form arrives before the
+ * person decides and must fit on older devices too. The limits match
+ * `maxImagesPerPart` and `maxImageBytes` of @pigy/core, which a service
+ * worker does not load. A test holds the two to those.
  */
 export const maxSharedFiles = 4;
 export const maxSharedFileBytes = 20 * 1024 * 1024;
@@ -65,11 +66,14 @@ export const maxSharedFileBytes = 20 * 1024 * 1024;
 export type SharedFile = { name: string; type: string; file: Blob };
 
 /**
- * The largest body of a share that is read, in bytes: twice what the
- * files of a share that is kept can be. A body beyond it is not read, and
- * the share screen says that what was shared was too large.
+ * Four full images plus a MiB for text and form framing. The browser
+ * buffers the whole form, even when the sender omits Content-Length.
  */
-export const maxShareBody = 2 * maxSharedFiles * maxSharedFileBytes;
+export const maxShareBody = maxSharedFiles * maxSharedFileBytes + 1024 * 1024;
+
+// Keep even a form of only text from making a redirect many MiB long.
+// The draft itself is limited to maxPartTextLength of @pigy/core.
+export const maxSharedText = 10_000;
 
 /**
  * The files of one share. `owner` and `tooLarge` are optional: a service
@@ -321,7 +325,7 @@ export type ShareTools = {
  * the share screen and sends the browser there, with what was said as
  * the address of a share without files has it, and `files` naming the
  * kept files. A file is kept as it came: the screen reads its bytes
- * before it shows it as an image.
+ * before it shows an image or the details of a video.
  *
  * Every share that was kept before is deleted first: one is kept at a
  * time. A share with files of which none can be kept, because each is too
@@ -382,7 +386,8 @@ export async function receiveShare(
   const query = new URLSearchParams();
   for (const name of ["title", "text", "url"]) {
     const value = form?.get(name);
-    if (typeof value === "string" && value !== "") query.set(name, value);
+    if (typeof value === "string" && value !== "")
+      query.set(name, value.slice(0, maxSharedText));
   }
   const files = (form?.getAll(sharedFilesField) ?? []).filter(
     (value): value is File => typeof value !== "string" && value.size > 0,

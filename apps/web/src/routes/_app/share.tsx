@@ -1,19 +1,18 @@
-import { uuidv7 } from "@pigy/core";
+import { formatDuration, uuidv7 } from "@pigy/core";
 import { createFileRoute, Navigate, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { toast } from "sonner";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { keepOnDeviceOnce } from "@/lib/device-storage";
-import { attachFiles, readImage, uploadsFor } from "@/lib/media";
+import { attachCheckedFile, checkFiles, uploadsFor } from "@/lib/media";
 import {
   dropShared,
   forgetFiles,
   keptShared,
-  type SharedImages,
+  type SharedMedia,
   sharedFiles,
   sharedFrom,
-  sharedImages,
+  sharedMedia,
   sharedText,
   sharesSomething,
   showingFiles,
@@ -34,9 +33,9 @@ import { useMutate } from "@/sync/react";
  * form that any website can post: a draft that was made by the visit
  * alone would be written into the workspace, and synced to every device,
  * by whoever made the link. So what came is shown, as text and as
- * pictures and as nothing else, and "Save as draft" makes the draft: a
+ * pictures or video details, and "Save as draft" makes the draft: a
  * change like any other, made on the device, also without a connection.
- * The images are uploaded then, as the editor uploads them.
+ * The files are uploaded then, as the editor uploads them.
  *
  * It is under the route that needs a session, so somebody who is signed
  * out signs in first and is brought back here. What was shared waits in
@@ -73,22 +72,22 @@ function Share() {
     return fromAddress;
   });
   const text = sharedText(shared);
-  // The images, once the files that the service worker kept have been
+  // The attachments, once the files that the service worker kept have been
   // read. None to wait for in a share without files.
   const [loaded] = useState(() =>
     shared.files === undefined
-      ? Promise.resolve<SharedImages>({ images: [], notes: [] })
+      ? Promise.resolve<SharedMedia>({ files: [], notes: [] })
       : sharedFiles(shared.files, me.user.id).then((share) =>
-          sharedImages(share, readImage),
+          sharedMedia(share, checkFiles),
         ),
   );
-  const [images, setImages] = useState<SharedImages | undefined>();
+  const [media, setMedia] = useState<SharedMedia | undefined>();
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     showingFiles(shared.files);
     let current = true;
     void loaded.then((read) => {
-      if (current) setImages(read);
+      if (current) setMedia(read);
     });
     return () => {
       current = false;
@@ -98,12 +97,12 @@ function Share() {
   // Nothing was shared: an address that somebody typed, or a share of
   // nothing.
   if (!sharesSomething(shared)) return <Navigate to="/" replace />;
-  const files = images?.images ?? [];
+  const files = media?.files ?? [];
   // A decision about files waits until the person can see what was
   // accepted. Never queue a save that could outlive a later Discard.
   const canSave =
     !saving &&
-    (shared.files === undefined || images !== undefined) &&
+    (shared.files === undefined || media !== undefined) &&
     (text !== "" || files.length > 0);
 
   const save = async () => {
@@ -112,15 +111,15 @@ function Share() {
     const id = uuidv7(new Date());
     const partId = uuidv7(new Date());
     mutate("post.create", { id, partId, text });
-    const refusals = await attachFiles(
-      files,
-      partId,
-      [],
-      workspace.id,
-      mutate,
-      uploadsFor(me.user.id),
-    );
-    for (const refusal of refusals) toast.error(refusal);
+    for (const file of files) {
+      await attachCheckedFile(
+        file,
+        partId,
+        workspace.id,
+        mutate,
+        uploadsFor(me.user.id),
+      );
+    }
     // The uploads keep the files that they need.
     if (shared.files !== undefined) await forgetFiles(shared.files);
     dropShared();
@@ -145,7 +144,9 @@ function Share() {
             {text}
           </blockquote>
         )}
-        {shared.files === undefined ? null : <SharedPictures images={images} />}
+        {shared.files === undefined ? null : (
+          <SharedAttachments media={media} />
+        )}
         <div className="flex flex-wrap items-center gap-2">
           {/* Enter saves a text share immediately. */}
           <Button autoFocus disabled={!canSave} onClick={() => void save()}>
@@ -170,24 +171,38 @@ function Share() {
   );
 }
 
-/** The images of a share, as pictures, and what is said of the rest. */
-function SharedPictures({ images }: { images: SharedImages | undefined }) {
+/** Show video details without asking a player to open an unsolicited file. */
+function SharedAttachments({ media }: { media: SharedMedia | undefined }) {
   // Addresses of the files, which the page holds: no request is made.
   const [urls, setUrls] = useState<string[]>([]);
   useEffect(() => {
-    const made = (images?.images ?? []).map((file) =>
-      URL.createObjectURL(file),
+    const made = (media?.files ?? []).flatMap(({ file, facts }) =>
+      "duration" in facts ? [] : [URL.createObjectURL(file)],
     );
     setUrls(made);
     return () => {
       for (const url of made) URL.revokeObjectURL(url);
     };
-  }, [images]);
-  if (!images) {
-    return <p className="text-muted-foreground text-sm">Reading the images…</p>;
+  }, [media]);
+  if (!media) {
+    return <p className="text-muted-foreground text-sm">Reading the files…</p>;
   }
+  const first = media.files[0];
   return (
     <>
+      {first && "duration" in first.facts && (
+        <fieldset
+          aria-label="Video that was shared"
+          className="rounded-lg border p-3"
+        >
+          <p className="break-all font-medium">{first.file.name || "Video"}</p>
+          <p className="text-muted-foreground text-sm tabular-nums">
+            {first.facts.type === "video/mp4" ? "MP4" : "QuickTime"} ·{" "}
+            {formatDuration(first.facts.duration)} · {first.facts.width} ×{" "}
+            {first.facts.height} · {first.facts.size.toLocaleString()} bytes
+          </p>
+        </fieldset>
+      )}
       {urls.length === 0 ? null : (
         <ul
           aria-label="Images that were shared"
@@ -204,7 +219,7 @@ function SharedPictures({ images }: { images: SharedImages | undefined }) {
           ))}
         </ul>
       )}
-      {images.notes.map((note) => (
+      {media.notes.map((note) => (
         <p key={note} className="text-muted-foreground text-sm">
           {note}
         </p>

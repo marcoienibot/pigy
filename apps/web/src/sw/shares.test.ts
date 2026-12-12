@@ -1,9 +1,10 @@
-import { maxImageBytes, maxImagesPerPart } from "@pigy/core";
+import { maxImageBytes, maxImagesPerPart, maxPartTextLength } from "@pigy/core";
 import { describe, expect, it } from "vitest";
 import {
   maxShareBody,
   maxSharedFileBytes,
   maxSharedFiles,
+  maxSharedText,
   memoryShares,
   receiveShare,
   type ShareTools,
@@ -59,6 +60,26 @@ describe("receiveShare", () => {
       "/share?title=A+page&url=https%3A%2F%2Fexample.com%2Fa",
     );
     expect(store.all()).toEqual([]);
+  });
+
+  it("keeps a bounded text fallback when the shared video exceeds the file limit", async () => {
+    const { store, shareTools } = tools();
+    const text = "t".repeat(maxPartTextLength + 1);
+    const video = new File(
+      [new Uint8Array(maxSharedFileBytes + 1)],
+      "clip.mp4",
+      { type: "video/mp4" },
+    );
+    const response = await receiveShare(
+      share({ text, [sharedFilesField]: video }),
+      origin,
+      shareTools,
+    );
+    expect(maxSharedText).toBe(maxPartTextLength);
+    expect(await whereTo(response)).toBe(
+      `/share?text=${text.slice(0, maxPartTextLength)}&files=share-1`,
+    );
+    expect(store.all()).toMatchObject([{ files: [], left: 1 }]);
   });
 
   it("keeps the files of a share for the screen, and names them in the address", async () => {

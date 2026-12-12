@@ -8,17 +8,18 @@ import {
   type ShareStore,
   sharedFilesParameter,
 } from "@/sw/shares";
+import type { CheckedFile, checkFiles } from "./media.ts";
 
 /**
  * What another app has shared to pigy, as the text that a new draft
- * would have, and the images that it would have. The share target of the
+ * would have, and the attachments that it would have. The share target of the
  * manifest posts it to the service worker, which keeps the files on the
  * device and sends the browser to the share screen with the rest in the
  * address, as `title`, `text` and `url`, and with `files`, the name of
  * the kept files: sw/shares.ts. Every app fills the three in its own way:
  * a browser shares a page as its title and its address, many apps put the
  * address at the end of the text and leave `url` empty, some send only a
- * text, and a gallery sends images and nothing else.
+ * text, and a gallery sends files and nothing else.
  */
 export type Shared = {
   title?: string;
@@ -230,63 +231,44 @@ export function forgetOldShares(now = Date.now()): Promise<void> {
   return withShares((store) => store.prune(now - keptShareMs));
 }
 
-/** The images of a share that the screen shows, and what it says of the rest. */
-export type SharedImages = {
-  /** The files that are images that pigy takes, as files of the device. */
-  images: File[];
-  /** One line for each file that is not taken, and for those that were left. */
-  notes: string[];
-};
+/** What can be saved, and an explanation for anything left out. */
+export type SharedMedia = { files: CheckedFile[]; notes: string[] };
 
-/**
- * The images among the files of `share`, read by `read` as the editor
- * reads an image, `readImage` of lib/media.ts: what the
- * device or the app that shared a file said of it counts for nothing. A
- * share whose files are gone says so.
- */
-export async function sharedImages(
+export async function sharedMedia(
   share: KeptShare | undefined,
-  read: (file: Blob) => Promise<{ facts: unknown } | { refused: string }>,
-): Promise<SharedImages> {
+  check: typeof checkFiles,
+): Promise<SharedMedia> {
   if (!share) {
     return {
-      images: [],
+      files: [],
       notes: [
-        "The images of this share are no longer on this device. Share them again.",
+        "The files of this share are no longer on this device. Share them again.",
       ],
     };
   }
-  const most = `A post takes ${maxSharedFiles} images, of ${maxSharedFileBytes / 1024 / 1024} MB at most each.`;
+  const limit = `Share up to ${maxSharedFiles} images or one video, up to ${maxSharedFileBytes / 1024 / 1024} MiB per file. For a larger video, open a draft and choose “Add images or a video”.`;
   if (share.tooLarge) {
     return {
-      images: [],
-      notes: [`What was shared is too large for pigy to read. ${most}`],
+      files: [],
+      notes: [`What was shared is too large for pigy to read. ${limit}`],
     };
   }
-  if (share.files.length === 0) {
-    // Every file was too large: the files that are not, up to as many as
-    // a post takes, are kept.
-    return {
-      images: [],
-      notes: [
-        share.left === 1
-          ? `The file that was shared is larger than ${maxSharedFileBytes / 1024 / 1024} MB. ${most}`
-          : `The ${share.left} files that were shared are larger than ${maxSharedFileBytes / 1024 / 1024} MB each. ${most}`,
-      ],
-    };
-  }
-  const images: File[] = [];
-  const notes: string[] = [];
-  for (const { name, type, file } of share.files) {
-    const image = new File([file], name, { type });
-    const found = await read(image);
-    if ("facts" in found) images.push(image);
-    else notes.push(`${name || "A file"} ${found.refused}.`);
-  }
+  const files: CheckedFile[] = [];
+  const notes = await check(
+    share.files.map(({ name, type, file }) => new File([file], name, { type })),
+    [],
+    (file) => {
+      files.push(file);
+    },
+  );
   if (share.left > 0) {
+    const reason =
+      share.files.length === 0
+        ? "too large"
+        : "too large or beyond the file limit";
     notes.push(
-      `${share.left} more ${share.left === 1 ? "file was" : "files were"} shared. ${most}`,
+      `${share.left} ${share.left === 1 ? "file was" : "files were"} ${reason}. ${limit}`,
     );
   }
-  return { images, notes };
+  return { files, notes };
 }

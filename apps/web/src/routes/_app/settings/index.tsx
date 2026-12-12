@@ -97,9 +97,10 @@ function App() {
         <p className="px-3 py-2">
           Sharing to pigy
           <span className="block text-muted-foreground">
-            On Android, once pigy is installed, other apps can share a text or a
-            link to it: it opens as a new draft. Other systems do not offer that
-            to an app like pigy.
+            On Android, install pigy to share text, links, up to four images or
+            one video from other apps. You decide whether to save a draft. Share
+            files up to 20 MiB each. For a larger video, attach it in the
+            editor.
           </span>
         </p>
       </div>

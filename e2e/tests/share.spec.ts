@@ -112,7 +112,7 @@ async function uploadedImages(page: Page, count: number) {
 const save = (page: Page) =>
   page.getByRole("button", { name: "Save as draft" });
 
-test("the manifest registers pigy for text, links and images, at an address of the app's own", async ({
+test("the manifest registers pigy for text, links, images and videos at an address of the app's own", async ({
   page,
 }) => {
   const response = await page.request.get("/manifest.webmanifest");
@@ -136,11 +136,15 @@ test("the manifest registers pigy for text, links and images, at an address of t
             "image/png",
             "image/webp",
             "image/gif",
+            "video/mp4",
+            "video/quicktime",
             ".jpg",
             ".jpeg",
             ".png",
             ".webp",
             ".gif",
+            ".mp4",
+            ".mov",
           ],
         },
       ],
@@ -412,7 +416,7 @@ test("images that are shared are kept on the device, shown, and become a draft w
       file("pier.png", png(240, 320, { color: [20, 90, 200] })),
       // Said to be a picture, and a page: what a file is, its bytes say.
       file("note.png", Buffer.from("<!doctype html><p>Not a picture</p>")),
-      // The editor takes this video, but the share target only takes images.
+      // The first accepted image leaves no room for a video in this part.
       file("clip.png", mp4(320, 240)),
     ],
   );
@@ -422,11 +426,11 @@ test("images that are shared are kept on the device, shown, and become a draft w
   await expect(shared(screen)).toHaveText("From the gallery");
   await expect(pictures(screen)).toHaveCount(2);
   await expect(
-    screen.getByText("note.png is not a JPEG, PNG, WebP or GIF image."),
+    screen.getByText(
+      "note.png is not a JPEG, PNG, WebP or GIF image, or an MP4 or QuickTime video.",
+    ),
   ).toBeVisible();
-  await expect(
-    screen.getByText("clip.png is not a JPEG, PNG, WebP or GIF image."),
-  ).toBeVisible();
+  await expect(screen.getByText("clip.png was not added")).toBeVisible();
   expect(await waitingShares(screen)).toBe(1);
 
   await save(screen).click();
@@ -438,6 +442,74 @@ test("images that are shared are kept on the device, shown, and become a draft w
   await uploadedImages(screen, 2);
   expect(await waitingShares(screen)).toBe(0);
   await expectSync(screen, "Synced");
+  await screen.close();
+});
+
+test("a video share waits for a decision offline and uploads after saving and reconnecting", async ({
+  ownPage: page,
+  context,
+  otherDevice,
+}) => {
+  test.slow();
+  await serviceWorkerAnswersFor(page);
+  const uploads: string[] = [];
+  await context.route("**/api/workspaces/*/media/**", async (route) => {
+    uploads.push(route.request().method());
+    await route.continue();
+  });
+  await context.setOffline(true);
+  const screen = await postShare(
+    context,
+    new URL(page.url()).origin,
+    { text: "The sea" },
+    [
+      file("waves.mp4", mp4(640, 360, { seconds: 2 }), "video/mp4"),
+      file("pier.png", png(64, 64)),
+    ],
+  );
+  const details = screen.getByRole("group", { name: "Video that was shared" });
+  await expect(details).toContainText("waves.mp4");
+  await expect(details).toContainText("MP4 · 0:02 · 640 × 360");
+  await expect(screen.getByText("pier.png was not added")).toBeVisible();
+  await expect(pictures(screen)).toHaveCount(0);
+  await expect(draftRows(page)).toHaveCount(0);
+  expect(uploads).toEqual([]);
+
+  await save(screen).click();
+  await expect(editor(screen)).toHaveValue("The sea");
+  const video = screen.getByRole("list", { name: "Video of the post" });
+  await expect(video).toContainText("0:02");
+  expect(await waitingShares(screen)).toBe(0);
+  await screen.reload();
+  await expect(video).toContainText("0:02");
+  await context.setOffline(false);
+  await expect(video.getByRole("status")).toHaveCount(0, { timeout: 30_000 });
+  expect(uploads).toContain("PUT");
+  const other = await otherDevice();
+  await expect(draftRows(other)).toContainText("The sea");
+  await screen.close();
+});
+
+test("a video above the share limit leaves the text available on its own", async ({
+  ownPage: page,
+  context,
+}) => {
+  test.slow();
+  await serviceWorkerAnswersFor(page);
+  const screen = await postShare(
+    context,
+    new URL(page.url()).origin,
+    { text: "Keep these words" },
+    [file("large.mp4", Buffer.alloc(21 * 1024 * 1024), "video/mp4")],
+  );
+  await expect(
+    screen.getByText(/20 MiB per file.*Add images or a video/),
+  ).toBeVisible();
+  await save(screen).click();
+  await expect(editor(screen)).toHaveValue("Keep these words");
+  await expect(
+    screen.getByRole("list", { name: "Video of the post" }),
+  ).toHaveCount(0);
   await screen.close();
 });
 
@@ -527,7 +599,7 @@ test("a share cannot be saved while its files are being checked and can still be
   const screen = await postShare(context, new URL(page.url()).origin, {}, [
     file("held.png", png(20, 20)),
   ]);
-  await expect(screen.getByText("Reading the images…")).toBeVisible();
+  await expect(screen.getByText("Reading the files…")).toBeVisible();
   await expect(save(screen)).toBeDisabled();
   await screen.keyboard.press("Enter");
   await screen.getByRole("button", { name: "Discard" }).click();
@@ -635,7 +707,7 @@ test("images that were shared to one person are not shown to whoever signs in ne
   await theirs.goto(address);
   await expect(
     theirs.getByText(
-      "The images of this share are no longer on this device. Share them again.",
+      "The files of this share are no longer on this device. Share them again.",
     ),
   ).toBeVisible();
   await expect(pictures(theirs)).toHaveCount(0);
@@ -675,11 +747,7 @@ test("a share of images that are all too large says so, and saves nothing", asyn
     file("large.png", Buffer.alloc(21 * 1024 * 1024)),
   ]);
   // The screen, and not the drafts without a word.
-  await expect(
-    screen.getByText(
-      "The file that was shared is larger than 20 MB. A post takes 4 images, of 20 MB at most each.",
-    ),
-  ).toBeVisible();
+  await expect(screen.getByText("1 file was too large.")).toBeVisible();
   await expect(save(screen)).toBeDisabled();
   await screen.close();
 });
