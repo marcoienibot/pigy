@@ -15,6 +15,7 @@ import {
   test,
 } from "../fixtures.ts";
 import { file, png } from "../images.ts";
+import { mp4 } from "../videos.ts";
 
 // Sharing to pigy: the manifest registers the app as a share target, and
 // Android then posts what another app shares to `/share`, as a form with
@@ -411,6 +412,8 @@ test("images that are shared are kept on the device, shown, and become a draft w
       file("pier.png", png(240, 320, { color: [20, 90, 200] })),
       // Said to be a picture, and a page: what a file is, its bytes say.
       file("note.png", Buffer.from("<!doctype html><p>Not a picture</p>")),
+      // The editor takes this video, but the share target only takes images.
+      file("clip.png", mp4(320, 240)),
     ],
   );
 
@@ -420,6 +423,9 @@ test("images that are shared are kept on the device, shown, and become a draft w
   await expect(pictures(screen)).toHaveCount(2);
   await expect(
     screen.getByText("note.png is not a JPEG, PNG, WebP or GIF image."),
+  ).toBeVisible();
+  await expect(
+    screen.getByText("clip.png is not a JPEG, PNG, WebP or GIF image."),
   ).toBeVisible();
   expect(await waitingShares(screen)).toBe(1);
 
@@ -438,6 +444,7 @@ test("images that are shared are kept on the device, shown, and become a draft w
 test("the share screen that a share is sent on to has the policy of the app, with where a browser reports what it refuses", async ({
   ownPage: page,
   context,
+  request,
 }) => {
   await serviceWorkerAnswersFor(page);
   const origin = new URL(page.url()).origin;
@@ -460,8 +467,10 @@ test("the share screen that a share is sent on to has the policy of the app, wit
   // endpoint that `report-to` names.
   const answer = await screenAnswer;
   expect(answer.fromServiceWorker()).toBe(true);
-  expect(answer.headers()["content-security-policy"]).toMatch(
-    /^default-src 'none'; script-src 'self' 'sha256-[A-Za-z0-9+/]+='; style-src 'self' ('sha256-[A-Za-z0-9+/]+=' ?)+; img-src 'self' blob: https:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; report-to csp; report-uri \/api\/policy-reports$/,
+  const shell = (await request.get("/queue")).headers();
+  expect(shell["content-security-policy"]).toBeTruthy();
+  expect(answer.headers()["content-security-policy"]).toBe(
+    shell["content-security-policy"],
   );
   expect(answer.headers()["reporting-endpoints"]).toBe(
     'csp="/api/policy-reports"',
