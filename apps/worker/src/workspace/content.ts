@@ -1,6 +1,8 @@
 import {
   type ContentImage,
   type ContentVideo,
+  contentImage,
+  contentVideo,
   inReadingOrder,
   type PostContent,
   partsFor,
@@ -59,47 +61,13 @@ function mediaOf(
   for (const { mediaId, alt } of inReadingOrder(
     findRows(db, "part_media", "partId", partId),
   )) {
-    const row = readRow(db, "media", mediaId);
-    const missing =
-      !row || row.originalGoneAt !== null
-        ? "gone"
-        : row.status === "ready"
-          ? undefined
-          : row.status;
-    const id = contentImageId(mediaId, "original");
-    if (row?.kind === "video" && !video) {
-      video = {
-        id,
-        type: row.type === "video/quicktime" ? row.type : "video/mp4",
-        size: row.size,
-        width: row.width,
-        height: row.height,
-        // A row that is not ready says what the device read, which is
-        // all that is known until the server has read it again.
-        duration: row.duration ?? 1,
-        frameRate: row.frameRate,
-        videoCodec: row.videoCodec ?? "h264",
-        audioCodec: row.audioCodec,
-        alt,
-        ...(missing && { missing }),
-      };
-      continue;
-    }
-    images.push({
-      id,
-      // Of a row that is gone nothing is known: it is never published,
-      // and these only have to be an image's.
-      type:
-        row && !row.type.startsWith("video/")
-          ? (row.type as ContentImage["type"])
-          : "image/jpeg",
-      size: row?.size ?? 1,
-      width: row?.width ?? 1,
-      height: row?.height ?? 1,
-      ...(row?.animated && { animated: true }),
+    const file = {
+      id: contentImageId(mediaId, "original"),
+      media: readRow(db, "media", mediaId),
       alt,
-      ...(missing && { missing }),
-    });
+    };
+    if (file.media?.kind === "video" && !video) video = contentVideo(file);
+    else images.push(contentImage(file));
   }
   return { images, video };
 }

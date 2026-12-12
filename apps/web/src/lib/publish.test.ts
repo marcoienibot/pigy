@@ -1,10 +1,10 @@
 import {
   type ContentVideo,
+  contentImage,
   type Environment,
   maxWorldVideoBytes,
 } from "@pigy/core";
 import { describe, expect, it } from "vitest";
-import { contentImage } from "@/lib/media";
 import {
   audienceOf,
   blockedReason,

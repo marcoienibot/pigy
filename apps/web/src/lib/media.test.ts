@@ -1,4 +1,5 @@
 import {
+  contentImage,
   defaultVideoLimits,
   limitsSchema,
   type MutatorName,
@@ -19,7 +20,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { previewsOf, visiblePreviews } from "@/lib/markup";
 import {
   attachFiles,
-  contentImage,
   contentImagesOf,
   fetchedBytes,
   fetchedUrl,

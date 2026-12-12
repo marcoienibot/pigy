@@ -1,15 +1,17 @@
 import {
+  type AttachedMedia,
   blobBytes,
   type ContentImage,
   type ContentVideo,
   chunksOf,
+  contentImage,
+  contentVideo,
   type ImageFacts,
   ImageRefused,
   imageHeaderBytes,
   imageTypeOf,
   imageTypes,
   inReadingOrder,
-  isVideoType,
   type Limits,
   type MutatorArgs,
   type MutatorName,
@@ -44,19 +46,8 @@ import { openStore } from "@/sync/workspace-sync";
  * images, or one video and nothing else.
  */
 
-/** An image or a video in a part. */
-export type PartImage = {
-  /** The ID of the row that puts the image or the video into the part. */
-  id: string;
-  /** What it shows, for whoever cannot see it. */
-  alt: string;
-  /**
-   * The image or the video, or undefined if its row is gone: the server
-   * has deleted one that was in no part for a day, and an Undo came
-   * later.
-   */
-  media: Row<"media"> | undefined;
-};
+/** In the editor, `id` names the row of `part_media` that attaches the file. */
+export type PartImage = AttachedMedia;
 
 /** Whether `image` is the video of its part. */
 export const isVideo = (image: PartImage) => image.media?.kind === "video";
@@ -145,51 +136,6 @@ export function selectUploading(tables: Tables): string {
 /** The IDs of every image of the workspace, as one text: see `selectUploading`. */
 export function selectMediaIds(tables: Tables): string {
   return [...tables.media.keys()].sort().join(" ");
-}
-
-/** Why the file of `media` cannot go out as things are, if it cannot. */
-const missingOf = (media: Row<"media"> | undefined) =>
-  !media || media.originalGoneAt !== null
-    ? "gone"
-    : media.status === "ready"
-      ? undefined
-      : media.status;
-
-/**
- * An image of a part as `validateContent` of @pigy/core judges it for an
- * account: what its row says of it, and whether it can go out as things
- * are.
- */
-export function contentImage({ id, alt, media }: PartImage): ContentImage {
-  const missing = missingOf(media);
-  return {
-    id,
-    type: media && !isVideoType(media.type) ? media.type : "image/jpeg",
-    size: media?.size ?? 1,
-    width: media?.width ?? 1,
-    height: media?.height ?? 1,
-    ...(media?.animated && { animated: true }),
-    alt,
-    ...(missing && { missing }),
-  };
-}
-
-/** The same for the video of a part. */
-export function contentVideo({ id, alt, media }: PartImage): ContentVideo {
-  const missing = missingOf(media);
-  return {
-    id,
-    type: media?.type === "video/quicktime" ? "video/quicktime" : "video/mp4",
-    size: media?.size ?? 1,
-    width: media?.width ?? 1,
-    height: media?.height ?? 1,
-    duration: media?.duration ?? 1,
-    frameRate: media?.frameRate ?? null,
-    videoCodec: media?.videoCodec ?? "h264",
-    audioCodec: media?.audioCodec ?? null,
-    alt,
-    ...(missing && { missing }),
-  };
 }
 
 /**
