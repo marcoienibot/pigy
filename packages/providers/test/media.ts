@@ -22,8 +22,13 @@ export function memoryMedia(
   return {
     streamed,
     read: async (id) => fileOf(id),
-    stream: async (id, frame) => {
-      const file = fileOf(id);
+    stream: async (id, options) => {
+      const frame = options && "before" in options ? options : undefined;
+      const bytes = fileOf(id);
+      const file =
+        options && "offset" in options
+          ? bytes.subarray(options.offset, options.offset + options.length)
+          : bytes;
       streamed.set(id, (streamed.get(id) ?? 0) + 1);
       const pieces = [
         frame?.before ?? new Uint8Array(),

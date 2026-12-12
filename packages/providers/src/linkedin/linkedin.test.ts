@@ -1,5 +1,11 @@
-import type { ContentImage, Fetch, PostContent } from "@pigy/core";
-import { jpegFile, pngFile } from "@pigy/core/test-images";
+import {
+  type ContentImage,
+  type Fetch,
+  memoryBytes,
+  type PostContent,
+  scanVideo,
+} from "@pigy/core";
+import { jpegFile, pngFile, videoFile } from "@pigy/core/test-images";
 import {
   createLinkedInSimulator,
   slowProcessingMs,
@@ -1286,5 +1292,237 @@ describe("disconnecting", () => {
     expect((await failure(() => step(test, credentials, "Gone"))).kind).toBe(
       "reconnect",
     );
+  });
+});
+
+describe("videos", () => {
+  async function movie(frameBytes = 1024) {
+    const test = setup();
+    const { credentials } = await connect(test);
+    const bytes = videoFile({ frames: 90, frameBytes });
+    const { facts } = await scanVideo(memoryBytes(bytes));
+    const video = { ...facts, id: "clip", alt: "Waves" };
+    const content = { parts: [{ text: "A pier" }, { text: "", video }] };
+    const media = memoryMedia(new Map([[video.id, bytes]]));
+    const run = (
+      progress: PublishProgress | null = null,
+      mayHaveSentBefore = false,
+    ) =>
+      test.provider.publishStep({
+        credentials,
+        content,
+        media,
+        progress,
+        key: "a-pier",
+        mayHaveSentBefore,
+      });
+    const safe = (progress: PublishProgress | null = null) =>
+      test.provider.stepRepeatsSafely?.({ content, progress });
+    return { ...test, bytes, credentials, media, run, safe };
+  }
+
+  it("can rerun an upload or status check, and only the following step may post", async () => {
+    const test = await movie(50_000);
+    expect(test.safe()).toBe(true);
+    test.simulator.arm({ kind: "slow-processing", operation: "upload" });
+    const uploaded = await test.run();
+    expect(test.safe(uploaded)).toBe(true);
+    expect(test.requests.filter((r) => r.method === "PUT")).toHaveLength(2);
+    const waiting = await test.run(uploaded);
+    expect(waiting.waitSeconds).toBe(2);
+    test.world.advance(slowProcessingMs);
+    const prepared = await test.run(waiting);
+    expect(test.safe(prepared)).toBe(false);
+    expect(test.requests.filter(posts)).toHaveLength(0);
+    test.simulator.arm({ kind: "lost-response", operation: "publish" });
+    await expect(test.run(prepared)).rejects.toMatchObject({
+      kind: "uncertain",
+    });
+    const sent = await test.run(prepared, true);
+    expect(sent.done).toBe(true);
+    expect(sent.parts[1]).toEqual(sent.parts[0]);
+    expect(published(test)).toEqual(["A pier"]);
+  });
+
+  it("uses each inclusive range once and finalizes with the unquoted ETags in order", async () => {
+    const test = await movie();
+    const urls = [
+      "https://www.linkedin.com/dms-uploads/1?sau=secret1",
+      "https://api.linkedin.com/dms-uploads/2?sau=secret2",
+    ];
+    const video = "urn:li:video:x";
+    const uploadToken = "private-token";
+    test.hooks.intercept = async (request) => {
+      if (request.url.includes("initializeUpload"))
+        return Response.json({
+          value: {
+            video,
+            uploadToken,
+            uploadInstructions: [
+              { firstByte: 0, lastByte: 230, uploadUrl: urls[0] },
+              {
+                firstByte: 231,
+                lastByte: test.bytes.length - 1,
+                uploadUrl: urls[1],
+              },
+            ],
+          },
+        });
+      if (request.method === "PUT") {
+        const first = request.url === urls[0];
+        expect(request.headers.has("authorization")).toBe(false);
+        expect(request.redirect).toBe("manual");
+        expect(new Uint8Array(await request.arrayBuffer())).toEqual(
+          first ? test.bytes.slice(0, 231) : test.bytes.slice(231),
+        );
+        return new Response(null, {
+          headers: { etag: first ? '"first"' : "/ambry/signedId/second" },
+        });
+      }
+      expect(await request.json()).toEqual({
+        finalizeUploadRequest: {
+          video,
+          uploadToken,
+          uploadedPartIds: ["first", "/ambry/signedId/second"],
+        },
+      });
+      return new Response();
+    };
+    const result = await test.run();
+    expect(result.parts).toEqual([]);
+    expect(
+      test.requests.filter((r) => r.method === "PUT").map((r) => r.url),
+    ).toEqual(urls);
+    const recorded = JSON.stringify(result);
+    expect(recorded).toContain(video);
+    for (const secret of [
+      "secret1",
+      "secret2",
+      uploadToken,
+      "signedId",
+      test.credentials.accessToken,
+    ])
+      expect(recorded).not.toContain(secret);
+  });
+
+  it.each([
+    { firstByte: 1 },
+    { firstByte: 3 },
+    { lastByte: 1 },
+    { lastByte: 1e12 },
+    { uploadUrl: "https://www.linkedin.com.example/upload" },
+    { uploadUrl: "http://www.linkedin.com/upload" },
+    { uploadUrl: "https://name@www.linkedin.com/upload" },
+  ])(
+    "checks all instructions before handing over any bytes %j",
+    async (change) => {
+      const test = await movie();
+      test.hooks.intercept = () =>
+        Response.json({
+          value: {
+            video: "urn:li:video:x",
+            uploadToken: "",
+            uploadInstructions: [
+              {
+                firstByte: 0,
+                lastByte: 1,
+                uploadUrl: "https://www.linkedin.com/a",
+              },
+              {
+                firstByte: 2,
+                lastByte: test.bytes.length - 1,
+                uploadUrl: "https://www.linkedin.com/b",
+                ...change,
+              },
+            ],
+          },
+        });
+      await expect(test.run()).rejects.toMatchObject({ kind: "fail" });
+      expect(test.media.streamed.size).toBe(0);
+      expect(test.requests.filter((r) => r.method === "PUT")).toHaveLength(0);
+    },
+  );
+
+  it.each(["", '""', '"unterminated', 'W/"weak"', "a, b"])(
+    "does not finalize without one usable ETag per part (%s)",
+    async (value) => {
+      const test = await movie();
+      test.hooks.intercept = (request) =>
+        request.method === "PUT"
+          ? new Response(null, { headers: value ? { ETag: value } : {} })
+          : undefined;
+      await expect(test.run()).rejects.toMatchObject({ kind: "fail" });
+      expect(
+        test.requests.some((request) => request.url.includes("finalizeUpload")),
+      ).toBe(false);
+    },
+  );
+
+  it("gives all parts together four minutes and leaves no signed URL in a failure", async () => {
+    const test = await movie(50_000);
+    test.hooks.intercept = (request) => {
+      if (request.method !== "PUT") return;
+      test.world.advance(240_000);
+      return new Response(null, { headers: { ETag: "part-1" } });
+    };
+    const error = await failure(() => test.run());
+    expect(error.kind).toBe("retry");
+    expect(error.message).toMatch(/ran out of time/);
+    expect(test.requests.filter((r) => r.method === "PUT")).toHaveLength(1);
+    expect(test.media.streamed.get("clip")).toBe(1);
+  });
+
+  it("does not let an echoed upload address, ETag or token out in an error", async () => {
+    const test = await movie();
+    test.hooks.intercept = async (request) => {
+      if (!request.url.includes("finalizeUpload")) return;
+      const link = test.requests.find((r) => r.method === "PUT")?.url;
+      return Response.json(
+        { message: `${link} ${await request.text()}` },
+        { status: 400 },
+      );
+    };
+    const error = await failure(() => test.run());
+    expect(error.message).toBe("LinkedIn refused the request (HTTP 400).");
+  });
+
+  it("starts over for a missing upload once and never tries to publish it", async () => {
+    const test = await movie();
+    test.hooks.intercept = (request) =>
+      request.method === "GET"
+        ? new Response(null, { status: 404 })
+        : undefined;
+    const restart = await test.run(await test.run());
+    expect(test.safe(restart)).toBe(true);
+    const again = await test.run(restart);
+    await expect(test.run(again)).rejects.toMatchObject({ kind: "fail" });
+    expect(test.requests.filter(posts)).toHaveLength(0);
+    expect(test.requests.filter((r) => r.method === "PUT")).toHaveLength(2);
+  });
+
+  it("keeps a refusal while status is unavailable behind the same guard as the first post", async () => {
+    const test = await movie();
+    test.simulator.arm({ kind: "slow-processing", operation: "upload" });
+    test.hooks.intercept = (r) =>
+      r.method === "GET" ? new Response(null, { status: 403 }) : undefined;
+    const ready = await test.run(await test.run());
+    const waiting = await test.run(ready);
+    expect(waiting.waitSeconds).toBeGreaterThan(0);
+    expect(test.safe(waiting)).toBe(false);
+    expect(published(test)).toEqual([]);
+    test.world.advance(slowProcessingMs);
+    expect((await test.run(waiting)).done).toBe(true);
+    expect(published(test)).toEqual(["A pier"]);
+  });
+
+  it("does not mistake a denied status read for a denied upload or post", async () => {
+    const test = await movie();
+    test.hooks.intercept = (r) =>
+      r.method === "GET" ? new Response(null, { status: 403 }) : undefined;
+    const ready = await test.run(await test.run());
+    expect(test.safe(ready)).toBe(false);
+    expect(test.requests.filter(posts)).toHaveLength(0);
+    expect((await test.run(ready)).done).toBe(true);
+    expect(published(test)).toEqual(["A pier"]);
   });
 });

@@ -177,9 +177,9 @@ export async function imagesFor(
  * Where the adapter of a network reads the images and the videos of a
  * delivery of `workspaceId` from: the bucket, by the names that the
  * content has for them, and nothing else of it. A video is read as a
- * stream, with the frame that the adapter puts around it, into one whose
- * length the runtime knows, `FixedLengthStream`: so the request that
- * sends it has a `Content-Length`, and the Worker never holds it. `link` signs an address at `origin`, the
+ * stream from R2, whole or in ranges. A frame around it takes a
+ * `FixedLengthStream` so the runtime still knows the length to send
+ * as `Content-Length`. `link` signs an address at `origin`, the
  * address of the app as the network reaches it, or fails where this pigy
  * does not know that address or has nothing to sign with.
  */
@@ -202,9 +202,19 @@ export function mediaSource(
       if (!file) throw new ProviderError("fail", goneMessage);
       return new Uint8Array(await file.arrayBuffer());
     },
-    async stream(id, frame) {
-      const file = await bucket.get(keyOf(id));
+    async stream(id, options) {
+      const range = options && "offset" in options ? options : undefined;
+      const frame = options && "before" in options ? options : undefined;
+      const file = await bucket.get(keyOf(id), range ? { range } : {});
       if (!file) throw new ProviderError("fail", videoGoneMessage);
+      // R2 reports the size of the whole object even for a ranged get.
+      if (range) {
+        if (range.offset + range.length > file.size) {
+          await file.body.cancel();
+          throw new ProviderError("fail", videoGoneMessage);
+        }
+        return { body: file.body, size: range.length };
+      }
       if (!frame) return { body: file.body, size: file.size };
       const size = frame.before.length + file.size + frame.after.length;
       const { readable, writable } = new FixedLengthStream(size);

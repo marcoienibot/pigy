@@ -420,7 +420,57 @@ it("checks a sandbox channel cached before video against 24 MiB even on the day 
   expect(await sandboxPosts(browser)).toEqual([]);
 });
 
-it("sends no video to a network that pigy publishes none to yet, and says so", async () => {
+it("plays the same video in the LinkedIn and Threads feeds across a LinkedIn upload boundary", async () => {
+  const { browser, workspaces, test } = await started();
+  const workspace = workspaces.sandbox;
+  const linkedin = await connectLinkedInInSandbox(browser, workspace);
+  const threads = await connectThreadsInSandbox(browser, workspace);
+  const client = new SyncClient();
+  await client.connect(browser, workspace);
+  const draft = await writeDraft(client, workspace, "A pier");
+  const file = clip({ frames: 90, frameBytes: 50_000 });
+  const video = await upload(browser, client, workspace, file);
+  await attach(client, draft.partIds[0] ?? "", video.id, "Waves");
+  const targets = await publishTo(
+    client,
+    draft.postId,
+    linkedin.channel ?? "",
+    threads.channel ?? "",
+  );
+  await ended(client, draft.postId);
+  for (const id of targets)
+    expect(targetOf(client, id)).toMatchObject({ status: "sent", error: null });
+  const posts = await sandboxPosts(browser);
+  expect(posts.map((p) => p.network).sort()).toEqual(["linkedin", "threads"]);
+  const boundary = 4 * 1024 * 1024;
+  const headers = { Range: `bytes=${boundary - 16}-${boundary + 15}` };
+  const original = await browser.fetch(
+    mediaFilePath(workspace, video.id, "original"),
+    { headers },
+  );
+  expect(original.status).toBe(206);
+  const expected = new Uint8Array(await original.arrayBuffer());
+  for (const post of posts) {
+    expect(post).toMatchObject({
+      text: "A pier",
+      images: [],
+      video: {
+        alt: post.network === "linkedin" ? "" : "Waves",
+        width: 640,
+        height: 360,
+        duration: 3000,
+      },
+    });
+    const part = await browser.fetch(sandboxVideoPath(post.video?.id ?? ""), {
+      headers,
+    });
+    expect(part.status).toBe(206);
+    expect(new Uint8Array(await part.arrayBuffer())).toEqual(expected);
+  }
+  expect(test.network.requests).toEqual([]);
+});
+
+it("checks the file against LinkedIn and Threads before sending it", async () => {
   const { browser, workspaces } = await started();
   const workspaceId = workspaces.sandbox;
   const linkedin = await connectLinkedInInSandbox(browser, workspaceId);
@@ -432,7 +482,12 @@ it("sends no video to a network that pigy publishes none to yet, and says so", a
     workspaceId,
     "Only for accounts that take a video",
   );
-  const video = await upload(browser, client, workspaceId, clip());
+  const video = await upload(
+    browser,
+    client,
+    workspaceId,
+    clip({ width: 2048 }),
+  );
   await attach(client, draft.partIds[0] ?? "", video.id);
 
   const [toLinkedIn = "", toThreads = ""] = await publishTo(
@@ -444,11 +499,11 @@ it("sends no video to a network that pigy publishes none to yet, and says so", a
   expect(await ended(client, draft.postId)).toMatchObject({ status: "error" });
   expect(targetOf(client, toLinkedIn)).toMatchObject({
     status: "error",
-    error: expect.stringContaining("pigy does not publish videos to LinkedIn"),
+    error: expect.stringContaining("LinkedIn takes 75000 bytes at least"),
   });
   expect(targetOf(client, toThreads)).toMatchObject({
     status: "error",
-    error: expect.stringContaining("pigy does not publish videos to Threads"),
+    error: expect.stringContaining("Threads takes 1920 at most"),
   });
   expect(await sandboxPosts(browser)).toEqual([]);
 });

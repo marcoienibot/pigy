@@ -196,13 +196,15 @@ export type MediaSource = {
   read(id: string): Promise<Uint8Array>;
   /**
    * The bytes of the image or the video `id` as a stream, with how many
-   * they are: for a video, which is too large to be held whole. `frame`
+   * they are: for a video, which is too large to be held whole. An
+   * offset and length read just that range for a multipart upload.
+   * Otherwise the whole file is sent, optionally with a frame. A frame
    * goes around the file, `before` in front of it and `after` behind it,
    * which is how a provider makes the body of a form of several parts
    * without holding the file: the stream is the whole body, and `size`
    * counts the frame. The caller makes a stream whose length the runtime
    * knows, so that it is sent with a `Content-Length`, as a network
-   * wants an upload. Each call reads the file anew from its start, and
+   * wants an upload. Each call reads just the requested bytes, and
    * whoever calls reads the stream to its end or cancels it. It fails as
    * `read` does.
    *
@@ -211,13 +213,15 @@ export type MediaSource = {
    */
   stream(
     id: string,
-    frame?: { before: Uint8Array; after: Uint8Array },
+    options?:
+      | { before: Uint8Array; after: Uint8Array }
+      | { offset: number; length: number },
   ): Promise<{ body: ReadableStream<Uint8Array>; size: number }>;
   /**
-   * An address at which the network can fetch the image `id` itself,
+   * An address at which the network can fetch the file `id` itself,
    * without anything else: for a network that takes no bytes and asks for
    * an address, as Threads does. It is good for a short time only, and it
-   * is a secret for that time: whoever has it gets the image. So it is
+   * is a secret for that time: whoever has it gets the file. So it is
    * made when a step is about to hand it to the network, and it is put
    * nowhere else: not into the progress, not into the message of an
    * error. What lets in is in its query, and each value there is a
@@ -251,11 +255,11 @@ export type PublishRequest = {
    * Where the images and the videos of `content` are read from. Left out
    * by a caller that publishes neither: a step that needs one and has no
    * source fails. A video is uploaded like an image, in a step of its
-   * own, and read as a stream: see `stream`.
+   * own. It is read as a stream or fetched at a signed link.
    *
-   * An image is something that a step sends, so it is part of what a
+   * An attachment is something that a step sends, so it is part of what a
    * step looks for: a post is the delivery's own only if it has the
-   * images of its part. An upload is a request that changes something,
+   * attachments of its part. An upload is a request that changes something,
    * so it is a step of its own, one image to a step, and what it made at
    * the network is in the progress before the step that uses it runs:
    * the ID of an uploaded image is no secret. A step that uploads may be
@@ -265,15 +269,11 @@ export type PublishRequest = {
    * cannot be run again safely says of a step that uploads that it can,
    * `stepRepeatsSafely`.
    *
-   * A network that takes the bytes of an image at an address that it
-   * hands out for them, as LinkedIn does, makes an upload two requests:
-   * the one that asks for the address and the one that sends the bytes
-   * there. They are one step, the one exception to a step making one
-   * request that changes something: the address is a secret for as long
-   * as it takes bytes, so it cannot be in the progress for a step after.
-   * A step that is cut off between the two, and is run again, asks for
-   * another address, and leaves an image at the network that has no
-   * bytes and is in no post.
+   * LinkedIn hands out secret upload addresses. Initialization, the
+   * transfer of the bytes and, for video, finalization are one step.
+   * This is the exception to one write per step. Only the resulting
+   * public URN may be recorded. Repeating an upload after interruption
+   * can leave an unused file but never publishes a post.
    */
   media?: MediaSource;
   /**

@@ -23,7 +23,9 @@ import {
   type PublishProgress,
   publishProgressSchema,
 } from "../provider.ts";
+import { maxVideoWaits, videoWait } from "../video.ts";
 import { littleText } from "./text.ts";
+import { isUploadAddress, uploadVideo, videoUrn } from "./video.ts";
 
 /**
  * The adapter for LinkedIn, for an application that posts as a member. It
@@ -34,8 +36,8 @@ import { littleText } from "./text.ts";
  * access to those pages, from what its author knew of them, and nothing
  * of it has met the real LinkedIn: what had to be assumed is marked GUESS,
  * and PLAN.md section 19 lists what a first run has to settle. Text and
- * images, "Images API" too, with its hashtags marked and its first link
- * previewed, and members only: no videos, and no pages of organizations.
+ * images have since been joined by video, following the Videos API.
+ * Members only, no pages of organizations.
  *
  * LinkedIn differs from the other networks in three ways that shape this
  * file:
@@ -57,8 +59,7 @@ import { littleText } from "./text.ts";
  * The version of LinkedIn's API that the adapter speaks, as the header
  * `LinkedIn-Version` names it: a year and a month. LinkedIn retires a
  * version about a year after it came out, so this has to be raised about
- * once a year, after reading what changed. GUESS: that this version
- * exists. PLAN.md section 19.
+ * once a year, after reading what changed. PLAN.md section 19.
  */
 export const linkedInApiVersion = "202610";
 
@@ -109,20 +110,22 @@ const notesSchema = z.strictObject({
    * and so on. Recorded image by image, before the post that names them.
    */
   images: z.array(z.string().regex(imageUrn)),
+  // Only an upload or a status check can leave a video here. The next
+  // step can post only when ready is true, also when a read was denied.
+  video: z.strictObject({ urn: videoUrn, ready: z.boolean() }).exactOptional(),
   /** A post refused for its optional thumbnail goes on without one. */
   withoutThumbnail: z.literal(true).exactOptional(),
   /**
-   * How often in a row LinkedIn refused the post for one of its images,
-   * which it may still be working on.
+   * How many waits for processing, either before a post with video
+   * or after a post refused for an attachment.
    */
   waits: z.number().int().nonnegative(),
   /**
-   * How often the images were uploaded anew because LinkedIn went on
-   * refusing the post for one of them: `maxRestarts` at most.
+   * How often the attachments were uploaded anew, at most `maxRestarts`.
    */
   restarts: z.number().int().nonnegative(),
   /**
-   * When LinkedIn first refused the post for one of its images, in
+   * When LinkedIn first refused the post for an attachment, in
    * milliseconds since the epoch, or null where it has not since the
    * waits and the uploads anew last began: what `waits` and `restarts`
    * count. A run of refusals that began longer ago than `refusalsLastMs`
@@ -153,6 +156,16 @@ const imagesOf = (content: PostContent): ContentImage[] =>
   content.parts.flatMap(({ media }) => media ?? []);
 
 // What pigy reads of LinkedIn's answers. Everything else is ignored.
+
+const videoStatus = z.object({
+  id: videoUrn,
+  status: z.enum([
+    "PROCESSING",
+    "WAITING_UPLOAD",
+    "AVAILABLE",
+    "PROCESSING_FAILED",
+  ]),
+});
 
 const tokenSchema = z.object({
   access_token: z.string().min(1),
@@ -192,14 +205,6 @@ const scopes = ["openid", "profile", "w_member_social"];
 
 // Far above any answer that pigy reads.
 const maxBytes = 256 * 1024;
-
-/**
- * The hosts that LinkedIn may name for the bytes of an image. The token of
- * the member goes there with them, so no other host is sent anything.
- * GUESS: the Images API names an address under `www.linkedin.com`, and the
- * API before it named one under `api.linkedin.com`.
- */
-const uploadHosts = ["www.linkedin.com", "api.linkedin.com"];
 
 // How long the step that posts waits after LinkedIn refused the post for
 // an image, which it may still be working on, in seconds, and how often
@@ -242,6 +247,10 @@ type Call = {
   headers?: Record<string, string>;
   /** What the request carries that must not show up in a message. */
   secrets?: readonly string[];
+  // A video response could contain an upload credential, even from a
+  // previous step. Never quote a network message on this path.
+  video?: boolean;
+  remaining?: number;
 };
 
 /**
@@ -313,7 +322,15 @@ export function createLinkedInProvider({
   function request(
     host: string,
     path: string,
-    { method = "GET", token, json, form, bytes, headers }: Call,
+    {
+      method = "GET",
+      token,
+      json,
+      form,
+      bytes,
+      headers,
+      remaining = timeoutMs,
+    }: Call,
   ): Promise<HttpAnswer> {
     return send(
       fetch,
@@ -333,7 +350,7 @@ export function createLinkedInProvider({
         ...(form && { body: new URLSearchParams(form).toString() }),
         ...(bytes && { body: bytes.data as Uint8Array<ArrayBuffer> }),
       },
-      { timeoutMs, maxBytes },
+      { timeoutMs: Math.min(remaining, timeoutMs), maxBytes },
     );
   }
 
@@ -394,7 +411,7 @@ export function createLinkedInProvider({
         { status },
       );
     }
-    const said = saidIn(answer, call);
+    const said = call.video ? "" : saidIn(answer, call);
     return new ProviderError(
       "fail",
       said
@@ -463,7 +480,7 @@ export function createLinkedInProvider({
     } catch {
       address = undefined;
     }
-    if (address?.protocol !== "https:" || !uploadHosts.includes(address.host)) {
+    if (!address || !isUploadAddress(address)) {
       throw new ProviderError(
         "fail",
         "LinkedIn named an address for the image that is not its own.",
@@ -656,25 +673,26 @@ export function createLinkedInProvider({
     },
 
     /**
-     * A step that uploads an image can be run again: it uploads another,
-     * and the one that the run before it uploaded is in no post. Every
-     * other step may post.
+     * An upload can leave an unused file, and a status check posts
+     * nothing. Only a separate step can post, through sendingOnce.
      */
     stepRepeatsSafely({ content, progress }) {
-      if (progress === null) return imagesOf(content).length > 0;
+      const video = content.parts.some((part) => part.video);
+      if (progress === null) return video || imagesOf(content).length > 0;
       const recorded = publishProgressSchema.safeParse(progress).data;
       const notes = notesOf(recorded?.state);
       if (!recorded || !notes) return false;
       // Published: the step sends nothing.
       if (recorded.parts.length > 0) return true;
+      if (video) return !notes.video?.ready;
       return notes.images.length < imagesOf(content).length;
     },
 
     /**
-     * One step for each image of the post, and one for the whole post:
-     * LinkedIn has no threads of an author's own, so the parts are joined
-     * into one post, with the images of every part, and every part is
-     * published with it, under its ID.
+     * LinkedIn joins the parts into one post with their images or the
+     * one video. Every part gets that post's ID. A video upload includes
+     * all its parts and finalization, so no secret outlives the step.
+     * Later steps check processing before a separate step can post.
      *
      * An image is uploaded in a step of its own, which asks LinkedIn for
      * an image of the member and puts the bytes at the address that it
@@ -776,10 +794,78 @@ export function createLinkedInProvider({
         state,
       });
       const images = imagesOf(content);
-      if (notes.images.length > images.length) {
+      const [video, secondVideo] = content.parts.flatMap((part) =>
+        part.video ? [part.video] : [],
+      );
+      if (
+        secondVideo ||
+        notes.images.length > images.length ||
+        (notes.video && !video) ||
+        (video && images.length > 0)
+      ) {
         throw new ProviderError(
           "fail",
           "pigy cannot read how far it had come with this post.",
+        );
+      }
+      if (video && !notes.video?.ready) {
+        if (!notes.video) {
+          if (!media)
+            throw new ProviderError(
+              "fail",
+              "pigy cannot read the video of this post.",
+            );
+          const urn = await uploadVideo(
+            video,
+            media,
+            { memberId, accessToken },
+            fetch,
+            now,
+            (action, json, remaining) =>
+              call(apiHost, `/rest/videos?action=${action}`, {
+                method: "POST",
+                token: accessToken,
+                headers: versioned,
+                json,
+                remaining,
+                video: true,
+              }),
+          );
+          return stepped({ ...notes, video: { urn, ready: false }, waits: 0 });
+        }
+
+        // Reading a video is separate from posting it. The Videos API
+        // lists w_member_social but does not promise it can read status.
+        // On 403, give the service time and rely on a definite refusal
+        // naming the video, as for images. Never require a new scope.
+        const { urn } = notes.video;
+        const options = { token: accessToken, headers: versioned, video: true };
+        const status = await request(
+          apiHost,
+          `/rest/videos/${encodeURIComponent(urn)}`,
+          options,
+        );
+        const ready = { ...notes, video: { urn, ready: true }, waits: 0 };
+        if (status.status === 403) return stepped(ready, 10);
+        if (status.status === 404 && notes.restarts < maxRestarts) {
+          return stepped({ ...freshNotes, restarts: notes.restarts + 1 });
+        }
+        if (status.status !== 200) throw failure(status, options);
+        const found = understood(videoStatus, status.json, "LinkedIn");
+        if (found.id !== urn)
+          throw new ProviderError(
+            "fail",
+            "LinkedIn answered for a different video.",
+          );
+        if (found.status === "PROCESSING_FAILED")
+          throw new ProviderError(
+            "fail",
+            "LinkedIn could not process the video.",
+          );
+        if (found.status === "AVAILABLE") return stepped(ready);
+        return stepped(
+          { ...notes, waits: notes.waits + 1 },
+          videoWait("LinkedIn", notes.waits),
         );
       }
       const next = images[notes.images.length];
@@ -801,21 +887,26 @@ export function createLinkedInProvider({
       const index = content.parts.findIndex((part) => part.card);
       const card = content.parts[index]?.card;
       const thumbnail =
-        !images.length && card?.title.trim() && !notes.withoutThumbnail
+        !video &&
+        !images.length &&
+        card?.title.trim() &&
+        !notes.withoutThumbnail
           ? thumbnailSchema.safeParse(cardPictures?.[index]).data
           : undefined;
-      const call: Call = {
+      const post: Call = {
         method: "POST",
         token: accessToken,
         headers: versioned,
+        video: !!video,
         json: {
           author: `urn:li:person:${memberId}`,
           commentary: littleText(joinLinkedInParts(content)),
-          // The images win over the preview of a link: a post has one
-          // content, and somebody put the images there.
-          ...(images.length > 0
-            ? imagesContent(notes.images, images)
-            : articleOf(card, thumbnail)),
+          // A post has one content. A video title is not alternative text.
+          ...(notes.video
+            ? { content: { media: { id: notes.video.urn } } }
+            : images.length > 0
+              ? imagesContent(notes.images, images)
+              : articleOf(card, thumbnail)),
           visibility,
           distribution: {
             feedDistribution: "MAIN_FEED",
@@ -837,7 +928,7 @@ export function createLinkedInProvider({
       // only a refusal that pigy has read says that nothing was posted.
       let answer: HttpAnswer;
       try {
-        answer = await request(apiHost, "/rest/posts", call);
+        answer = await request(apiHost, "/rest/posts", post);
       } catch (error) {
         // What is no failure of a network is passed on as it is.
         if (!(error instanceof ProviderError)) throw error;
@@ -856,7 +947,7 @@ export function createLinkedInProvider({
               json: undefined,
               text: "",
             },
-            call,
+            post,
           );
         }
         // No answer came, or one that `send` does not hand out and that
@@ -898,6 +989,27 @@ export function createLinkedInProvider({
           );
         }
       }
+      // GUESS: a definite refusal naming the video means LinkedIn
+      // is still processing it or has dropped it. Each attempt to post
+      // still goes through sendingOnce. A lost response never gets here.
+      if (
+        notes.video &&
+        (status === 400 || status === 422) &&
+        message.includes(notes.video.urn)
+      ) {
+        const refusedSince = notes.refusedSince ?? now().getTime();
+        if (notes.waits >= maxVideoWaits && notes.restarts < maxRestarts) {
+          return stepped({
+            ...freshNotes,
+            restarts: notes.restarts + 1,
+            refusedSince,
+          });
+        }
+        return stepped(
+          { ...notes, waits: notes.waits + 1, refusedSince },
+          videoWait("LinkedIn", notes.waits),
+        );
+      }
       // A refusal for an image of the post: one that LinkedIn is still
       // working on, or one that it no longer has. Nothing was posted. The
       // statuses that say something else go their own way: an access, a
@@ -930,7 +1042,7 @@ export function createLinkedInProvider({
             refusedSince,
           });
         }
-        const said = saidIn(answer, call);
+        const said = saidIn(answer, post);
         throw new ProviderError(
           "retry",
           `LinkedIn did not take an image of the post, also after pigy uploaded the images again${said ? `: ${said}` : "."}`,
@@ -947,7 +1059,7 @@ export function createLinkedInProvider({
         !/duplicate/i.test(message)
       )
         return stepped({ ...notes, withoutThumbnail: true });
-      throw failure(answer, call);
+      throw failure(answer, post);
     },
 
     async deletePost(credentials, id) {

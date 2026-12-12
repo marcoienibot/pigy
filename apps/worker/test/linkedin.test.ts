@@ -1,6 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { connectErrorSchema, type Fetch, sandboxFeedSchema } from "@pigy/core";
+import { videoFile } from "@pigy/core/test-images";
 import { slowProcessingMs } from "@pigy/simulators/linkedin";
 import { feed, type SimToken } from "@pigy/simulators/world";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -30,6 +31,7 @@ import { adminEmail, expectErrors, setup, signedIn, urlOf } from "./helpers.ts";
 import { attach, gpsText, holds, photo, upload } from "./media.ts";
 import {
   ended,
+  eventsOf,
   follow,
   patience,
   publishedOf,
@@ -37,6 +39,7 @@ import {
   retry,
   runOf,
   started,
+  storedProgress,
   targetOf,
   waitsOf,
   writeDraft,
@@ -952,6 +955,140 @@ describe("images on LinkedIn", () => {
     expect(
       (await context.posted()).map(({ images }) => images?.length),
     ).toEqual([1]);
+  });
+});
+
+describe("a LinkedIn video", () => {
+  async function sendClip(context: Context) {
+    const { client, browser, workspace, channel } = context;
+    const draft = await writeDraft(client, workspace, "A pier", "Waves");
+    const file = await upload(
+      browser,
+      client,
+      workspace,
+      videoFile({ frames: 90, frameBytes: 1024 }),
+    );
+    await attach(client, draft.partIds[1] ?? "", file.id, "At dawn");
+    const [target = ""] = await publishTo(client, draft.postId, channel);
+    await ended(client, draft.postId);
+    return targetOf(client, target);
+  }
+
+  it.each(["image", "video"])(
+    "refuses a second attachment in another part before sending the video (%s)",
+    async (kind) => {
+      const context = await withChannel("live");
+      const { client, workspace, channel, browser } = context;
+      const draft = await writeDraft(client, workspace, "A pier", "Waves");
+      const file = await upload(
+        browser,
+        client,
+        workspace,
+        videoFile({ frames: 90, frameBytes: 1024 }),
+      );
+      await attach(client, draft.partIds[0] ?? "", file.id);
+      const other =
+        kind === "image"
+          ? await upload(browser, client, workspace, await photo(320, 240))
+          : file;
+      await attach(client, draft.partIds[1] ?? "", other.id);
+      const [target = ""] = await publishTo(client, draft.postId, channel);
+      await ended(client, draft.postId);
+      expect(targetOf(client, target)).toMatchObject({
+        status: "error",
+        error: expect.stringContaining(
+          kind === "image" ? "a video or images, never both" : "only one video",
+        ),
+      });
+      expect(context.asked()).toBe(0);
+      expect(
+        context.test.network.requests.some((r) =>
+          r.includes("initializeUpload"),
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("restarts a lost finalization, waits for processing and sends the joined post once", async () => {
+    let finalizations = 0;
+    let reads = 0;
+    const secrets: string[] = [];
+    const context = await withChannel("live", {
+      interceptNetwork: (network) => async (input, init) => {
+        const url = new URL(urlOf(input));
+        if (url.pathname.startsWith("/rest/videos/") && ++reads === 3)
+          clock.time = new Date(clock.time.getTime() + slowProcessingMs);
+        const answer = await network(input, init);
+        if (
+          url.pathname === "/rest/videos" &&
+          url.searchParams.get("action") === "initializeUpload"
+        ) {
+          const { value } = await answer.clone().json<{
+            value: {
+              uploadToken: string;
+              uploadInstructions: { uploadUrl: string }[];
+            };
+          }>();
+          secrets.push(
+            value.uploadToken,
+            ...value.uploadInstructions.map(({ uploadUrl }) => uploadUrl),
+          );
+        }
+        if (
+          url.searchParams.get("action") === "finalizeUpload" &&
+          ++finalizations === 1
+        ) {
+          context.test.network.linkedin.arm({
+            kind: "slow-processing",
+            operation: "upload",
+          });
+          throw new TypeError("Lost upload response");
+        }
+        return answer;
+      },
+    });
+    const target = await sendClip(context);
+    expect(target).toMatchObject({ status: "sent", attempt: 1 });
+    expect(finalizations).toBe(2);
+    expect(reads).toBe(3);
+    expect(context.asked()).toBe(1);
+    expect(await context.posted()).toMatchObject([
+      { text: "A pier\n\nWaves", video: { duration: 3000, alt: "" } },
+    ]);
+    expect(Object.values(await waitsOf(context.workspace, target.id))).toEqual(
+      expect.arrayContaining([2, 5]),
+    );
+    const logged = JSON.stringify([
+      await eventsOf(context.workspace, target.id),
+      await storedProgress(context.workspace),
+    ]);
+    expect(secrets).toHaveLength(4);
+    for (const secret of secrets) expect(logged).not.toContain(secret);
+  });
+
+  it("stops before posting when processing failed, without quoting the response", async () => {
+    const context = await withChannel("live", {
+      interceptNetwork: (network) => (input, init) => {
+        const path = new URL(urlOf(input)).pathname;
+        if (!path.startsWith("/rest/videos/")) return network(input, init);
+        return Promise.resolve(
+          Response.json({
+            id: decodeURIComponent(path.slice("/rest/videos/".length)),
+            status: "PROCESSING_FAILED",
+            processingFailureReason: "private details",
+          }),
+        );
+      },
+    });
+    const target = await sendClip(context);
+    expect(target).toMatchObject({
+      status: "error",
+      error: "LinkedIn could not process the video.",
+    });
+    expect(context.asked()).toBe(0);
+    expect(
+      JSON.stringify(await eventsOf(context.workspace, target.id)),
+    ).not.toContain("private details");
   });
 });
 
