@@ -896,7 +896,7 @@ it("holds a draft with images that the public API shares to what the editor hold
   // through, which the editor does not.
   expect(await api.refused(`/posts/${draft.postId}`, share, 400)).toMatchObject(
     {
-      field: "text",
+      field: "assets.0.image.metadata.altText",
       message: expect.stringContaining("has a description of 2000 characters"),
     },
   );

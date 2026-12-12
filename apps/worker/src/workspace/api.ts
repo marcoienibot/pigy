@@ -411,7 +411,11 @@ function contentField(
     case "too_many_videos":
     case "video_with_images":
       return field("assets");
-    default:
+    case "empty":
+    case "too_long":
+    case "too_long_together":
+    case "too_many_bytes":
+    case "too_much_text":
       return field("text");
   }
 }
