@@ -6,6 +6,7 @@ import { uploadChunks } from "../media/upload.ts";
 import {
   audioCodecs,
   maxVideoBytes,
+  maxVideoPixels,
   mediaTypes,
   videoCodecs,
   videoTypes,
@@ -98,9 +99,6 @@ function named<Schema extends z.ZodType>(
   z.globalRegistry.add(schema, { id, description });
   return schema;
 }
-
-/** How many pixels an image has at most, in words. */
-const maxImagePixelsWords = `${maxImagePixels / 1_000_000} million pixels`;
 
 /** A moment as the API says it: ISO 8601, in UTC. */
 const timeSchema = z.iso.datetime();
@@ -887,7 +885,7 @@ export const apiOperations = {
     method: "post",
     path: "/media",
     summary: "Upload an image or a video",
-    description: `Send the file as the body with \`curl --data-binary @clip.mp4\`. The server reads its bytes regardless of the name and Content-Type. JPEG, PNG, WebP and GIF images can be up to ${maxImageBytes / 1024 / 1024} MiB. MP4 and QuickTime videos can be up to ${maxApiUploadBytes / 1_000_000} MB (${maxApiUploadBytes} bytes) in a single request. Both allow up to ${maxImagePixelsWords}. For larger videos use \`video.url\` or attach the file in the editor and reuse its media ID. The server checks the file and removes camera metadata before it answers. Repeat the upload with the same \`Idempotency-Key\` if the connection breaks or the file takes longer than ${fileArrivalMs / 60_000} minutes (408). An upload counts twice plus once per 5 MiB against the owner's shared upload limit. A missing length reserves at least an image's full allowance.`,
+    description: `Send the file as the body with \`curl --data-binary @clip.mp4\`. The server reads its bytes regardless of the name and Content-Type. JPEG, PNG, WebP and GIF images can be up to ${maxImageBytes / 1024 / 1024} MiB and ${maxImagePixels / 1_000_000} million pixels. MP4 and QuickTime videos can be up to ${maxApiUploadBytes / 1_000_000} MB (${maxApiUploadBytes} bytes) in a single request and ${maxVideoPixels / 1_000_000} million pixels per frame. For larger videos use \`video.url\` or attach the file in the editor and reuse its media ID. The server checks the file and removes camera metadata before it answers. Repeat the upload with the same \`Idempotency-Key\` if the connection breaks or the file takes longer than ${fileArrivalMs / 60_000} minutes (408). An upload counts twice plus once per 5 MiB against the owner's shared upload limit. A missing length reserves at least an image's full allowance.`,
     scope: "media:write",
     upload: { types: mediaTypes, maxBytes: maxApiUploadBytes },
     status: 201,

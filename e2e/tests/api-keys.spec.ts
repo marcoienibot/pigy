@@ -370,10 +370,34 @@ test("a key uploads a video and adds another by URL in a second part", async ({
   await draftRow(page, "The crossing").click();
   for (const [part, duration, alt] of [
     [1, "0:02", "Leaving port"],
-    [2, "0:01", "The ferry"],
+    [2, "0:04", "The ferry"],
   ] as const) {
     const tile = page.getByRole("list", { name: `Video of part ${part}` });
     await expect(tile).toContainText(duration);
     await expect(tile.getByRole("textbox")).toHaveValue(alt);
   }
+
+  // The example in the API docs should play after the Worker has
+  // cleaned it. Check the first frame and a seek with a real decoder.
+  const account = await call(page, key, "/account");
+  const workspace = (account.body as { workspace: { id: string } }).workspace;
+  const { metadata } = made.body as {
+    metadata: { thread: [{ assets: [{ video: { mediaId: string } }] }] };
+  };
+  const id = metadata.thread[0].assets[0].video.mediaId;
+  const played = await page.evaluate(async (src) => {
+    const video = document.createElement("video");
+    if (!video.canPlayType('video/mp4; codecs="avc1.42C01E"')) return null;
+    return new Promise<number[]>((resolve, reject) => {
+      video.onerror = () => reject(new Error("Cannot decode the sandbox MP4"));
+      video.onloadeddata = () => {
+        video.currentTime = video.duration / 2;
+      };
+      video.onseeked = () =>
+        resolve([video.videoWidth, video.videoHeight, video.currentTime]);
+      video.src = src;
+      video.load();
+    });
+  }, `/api/workspaces/${workspace.id}/media/${id}/original`);
+  if (played) expect(played).toEqual([320, 240, 2]);
 });

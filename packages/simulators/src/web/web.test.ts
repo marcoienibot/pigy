@@ -7,7 +7,7 @@ import {
   scanVideo,
 } from "@pigy/core";
 import { describe, expect, it } from "vitest";
-import { createWebSimulator, webImages, webPageAt } from "./index.ts";
+import { createWebSimulator, webImages, webPageAt, webVideo } from "./index.ts";
 
 const web = createWebSimulator();
 
@@ -57,6 +57,7 @@ describe("the simulated web", () => {
   });
 
   it("serves a silent MP4 at the sandbox video address", async () => {
+    expect(webVideo).toBe(sandboxVideo);
     const response = await web.fetch(sandboxVideo);
     expect(response.headers.get("Content-Type")).toBe("video/mp4");
     const bytes = new Uint8Array(await response.arrayBuffer());
@@ -64,7 +65,9 @@ describe("the simulated web", () => {
       type: "video/mp4",
       width: 320,
       height: 240,
-      duration: 1000,
+      duration: 4000,
+      frameRate: 24,
+      videoCodec: "h264",
       audioCodec: null,
     });
   });

@@ -1,5 +1,8 @@
-import { type Fetch, sandboxVideo } from "@pigy/core";
+/// <reference path="./assets.d.ts" />
+
+import type { Fetch } from "@pigy/core";
 import { escapeHtml } from "../world/pages.ts";
+import ferryUrl from "./ferry.mp4?inline";
 
 /**
  * A tiny simulated web: a handful of pages under names that cannot exist
@@ -108,12 +111,13 @@ export const webImages = {
   mislabelled: "https://example.test/images/sunset.txt",
 } as const;
 
-// A one-second, silent MP4 with synthetic samples, like the video in
-// the tests. Made with videoFile({frames: 1, frameRate: 1, audioFormat: null}).
+/** The silent, four-second H.264 example on the sandbox web. */
+export const webVideo = "https://example.test/videos/ferry.mp4";
+
+// An original animation encoded independently of the test video writer.
+// Bundle it with the Worker so the sandbox never needs a network fetch.
 const ferry = Uint8Array.from(
-  atob(
-    "AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAEhtZGF0AAAAAFZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVgAAAj9tb292AAAAbG12aGQAAAAA3ImFANyJhQAAAAPoAAAD6AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAABy3RyYWsAAABcdGtoZAAAAAPciYUA3ImFAAAAAAEAAAAAAAAD6AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAABQAAAAPAAAAAAAWdtZGlhAAAAIG1kaGQAAAAA3ImFANyJhQAAAAPoAAAD6FXEAAAAAAAlaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAHBpZ3kAAAABGm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAANpzdGJsAAAAcnN0c2QAAAAAAAAAAQAAAGJhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAUAA8ABIAAAASAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGP//AAAADGF2Y0MAAAABAAAAGHN0dHMAAAAAAAAAAQAAAAEAAAPoAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAABAAAAAQAAABhzdHN6AAAAAAAAAAAAAAABAAAAQAAAABRzdGNvAAAAAAAAAAEAAAAk",
-  ),
+  atob(ferryUrl.slice(ferryUrl.indexOf(",") + 1)),
   (character) => character.charCodeAt(0),
 );
 
@@ -121,7 +125,7 @@ const ferry = Uint8Array.from(
 const attachments: Readonly<
   Record<string, { body: Uint8Array | string; type: string }>
 > = {
-  [sandboxVideo]: { body: ferry, type: "video/mp4" },
+  [webVideo]: { body: ferry, type: "video/mp4" },
   [webImages.image]: { body: sunset, type: "image/png" },
   [webImages.notAnImage]: {
     body: "<!doctype html><title>Not an image</title>",
