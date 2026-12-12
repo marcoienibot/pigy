@@ -1,7 +1,7 @@
 /**
  * Video files for the tests of videos, made here: the tests import no code
- * of the application. Each is an MP4 laid out as a phone writes one, the
- * movie header before the media data, with H.264 for its picture and no
+ * of the application. Each MP4 uses fast start for Threads, with
+ * the movie header before the media data, H.264 for its picture and no
  * sound. Its frames hold no picture, so a browser does not play it: what
  * pigy does with a video is read from its boxes, which these have.
  */

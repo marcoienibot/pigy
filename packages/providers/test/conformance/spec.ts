@@ -428,27 +428,28 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
       return { progress, key, content };
     }
 
-    // Every step twice, the uploads too: a second upload may
-    // leave a file at the network that is in no post, and
-    // nothing else.
-    const twice: PublishRunner["run"] = async (_name, step) => {
-      const first = await step();
-      const second = await step();
-      // The second run finds what the first published, or looks
-      // for it once more after a wait, as Threads' adapter does
-      // for a part with media that a post of the person's could
-      // read like: it publishes nothing besides.
-      if (second.parts.length < first.parts.length) {
-        expect(second.parts).toEqual(
-          first.parts.slice(0, first.parts.length - 1),
-        );
-        expect(second).toMatchObject({ done: false });
-        expect(second.waitSeconds).toBeGreaterThan(0);
-      } else {
-        expect(second.parts).toEqual(first.parts);
-      }
-      return second;
-    };
+    // Replay every step with the same input, including uploads. Threads
+    // records PUBLISHED before looking for the post, so keep the original
+    // result until the replay can report the ID, even across extra looks.
+    function twice(harness: Harness): PublishRunner {
+      let published: PublishProgress["parts"] = [];
+      return {
+        sleep: (_name, seconds) => harness.sleep(seconds),
+        run: async (_name, step) => {
+          const first = await step();
+          const second = await step();
+          if (first.parts.length > published.length) published = first.parts;
+          if (second.parts.length < published.length) {
+            expect(harness.provider.network).toBe("threads");
+            expect(second.parts).toEqual(published.slice(0, -1));
+            expect(second.done).toBe(false);
+          } else {
+            expect(second.parts).toEqual(published);
+          }
+          return second;
+        },
+      };
+    }
 
     let imageCount = 0;
 
@@ -886,17 +887,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         };
         const { progress } = await publishParts(harness, [text], {
           cards: [card],
-          runner: {
-            sleep: (_name, seconds) => harness.sleep(seconds),
-            run: async (_name, step) => {
-              const first = await step();
-              // The second run finds what the first published, marked
-              // up as it was.
-              const second = await step();
-              expect(second.parts).toEqual(first.parts);
-              return second;
-            },
-          },
+          runner: twice(harness),
         });
         expect(progress.parts).toHaveLength(1);
         if (simulation) expect(simulation.published()).toEqual([text]);
@@ -1117,18 +1108,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
           (part) => `${harness.tag} The ${part} part of a thread, sent twice`,
         );
         const { progress } = await publishParts(harness, texts, {
-          runner: {
-            sleep: (_name, seconds) => harness.sleep(seconds),
-            // What a workflow does when it cannot tell whether a step went
-            // through: it runs the step again, with the same input.
-            run: async (_name, step) => {
-              const first = await step();
-              const second = await step();
-              // The second run finds what the first one published.
-              expect(second.parts).toEqual(first.parts);
-              return second;
-            },
-          },
+          runner: twice(harness),
         });
         expect(progress.done).toBe(true);
         if (harness.simulation) {
@@ -1445,10 +1425,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         ];
         const { progress } = await publishParts(harness, texts, {
           images,
-          runner: {
-            sleep: (_name, seconds) => harness.sleep(seconds),
-            run: twice,
-          },
+          runner: twice(harness),
         });
         expect(progress.done).toBe(true);
         if (!harness.simulation) return;
@@ -1759,10 +1736,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         ];
         const { progress } = await publishParts(harness, texts, {
           videos,
-          runner: {
-            sleep: (_name, seconds) => harness.sleep(seconds),
-            run: twice,
-          },
+          runner: twice(harness),
         });
         expect(progress.done).toBe(true);
         if (!harness.simulation) return;

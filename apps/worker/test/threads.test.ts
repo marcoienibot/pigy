@@ -628,6 +628,67 @@ describe("publishing to Threads", () => {
     );
   });
 
+  it("checks a repeated video in one preparation step before publishing either part", async () => {
+    const context = await withChannel("live");
+    const { client, workspace, browser } = context;
+    const draft = await writeDraft(
+      client,
+      workspace,
+      "A ferry",
+      "The same ferry",
+    );
+    const media = await upload(
+      browser,
+      client,
+      workspace,
+      videoFile({ moovFirst: true }),
+    );
+    for (const id of draft.partIds) await attach(client, id, media.id);
+    const [target = ""] = await publishTo(
+      client,
+      draft.postId,
+      context.channel,
+    );
+    expect(await ended(client, draft.postId)).toMatchObject({ status: "sent" });
+    const events = await eventsOf(workspace, target);
+    const steps = events.flatMap((event) =>
+      event.type === "step_started" && "stepName" in event
+        ? [event.stepName]
+        : [],
+    );
+    expect(steps.filter((name) => name.startsWith("check-video-"))).toEqual([
+      "check-video-1-1",
+    ]);
+    expect(steps.indexOf("check-video-1-1")).toBeLessThan(
+      steps.indexOf("publish-1-1"),
+    );
+    expect(context.asked(publishRequest)).toBe(2);
+  });
+
+  it("checks a video reply before posting the introduction to Threads", async () => {
+    const context = await withChannel("live");
+    const { client, workspace, browser } = context;
+    const draft = await writeDraft(client, workspace, "Start", "The view");
+    const media = await upload(
+      browser,
+      client,
+      workspace,
+      videoFile({ moovFirst: true, editList: "video" }),
+    );
+    await attach(client, draft.partIds[1] ?? "", media.id);
+    const [target = ""] = await publishTo(
+      client,
+      draft.postId,
+      context.channel,
+    );
+    await ended(client, draft.postId);
+    expect(targetOf(client, target).error).toContain("edit list");
+    expect(publishedOf(client, target, draft)).toEqual([]);
+    expect(context.asked(containerRequest)).toBe(0);
+    expect(context.asked(publishRequest)).toBe(0);
+    expect(await context.posted()).toEqual([]);
+  });
+
   it.each([
     ["fast start", videoFile()],
     ["edit list", videoFile({ moovFirst: true, editList: "audio" })],

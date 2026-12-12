@@ -684,6 +684,16 @@ describe("videos", () => {
     expect(shown[9]).toEqual([]);
   });
 
+  it("warns about the video layout that Threads checks at publication", () => {
+    const threads = limitsSchema.parse({
+      network: "threads",
+      maxCharacters: 500,
+    });
+    expect(imageNotes([aVideo()], [threads], false)).toEqual([
+      "Threads needs a video exported with fast start and no edit lists. pigy checks this before publishing.",
+    ]);
+  });
+
   it("says that LinkedIn omits the video description and the card", () => {
     const linkedin = limitsSchema.parse({
       network: "linkedin",

@@ -184,6 +184,11 @@ export function imageNotes(
         "The video has no description. People who use a screen reader hear nothing of it.",
       );
     }
+    if (limits.some(({ network }) => network === "threads")) {
+      notes.push(
+        "Threads needs a video exported with fast start and no edit lists. pigy checks this before publishing.",
+      );
+    }
     const omits = limits.filter(
       (of) => videoLimitsOf(of).maxAltLength === null,
     );

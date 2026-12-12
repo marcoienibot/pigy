@@ -1033,6 +1033,33 @@ export async function deliver(
       reach,
       vault: channelVault,
     } = adapterOf(prepared.channel.network);
+    const media = mediaSource(
+      env.MEDIA,
+      workspace.id,
+      mediaLinksWith(env, developmentCredentialKeys),
+      reach.simulated ? sandboxMediaOrigin : env.APP_URL,
+      now,
+    );
+    // A reply with an incompatible layout would leave an immutable,
+    // half-published thread. Give each distinct file a bounded step of
+    // its own. Only success is recorded, never bytes or a signed link.
+    const { checkVideo } = provider;
+    if (checkVideo && !prepared.progress?.done) {
+      const published = prepared.progress?.parts.length ?? 0;
+      const checkedVideos = new Set<string>();
+      for (const [index, part] of prepared.content.parts.entries()) {
+        const { video } = part;
+        if (index < published || !video || checkedVideos.has(video.id))
+          continue;
+        await tried(`check-video-${index + 1}`, async () => {
+          await checkVideo(media, video);
+          return true;
+        });
+        checkedVideos.add(video.id);
+      }
+      media.checkedVideos = checkedVideos;
+    }
+
     // Nothing has been asked of the network that could publish, and from
     // here on it is. Not earlier: a delivery that ends before this point
     // must leave what the others to its channel have recorded alone.
@@ -1085,19 +1112,7 @@ export async function deliver(
         ...access,
         content,
         cardPictures,
-        // Images and videos are read from the bucket by the names the
-        // step above gave them. A network that fetches an image itself
-        // is told a link that pigy signs: for a live workspace at the
-        // address that this pigy is reached at, which it has to be told,
-        // for a sandbox at one that only its simulated world asks, and
-        // which leads nowhere else.
-        media: mediaSource(
-          env.MEDIA,
-          workspace.id,
-          mediaLinksWith(env, developmentCredentialKeys),
-          reach.simulated ? sandboxMediaOrigin : env.APP_URL,
-          now,
-        ),
+        media,
         // What names the delivery to the network, the same in every
         // attempt.
         key: targetId,

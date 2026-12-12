@@ -1,4 +1,4 @@
-import type { Limits, Network, PostContent } from "@pigy/core";
+import type { ContentVideo, Limits, Network, PostContent } from "@pigy/core";
 import { z } from "zod";
 
 /**
@@ -186,6 +186,8 @@ export type PublishProgress = z.infer<typeof publishProgressSchema>;
  * is refused.
  */
 export type MediaSource = {
+  /** Files already checked for this delivery by this provider's checkVideo. */
+  checkedVideos?: ReadonlySet<string>;
   /**
    * The bytes of the image `id`, whole. They are as many as the network
    * takes of one image at most, so they are held one image at a time.
@@ -525,6 +527,14 @@ export type Provider = {
    * a moment later.
    */
   mentionable?(names: readonly string[]): Promise<string[]>;
+
+  /**
+   * Check requirements that need the bytes of a video. The workflow
+   * checks each distinct remaining file before publishing any more
+   * parts. An adapter used on its own checks an unmarked file before
+   * handing it to the network. The check never contacts the network.
+   */
+  checkVideo?(media: MediaSource, video: ContentVideo): Promise<void>;
 
   /**
    * On a new attempt, whether a picture for the part at `index` can
