@@ -165,11 +165,17 @@ async function uploadVideo(state: State, request: Request, url: URL) {
   }
   // A job is kept for a day, as the files of the account are counted.
   forget(state.videoJobs, ({ createdAt }) => now - createdAt >= dayMs);
+  // A published record and its PDS blob can outlive the job. Keep
+  // the name that both the earlier and the new record will refer to.
+  const stored = state.blobs.get(`${account.id}/${cid}`);
   const job: VideoJob = {
     jobId: `job-${state.world.nextNumber()}`,
     did: account.id,
     cid,
-    blob: state.world.blobs.put(bytes, { type }),
+    blob: state.world.blobs.put(bytes, {
+      type,
+      ...(stored && { restore: stored.blob }),
+    }),
     size: bytes.length,
     width: info.width,
     height: info.height,

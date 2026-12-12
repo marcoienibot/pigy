@@ -1633,42 +1633,76 @@ describe("the video service", () => {
     expect((await upload(sim, token, mov)).status).toBe(400);
   });
 
-  it("can play the same file again after the world dropped the bytes of a published job", async () => {
-    const sim = await setup();
-    const tokens = await connected(sim);
-    const token = String(
-      (await body(await serviceToken(sim, tokens.access_token))).token,
-    );
-    const file = videoFile();
-    const jobId = String((await body(await upload(sim, token, file))).jobId);
-    await jobStatus(sim, jobId);
-    const done = (await (await jobStatus(sim, jobId)).json()) as {
-      jobStatus: { blob: Record<string, unknown> };
-    };
-    const publish = (text: string) =>
-      createRecord(
-        sim,
-        tokens.access_token,
-        post(text, {
-          embed: { $type: "app.bsky.embed.video", video: done.jobStatus.blob },
-        }),
+  it.each([false, true])(
+    "can play the same file again after its bytes were dropped (job pruned: %s)",
+    async (prune) => {
+      const sim = await setup();
+      let tokens = await connected(sim);
+      let token = String(
+        (await body(await serviceToken(sim, tokens.access_token))).token,
       );
-    expect((await publish("Before")).status).toBe(200);
-    const first = feed(sim.world)[0]?.post.video?.blob ?? "";
-    expect(sim.world.blobs.get(first)).toEqual(file);
-    const other = new Uint8Array(8 * 1024 * 1024);
-    for (let size = 0; size < maxBlobBytes; size += other.length) {
-      sim.world.blobs.put(other);
-    }
-    expect(sim.world.blobs.get(first)).toBeUndefined();
-    const again = await upload(sim, token, file);
-    expect(again.status).toBe(409);
-    expect(await body(again)).toMatchObject({ jobId });
-    await jobStatus(sim, jobId);
-    expect((await publish("After")).status).toBe(200);
-    const next = feed(sim.world).find(({ post }) => post.text === "After");
-    expect(sim.world.blobs.get(next?.post.video?.blob ?? "")).toEqual(file);
-  });
+      const file = videoFile();
+      const jobId = String((await body(await upload(sim, token, file))).jobId);
+      await jobStatus(sim, jobId);
+      const done = (await (await jobStatus(sim, jobId)).json()) as {
+        jobStatus: { blob: Record<string, unknown> };
+      };
+      const publish = (text: string) =>
+        createRecord(
+          sim,
+          tokens.access_token,
+          post(text, {
+            embed: {
+              $type: "app.bsky.embed.video",
+              video: done.jobStatus.blob,
+            },
+          }),
+        );
+      expect((await publish("Before")).status).toBe(200);
+      const first = feed(sim.world)[0]?.post.video?.blob ?? "";
+      expect(sim.world.blobs.get(first)).toEqual(file);
+      const other = new Uint8Array(8 * 1024 * 1024);
+      for (let size = 0; size < maxBlobBytes; size += other.length) {
+        sim.world.blobs.put(other);
+      }
+      expect(sim.world.blobs.get(first)).toBeUndefined();
+      if (prune) {
+        sim.world.advance(24 * 60 * minute);
+        tokens = await connected(sim);
+        token = String(
+          (
+            await body(
+              await serviceToken(sim, tokens.access_token, {
+                exp: String(Math.floor(sim.world.now().getTime() / 1000) + 60),
+              }),
+            )
+          ).token,
+        );
+        // The service forgets old jobs on the next distinct upload.
+        expect(
+          (await upload(sim, token, videoFile({ frames: 12 }))).status,
+        ).toBe(200);
+        expect((await jobStatus(sim, jobId)).status).toBe(404);
+      }
+      const again = await upload(sim, token, file);
+      expect(again.status).toBe(prune ? 200 : 409);
+      const nextJob = String((await body(again)).jobId);
+      if (prune) {
+        expect(nextJob).not.toBe(jobId);
+        await jobStatus(sim, nextJob);
+      } else {
+        expect(nextJob).toBe(jobId);
+      }
+      await jobStatus(sim, nextJob);
+      expect((await publish("After")).status).toBe(200);
+      for (const text of ["Before", "After"]) {
+        const entry = feed(sim.world).find(({ post }) => post.text === text);
+        const bytes = sim.world.blobs.get(entry?.post.video?.blob ?? "");
+        expect(bytes).toBeDefined();
+        expect(bytes).toEqual(file);
+      }
+    },
+  );
 
   it("refuses an embed of a video that the PDS does not have", async () => {
     const sim = await setup();
