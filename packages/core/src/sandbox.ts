@@ -195,7 +195,7 @@ export const sandboxPostSchema: z.ZodType<SandboxPost> = z.object({
       picture: z
         .string()
         .max(100)
-        .regex(/^blob[0-9]+$/)
+        .regex(/^[A-Za-z0-9_-]+$/)
         .optional(),
     })
     .nullable(),

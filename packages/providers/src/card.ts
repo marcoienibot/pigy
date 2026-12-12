@@ -307,8 +307,9 @@ export type PageHead = {
  *   `<a title="<title>No title</title>">` holds no title. A tag is
  *   given up after `maxTagLength`, with what was looked through for
  *   its end.
- * - Keep recovering text from a malformed page as before, but only
- *   the head can make us fetch a picture. The body can begin with
+ * - Recover text beyond the head where possible. An unclosed title
+ *   or raw text element takes the rest of the page with it. Only the
+ *   head can make us fetch a picture. The body can begin with
  *   text or a start tag even if both `</head>` and `<body>` are omitted.
  *   A template has content of its own, which can include another
  *   template. A noscript is passed over as raw text.
@@ -331,6 +332,7 @@ export function readPage(html: string): PageHead {
   const budget = maxWork(page.length);
   // The patterns are of this call alone: each keeps where it searches
   // from. Each takes the name with the character that ends it.
+  const commentEnd = /--!?>/g;
   const closes = new Map([
     ["script", /<\/script[\t\n\f\r />]/gi],
     ["style", /<\/style[\t\n\f\r />]/gi],
@@ -374,11 +376,17 @@ export function readPage(html: string): PageHead {
     head.work++;
 
     if (page.startsWith("<!--", open)) {
-      // "<!-->" is a comment too: its end may begin within its beginning.
-      const end = page.indexOf("-->", open + 2);
-      if (end === -1) break;
-      head.work += end - open;
-      position = end + 3;
+      // HTML also ends a comment at "--!>" and accepts the abrupt
+      // endings "<!-->" and "<!--->". Never skip a body tag after one.
+      const start = open + 4;
+      if (page[start] === ">") position = start + 1;
+      else if (page.startsWith("->", start)) position = start + 2;
+      else {
+        commentEnd.lastIndex = start;
+        if (!commentEnd.test(page)) break;
+        position = commentEnd.lastIndex;
+      }
+      head.work += position - open - 1;
       continue;
     }
     // A doctype or bogus comment is not body text.

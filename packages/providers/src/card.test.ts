@@ -818,7 +818,15 @@ describe("the picture offered by a page", () => {
     expect(urls()).toEqual([url, source]);
   });
 
-  it.each(["<main>", "<a href='/'>", "<div>", "Text", " &amp; ", "1 < 2"])(
+  it.each([
+    "<main>",
+    "<a href='/'>",
+    "<div>",
+    "Text",
+    " &amp; ",
+    "1 < 2",
+    "<!--a--!><main><!--b-->",
+  ])(
     "ignores a picture after %s starts the body without a body tag",
     async (body) => {
       const { fetch, urls } = web({
@@ -836,6 +844,15 @@ describe("the picture offered by a page", () => {
       // The page can change between the preview and publication.
       expect(await fetchCardPicture(fetch, card, [], signal())).toBeNull();
       expect(urls()).toEqual([url, url]);
+    },
+  );
+
+  it.each(["title", "textarea", "iframe", "noscript"])(
+    "stops reading tags inside an unclosed %s",
+    (tag) => {
+      expect(
+        cardOf(url, `<${tag}>Text<meta property="og:title" content="Hidden">`),
+      ).toBeNull();
     },
   );
 

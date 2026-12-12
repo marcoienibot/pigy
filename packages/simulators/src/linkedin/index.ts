@@ -48,8 +48,7 @@ export type { LinkedInClient, LinkedInMember } from "./state.ts";
  *   they are: the secret of an application too.
  *
  * Not simulated: organizations and their pages, videos, documents, polls,
- * the picture of an article, comments, mentions of members, reading a
- * post, which takes a
+ * comments, mentions of members, reading a post, which takes a
  * permission that LinkedIn gives few applications, refresh tokens, which
  * it gives few as well, the ID token of OpenID Connect, and the limits
  * that LinkedIn keeps per application.
