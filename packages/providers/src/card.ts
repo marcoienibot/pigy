@@ -197,32 +197,30 @@ function charsetOf(contentType: string): string | undefined {
 /** Whether `charset` is a name of UTF-8, which is how a page is read. */
 const isUtf8 = (charset: string) => /^utf-?8$/i.test(charset.trim());
 
-// The tags that the scan knows, each with what follows its "<". The
-// longest is seven characters.
-const knownTags = [
+// A start tag outside this set ends the head. Some of these are old
+// names that the HTML parser still accepts in the head.
+const headTags = new Set([
+  "html",
+  "head",
+  "base",
+  "basefont",
+  "bgsound",
+  "link",
+  "meta",
   "script",
   "style",
-  "meta",
+  "noscript",
+  "noframes",
+  "template",
   "title",
-  "/head",
-  "body",
-  "svg",
-] as const;
+]);
 
-/**
- * Whether the name of a tag ends before `character`: at whitespace, "/"
- * or ">", as in the HTML standard, and at nothing else. "<metadata>" is
- * no "<meta>", and "</scripture>" closes no script.
- */
-const endsName = (character: string | undefined) =>
-  isSpace(character) || character === "/" || character === ">";
-
-/** The tag that begins at `open` of `html`, if it is one of `knownTags`. */
-function knownTagAt(html: string, open: number) {
-  const begins = asciiLower(html.slice(open + 1, open + 9));
-  return knownTags.find(
-    (name) => begins.startsWith(name) && endsName(begins[name.length]),
-  );
+// Look only as far as the longest name we need, "/template", and the
+// character that ends it. Anything else is an unknown tag. A name ends
+// at whitespace, "/" or ">", so "<metadata>" is not "<meta>".
+function tagAt(page: string, open: number) {
+  const beginning = page.slice(open + 1, open + 11);
+  return asciiLower(/^\/?[a-z]+(?=[\t\n\f\r />])/i.exec(beginning)?.[0] ?? "");
 }
 
 /** Whether `character` is one of the letters that the name of a tag begins with. */
@@ -309,9 +307,11 @@ export type PageHead = {
  *   `<a title="<title>No title</title>">` holds no title. A tag is
  *   given up after `maxTagLength`, with what was looked through for
  *   its end.
- * - The title is the first `<title>` before the head ends, which is at
- *   `</head>`, `<body>` or `<svg>`: a picture in the body has titles of
- *   its own, which are no title of the page.
+ * - Keep recovering text from a malformed page as before, but only
+ *   the head can make us fetch a picture. The body can begin with
+ *   text or a start tag even if both `</head>` and `<body>` are omitted.
+ *   A template has content of its own, which can include another
+ *   template. A noscript is passed over as raw text.
  *
  * Every search goes forward from where the scan stands, and the scan
  * moves past what a search found. A search that finds nothing ends the
@@ -331,13 +331,22 @@ export function readPage(html: string): PageHead {
   const budget = maxWork(page.length);
   // The patterns are of this call alone: each keeps where it searches
   // from. Each takes the name with the character that ends it.
-  const closes = {
-    script: /<\/script[\t\n\f\r />]/gi,
-    style: /<\/style[\t\n\f\r />]/gi,
-    title: /<\/title[\t\n\f\r />]/gi,
-  };
-  let inHead = true;
-  let titleCloses = true;
+  const closes = new Map([
+    ["script", /<\/script[\t\n\f\r />]/gi],
+    ["style", /<\/style[\t\n\f\r />]/gi],
+    ["noscript", /<\/noscript[\t\n\f\r />]/gi],
+    ["noframes", /<\/noframes[\t\n\f\r />]/gi],
+    ["title", /<\/title[\t\n\f\r />]/gi],
+    // Inside a template even a literal "</template>" in one of these
+    // must not let what follows it out into the head.
+    ["textarea", /<\/textarea[\t\n\f\r />]/gi],
+    ["iframe", /<\/iframe[\t\n\f\r />]/gi],
+    ["noembed", /<\/noembed[\t\n\f\r />]/gi],
+    ["xmp", /<\/xmp[\t\n\f\r />]/gi],
+  ]);
+  let canTakeTitle = true;
+  let canOfferPicture = true;
+  let templates = 0;
   let metaTags = 0;
   let tags = 0;
   let position = 0;
@@ -354,14 +363,15 @@ export function readPage(html: string): PageHead {
     return end;
   };
   while (position < page.length) {
-    const open = page.indexOf("<", position);
-    if (open === -1) {
-      head.work += page.length - position;
-      break;
+    while (position < page.length && page[position] !== "<") {
+      if (templates === 0 && !isSpace(page[position])) canOfferPicture = false;
+      position++;
+      head.work++;
     }
-    head.work += open + 1 - position;
-    if (++tags > maxTags || head.work > budget) break;
-    position = open + 1;
+    if (position === page.length || ++tags > maxTags || head.work > budget)
+      break;
+    const open = position++;
+    head.work++;
 
     if (page.startsWith("<!--", open)) {
       // "<!-->" is a comment too: its end may begin within its beginning.
@@ -371,41 +381,67 @@ export function readPage(html: string): PageHead {
       position = end + 3;
       continue;
     }
+    // A doctype or bogus comment is not body text.
+    if (page[position] === "!" || page[position] === "?") {
+      const end = page.indexOf(">", position);
+      if (end === -1) break;
+      head.work += end - position;
+      position = end + 1;
+      continue;
+    }
     // A tag begins with a letter, after the "/" of one that closes.
-    // Any other "<" is text, or a declaration, which has no quotes.
+    // A bare "<" is text.
     const from = page[position] === "/" ? position + 1 : position;
-    if (!isLetter(page[from])) continue;
-    const tag = knownTagAt(page, open);
+    if (!isLetter(page[from])) {
+      if (templates === 0) canOfferPicture = false;
+      continue;
+    }
+    const tag = tagAt(page, open);
+    const opening = from === position;
     const end = pass(from);
-    if (tag === undefined || end === -1) continue;
-
-    if (tag === "/head" || tag === "body" || tag === "svg") {
-      inHead = false;
-    } else if (tag === "script" || tag === "style") {
-      const pattern = closes[tag];
+    if (end === -1) {
+      // We gave up inside a tag. We cannot tell where the head ends.
+      canOfferPicture = false;
+      continue;
+    }
+    if (tag === "template") {
+      templates++;
+      continue;
+    }
+    if (tag === "/template") {
+      if (templates > 0) templates--;
+      continue;
+    }
+    if (tag === "plaintext") break;
+    if (templates === 0) {
+      if (tag === "/head" || tag === "body" || tag === "svg")
+        canTakeTitle = false;
+      if (
+        (opening && !headTags.has(tag)) ||
+        tag === "/head" ||
+        tag === "/html" ||
+        tag === "/body" ||
+        tag === "/br"
+      )
+        canOfferPicture = false;
+    }
+    const pattern = closes.get(tag);
+    if (pattern) {
       pattern.lastIndex = position;
       const closing = pattern.exec(page);
       if (closing === null) break;
       head.work += closing.index - position;
-      // Past the tag that closes it, which ends like every other.
-      pass(closing.index + 2);
-    } else if (tag === "title") {
-      // A title that is not closed is none, and neither is any after
-      // it: the search for its end is not made again.
-      if (!titleCloses) continue;
-      closes.title.lastIndex = position;
-      const closing = closes.title.exec(page);
-      if (closing === null) {
-        head.work += page.length - position;
-        titleCloses = false;
-        continue;
-      }
-      head.work += closing.index - position;
-      if (head.title === undefined && inHead) {
+      if (
+        tag === "title" &&
+        templates === 0 &&
+        head.title === undefined &&
+        canTakeTitle
+      ) {
         head.title = page.slice(position, closing.index);
       }
-      pass(closing.index + 2);
-    } else if (metaTags < maxMetaTags) {
+      // Past the tag that closes it, which ends like every other.
+      if (pass(closing.index + 2) === -1) canOfferPicture = false;
+    } else if (templates === 0 && tag === "meta" && metaTags < maxMetaTags) {
       metaTags++;
       // Looked at once for its end, and twice more here: to cut the
       // attributes out and to read them.
@@ -423,7 +459,7 @@ export function readPage(html: string): PageHead {
         attributes.get("property") ?? attributes.get("name") ?? "",
       );
       // A tag in the body cannot make pigy ask for a file.
-      if (!inHead && pictureTags.includes(key)) continue;
+      if (!canOfferPicture && pictureTags.includes(key)) continue;
       if (key && content !== undefined && !head.meta.has(key)) {
         head.meta.set(key, content);
       }

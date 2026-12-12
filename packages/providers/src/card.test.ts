@@ -337,6 +337,8 @@ describe("readPage: the work that a page makes", () => {
     ["tags whose quote never closes", '<meta "'],
     ["titles that never close", "<title>"],
     ["titles that close", "<title></title>"],
+    ["nested templates", "<template> <main> "],
+    ["noscripts that close", "<noscript>text</noscript>"],
     ["brackets", "<"],
     ["tags that mean nothing here", '<a href="x">'],
     ["tags whose quote never closes, of any name", '<a b="'],
@@ -801,7 +803,7 @@ describe("the picture offered by a page", () => {
 
   it("ignores markup in quotes, scripts, comments and the body and falls back to Twitter after a private address", async () => {
     const fake = '<meta property="og:image" content="/not-the-picture.jpg">';
-    const ignored = `<title>Title</title><script>${fake}</script><!-- ${fake} --><a title='${fake}'>`;
+    const ignored = `<title>Title</title><script>${fake}</script><!-- ${fake} --><link title='${fake}'>`;
     expect(cardOf(url, page(ignored) + fake)?.hasPicture).toBeUndefined();
     const { fetch, urls } = web({
       [url]: () =>
@@ -809,6 +811,47 @@ describe("the picture offered by a page", () => {
           page(
             `${ignored}<meta property="og:image" content="https://local.internal/a"><meta name="twitter:image" content="${source}">`,
           ),
+        ),
+      [source]: () => new Response("bytes"),
+    });
+    await fetchCardPicture(fetch, card, [], signal());
+    expect(urls()).toEqual([url, source]);
+  });
+
+  it.each(["<main>", "<a href='/'>", "<div>", "Text", " &amp; ", "1 < 2"])(
+    "ignores a picture after %s starts the body without a body tag",
+    async (body) => {
+      const { fetch, urls } = web({
+        [url]: () =>
+          html(
+            `<title>Title</title>${body}<meta property="og:image" content="${source}">`,
+          ),
+        [source]: () => new Response("bytes"),
+      });
+      expect(await fetchLinkCard(fetch, url)).toEqual({
+        url,
+        title: "Title",
+        description: "",
+      });
+      // The page can change between the preview and publication.
+      expect(await fetchCardPicture(fetch, card, [], signal())).toBeNull();
+      expect(urls()).toEqual([url, url]);
+    },
+  );
+
+  it("passes over inert content and still takes the picture of the head", async () => {
+    const fake = '<meta property="og:image" content="/inert.jpg">';
+    const inert = `<template><main><template></template><script>"</template>"</script>${fake}</main></template>
+      <template><textarea></template></textarea>${fake}</template>
+      <noscript>${fake}</noscript>`;
+    expect(
+      cardOf(url, page(`<title>Title</title>${inert}`))?.hasPicture,
+    ).toBeUndefined();
+    const { fetch, urls } = web({
+      [url]: () =>
+        html(
+          page(`<title>Title</title>${inert}
+        <base href="/"><link rel="icon"><meta property="og:image" content="${source}">`),
         ),
       [source]: () => new Response("bytes"),
     });
