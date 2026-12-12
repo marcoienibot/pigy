@@ -773,23 +773,39 @@ function Editor({
     [readerNetworks],
   );
 
-  // The cards that the parts are cardsShown with, for each network by the
+  // The cards that the parts are shown with, for each network by the
   // link that the network leads with, over the whole text: LinkedIn makes
   // one post of the parts, with one card. Each part is handed its own as
   // a text, which is the same from one key to the next unless it has
   // changed: the field of a part renders again only then.
   const texts = parts.map(({ text }) => text);
-  const cardsShown = previewsOf(texts, networks);
-  const previews = cardsShown.map((ofPart) => JSON.stringify(ofPart));
-  // Whether a network that makes one post of the parts shows the card of
-  // a link of the text: images in any part take its place there.
-  const joinedCard = cardsShown.some((ofPart) =>
+  const cards = previewsOf(texts, networks);
+  // The note under an attachment says when it replaces a card, even
+  // when the link is in a different part of a joined post.
+  const joinedCard = cards.some((ofPart) =>
     ofPart.some((preview) =>
       preview.networks.some(
         (network) => networkInfo[network].thread === "joined",
       ),
     ),
   );
+  const attached = parts.map(({ id }) => imagesOf(partImages, id).length > 0);
+  const anyAttached = attached.some(Boolean);
+  // With no account chosen the editor still previews the page.
+  const cardsShown =
+    !anyAttached || networks.length === 0
+      ? cards
+      : cards.map((ofPart, index) =>
+          ofPart.flatMap(({ link, networks }) => {
+            const shown = networks.filter(
+              (network) =>
+                cardMaker[network] === "network" ||
+                (networkInfo[network].thread !== "joined" && !attached[index]),
+            );
+            return shown.length ? [{ link, networks: shown }] : [];
+          }),
+        );
+  const previews = cardsShown.map((ofPart) => JSON.stringify(ofPart));
   const [answers] = useState<EditorAnswers>(() => ({
     cards: new Answers({ lasts: (card) => (card === null ? noLastsMs : null) }),
     handles: new Answers({

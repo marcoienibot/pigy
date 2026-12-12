@@ -21,6 +21,7 @@ import {
   sentPost,
 } from "../app.ts";
 import { expect, type Locator, type Page, test } from "../fixtures.ts";
+import { file, png } from "../images.ts";
 
 // What a text has besides its words: the editor marks its links, mentions
 // and hashtags as the accounts that get it will take them, previews the
@@ -680,6 +681,29 @@ test("each network is said to show the card of the link that it leads with, and 
   await expect(second).toContainText("A story from the simulated news");
   await expect(second).toContainText("Bluesky shows this with the post.");
   await expect(second).not.toContainText("LinkedIn");
+
+  const first = linkPreview(partField(page, 1));
+  const picture = "try to include the page’s picture";
+  await partField(page, 1).fill("Read https://blog.example.test/first-post");
+  await expect(first).toContainText(picture);
+  // An attachment in another part replaces only LinkedIn's card.
+  await page
+    .getByLabel("Image files for part 2")
+    .setInputFiles(file("boats.png", png(320, 240)));
+  await expect(first).toContainText("Bluesky shows this with the post.");
+  await expect(first).not.toContainText("LinkedIn");
+  await expect(first).toContainText(picture);
+  await expect(second).toHaveCount(0);
+  await page
+    .getByLabel("Image files for part 1")
+    .setInputFiles(file("gulls.png", png(240, 320)));
+  await expect(first).toHaveCount(0);
+  await expect(page.locator("[data-image-notes]").first()).toContainText(
+    "no card for the link",
+  );
+  await page.getByRole("button", { name: "Remove image 1 of part 1" }).click();
+  await expect(first).toContainText(picture);
+  await expect(first).not.toContainText("LinkedIn");
   expect(await overflowOf(page)).toBeLessThanOrEqual(0);
 });
 
