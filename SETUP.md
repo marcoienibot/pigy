@@ -15,6 +15,8 @@ Commands run from the root of the repository unless they say otherwise. `wrangle
 - For LinkedIn and Threads, an application at each. Both can wait: without them the sandbox works in full, and Mastodon and Bluesky connect for real.
 - Node.js 22 and pnpm 12 on your machine, as in `README.md`, and `openssl`.
 
+Run `pnpm install` in the repository before using Wrangler.
+
 ## 2. The Cloudflare account
 
 1. Create the account, and subscribe to Workers Paid under Workers & Pages → Plans.
@@ -29,7 +31,6 @@ By hand, from your machine. The deploys after it can come from CI, section 6.
 
 ```sh
 wrangler r2 bucket create pigy-media
-pnpm install
 pnpm build
 pnpm --filter @pigy/web exec wrangler deploy
 wrangler d1 migrations apply DB --remote
@@ -77,7 +78,7 @@ Do them in this order: the first three are what it takes to sign in.
 | `VAPID_PRIVATE_KEY` | The output of the same `openssl` command, by itself, without `1:` |
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | The application of step 4.2 |
 | `THREADS_APP_ID`, `THREADS_APP_SECRET` | The app of step 4.3 |
-| `APP_URL` | `https://<host>`, the address that pigy is reached at, without a path. It is no secret, and can be a variable instead. Threads fetches images and videos at signed links on this origin. Without it a delivery with either to a real Threads account fails. Nothing else needs it |
+| `APP_URL` | `https://<host>`, the address that pigy is reached at, without a path. It is no secret, and can be a variable instead. Threads fetches images and videos at signed links on this origin. Without it a delivery with either to a real Threads account fails. pigy also excludes this host from link card and API media downloads |
 
 The command for a key of Bluesky and for the VAPID key, run once for each:
 
@@ -105,9 +106,11 @@ In the Google Cloud console, under APIs & Services:
 
 `AGENTS.md`, "Deployment", the entry for `THREADS_APP_ID`, and `PLAN.md` section 18. In short: an app at https://developers.facebook.com/apps with the use case "Access the Threads API", its six permissions, and the redirect callback address `https://<host>/connect/threads/callback`. The two secrets are the Threads app ID and the Threads app secret of the use case, not those of the Meta app around it. Until Meta has reviewed the app, every person who posts to Threads has to be added as a Threads tester and accept the invitation in the settings of their Threads account. The fields for an uninstall and a delete callback address are entered as `AGENTS.md` says, and nothing answers at them yet.
 
-## 5. Invite people
+## 5. Set up test access
 
-Sign in, and add addresses under Settings → Access. Somebody who is not invited sees a page that says that pigy is invite-only.
+Use accounts you control for the first checks. Sign in as an admin and add a test address under Settings → Access. Anyone else should see the invite-only page unless they are an admin. Wait until you have reviewed the deployed app and completed the checks in sections 7 and 8 before inviting other people.
+
+Try removing the test address. Its sessions end, its API keys are revoked and both workspaces freeze. Renewals, scheduled publishing and stats pause. Queued deliveries stop, but a delivery already sending may finish. Adding the address again lets the person sign in. That sign-in thaws the workspaces and can send posts up to an hour late. The old keys stay revoked. Changing `ADMIN_EMAILS` alone does not freeze workspaces or revoke keys.
 
 ## 6. Deploying from CI
 
@@ -133,13 +136,13 @@ Three things that the job cannot see for you, from `AGENTS.md`, "Deployment":
 
 ## 7. After the first deploy: what to try
 
-In this order. Each is something that only a deployed pigy can show.
+Use dedicated test accounts. The live checks publish real posts.
 
 1. Sign in with Google, on a desktop and on a phone. Sign out. Sign in with an address that is not invited, and see the invite-only page.
 2. The sandbox: connect a simulated account of each network on the Channels screen, publish a post, and find it on the Simulator screen.
 3. Switch to live. Connect one real account per network: Mastodon and Bluesky need nothing more, LinkedIn and Threads need steps 4.2 and 4.3. Bluesky cannot be tried before this point at all: it reads pigy's client metadata from `https://<host>/connect/bluesky/client-metadata.json`.
 4. Publish a post to each, and a thread. Find them on the networks, and on the Sent screen. Attach a photo from a phone to a post for each network, describe it, and find it there with its description and standing up as it was taken. Two photos for Threads make a carousel, which Threads fetched from pigy itself, and a thread with a photo in each part is one post on LinkedIn with both.
-   - Before trying video on a live account, use a short MP4 with H.264 video and AAC audio under 24 MiB. Publish it in the sandbox to Mastodon and Bluesky. Play it on Sent and in each simulated feed. Check sound, orientation and seeking.
+   - Before trying video on a live account, use a short MP4 with H.264 video and AAC audio. Choose at least three seconds and 75,000 bytes, under 24 MiB, exported with fast start and no edit lists. Publish it in the sandbox to Mastodon, Bluesky, LinkedIn and Threads. Play it on Sent and in each simulated feed. Check sound, orientation and seeking. If a clip approaches the sandbox limit, try one network at a time. Older videos can be evicted when the simulated world fills up.
    - Repeat with a recording you can publish on your real test accounts. An older Bluesky connection may need permission to upload videos. If pigy asks for it, connect the account again from Channels.
 5. Schedule a post for a few minutes ahead, close the app, and see it go out.
 6. Install pigy on a phone: from the menu of Chrome on Android, and with "Add to Home Screen" in Safari on iOS. Open it without a connection.
