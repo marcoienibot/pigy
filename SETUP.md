@@ -77,7 +77,7 @@ Do them in this order: the first three are what it takes to sign in.
 | `VAPID_PRIVATE_KEY` | The output of the same `openssl` command, by itself, without `1:` |
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | The application of step 4.2 |
 | `THREADS_APP_ID`, `THREADS_APP_SECRET` | The app of step 4.3 |
-| `APP_URL` | `https://<host>`, the address that pigy is reached at, without a path. It is no secret, and can be a variable instead. Threads fetches the images of a post from pigy at a link that is made with it, so without it no post with an image goes to a real Threads account. Nothing else needs it |
+| `APP_URL` | `https://<host>`, the address that pigy is reached at, without a path. It is no secret, and can be a variable instead. Threads fetches images and videos at signed links on this origin. Without it a delivery with either to a real Threads account fails. Nothing else needs it |
 
 The command for a key of Bluesky and for the VAPID key, run once for each:
 
@@ -233,7 +233,7 @@ What is known, and what to check. pigy has no backup of its own.
 
 ## 11. A custom domain
 
-`PLAN.md` section 20 has what moving to another address means. pigy takes its address from the request, so nothing in the code or the secrets changes, but `APP_URL`, which Threads fetches the images of a post at: set it to the new address once the domain answers. In order:
+`PLAN.md` section 20 has what moving to another address means. pigy takes its address from the request, so nothing in the code or the secrets changes, but `APP_URL`, where Threads fetches images and videos: set it to the new address once the domain answers. In order:
 
 1. Add the domain to the Worker: Workers & Pages → pigy → Settings → Domains & Routes → Custom domain.
 2. Add `https://<new host>/api/auth/google/callback` to the Google client, `https://<new host>/connect/linkedin/callback` to the LinkedIn application and `https://<new host>/connect/threads/callback` to the Threads app, and keep the old ones until nobody uses the old address.

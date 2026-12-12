@@ -702,7 +702,7 @@ export function validateContent(
   const media = limits && mediaLimitsOf(limits);
   const service = limits?.network ?? account.network;
   const network = networkNames[service];
-  // LinkedIn makes one post of a thread, with the images of every part.
+  // LinkedIn makes one post of a thread, with its images or one video.
   const together = service === "linkedin";
   const images = content.parts.reduce(
     (count, part) => count + (part.media?.length ?? 0),

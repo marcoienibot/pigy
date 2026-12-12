@@ -66,9 +66,9 @@ type Secrets = {
    * "https://pigy.example.workers.dev", without a path. It is no secret,
    * and declared here because it is set per deployment and can be
    * missing. Work that no request stands behind makes addresses with it:
-   * the link at which Threads fetches an image of a post, see
-   * src/media/links.ts. Without it no post with an image goes to a real
-   * Threads account. A sandbox needs none.
+   * the link at which Threads fetches an image or video of a post, see
+   * src/media/links.ts. Without it no post with attachments goes to a
+   * real Threads account. A sandbox needs none.
    */
   APP_URL?: string;
 };

@@ -194,22 +194,17 @@ export type Harness = {
   /** Undefined in a live run. */
   simulation: Simulation | undefined;
   /**
-   * Where the provider reads the images of a test from, which are
-   * `images`, by the names that the content has for them. Left out where
-   * the bytes are all that a provider asks for: the tests then hand them
-   * out themselves. A network that fetches an image from an address, as
-   * Threads does, needs somebody to serve it: a simulation says how, and
-   * a live run that cannot leaves the tests of images out, with
-   * `noImages`.
+   * The images and videos of a test, by the names the content has for
+   * them. A network like Threads fetches them at an address served by
+   * the harness. A provider that needs only the bytes can use the
+   * default source in memory.
    */
-  mediaOf?(images: ReadonlyMap<string, Uint8Array>): MediaSource;
+  mediaOf?(files: ReadonlyMap<string, Uint8Array>): MediaSource;
   /** True for a run that cannot publish an image: see `mediaOf`. */
   noImages?: boolean;
   /**
-   * True for a run that cannot publish a video: where the adapter
-   * publishes none yet, and in a live run, whose network would have to
-   * play the video that the tests make byte by byte, which has no picture
-   * in it. PLAN.md section 19 has what a live run of videos takes.
+   * Live harnesses omit the video cases because the files made in
+   * tests have no playable frames. See PLAN.md section 19.
    */
   noVideos?: boolean;
   /**

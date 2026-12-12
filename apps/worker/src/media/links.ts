@@ -74,7 +74,7 @@ export type MediaLinks = {
     now: Date,
   ): Promise<string>;
   /**
-   * The key in the bucket of the image that the link `url` leads to, or
+   * The key in the bucket of the file that the link `url` leads to, or
    * undefined if the link is not one that this pigy signed, or has
    * expired by `now`, or names nothing that is published.
    */

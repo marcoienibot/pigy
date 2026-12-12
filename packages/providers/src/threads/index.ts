@@ -48,7 +48,7 @@ import { videoWait } from "../video.ts";
  *   refuses asks for a refresh, and the refresh has to come by a timer.
  * - Threads has no way for an app to give an access back.
  * - Threads takes no bytes of an image or video. It is told an address, and
- *   fetches the image from there itself: a link of pigy's that is signed
+ *   fetches the file from there itself: a link of pigy's that is signed
  *   and good for a short time, `MediaSource.link`, made in the step that
  *   hands it over and put nowhere else.
  */

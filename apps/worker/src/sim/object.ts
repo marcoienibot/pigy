@@ -158,7 +158,7 @@ export function simWorldObject({
   /** See `AppDependencies`. */
   developmentBlueskyClientKeys: string | undefined;
   /**
-   * See `AppDependencies`: what the links to the images of a sandbox are
+   * See `AppDependencies`: what the links to the files of a sandbox are
    * signed with where `CREDENTIAL_KEYS` is not set, as the workflow signs
    * them.
    */

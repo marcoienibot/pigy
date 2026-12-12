@@ -78,8 +78,7 @@ ADMIN_EMAILS=admin@example.com
 # turn them on again.
 #VAPID_PRIVATE_KEY=
 # The address that this pigy is reached at from the internet, without a
-# path. Threads fetches the images of a post from pigy, at a link that pigy
-# makes with this address: without this line no post with an image goes to
-# a real Threads account. Which a pigy at localhost cannot do anyway:
-# Threads cannot reach it. The sandbox needs none.
+# path. Threads fetches images and videos at signed links on this origin.
+# A real Threads account needs it for posts with attachments. Threads
+# cannot reach localhost. The sandbox needs none.
 #APP_URL=

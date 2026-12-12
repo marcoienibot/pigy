@@ -212,10 +212,8 @@ const maxBytes = 256 * 1024;
 // may count against the limits of the day, so they are few.
 const imageWaitSeconds = 10;
 const maxImageWaits = 6;
-// How often the images of a post are uploaded anew when LinkedIn goes on
-// refusing it for one of them after those waits: once. The second time,
-// the step asks to be tried again, with the waits and the limit of the
-// caller.
+// Start the upload over once for a missing video or repeated refusals
+// naming an attachment.
 const maxRestarts = 1;
 // How long a run of those refusals lasts, from the first: an hour. The
 // progress of a delivery stays for its next attempt, so a step that is

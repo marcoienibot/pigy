@@ -705,10 +705,9 @@ export async function deliver(
    *
    * A step that the adapter says can be run again all the same, because
    * it posts nothing, `stepRepeatsSafely` of the contract, is not noted:
-   * it is run again like a step of an adapter that repeats safely. That
-   * is an upload of an image to LinkedIn, which leaves an image in no
-   * post when it is run twice, and which would otherwise end a delivery
-   * as `uncertain` with nothing posted whenever its answer was lost.
+   * LinkedIn can repeat an image or video upload and ask for video
+   * status again. A repeated upload can leave an unused file. Only a
+   * separate step can post, which needs the note.
    */
   const sendingOnce = (provider: Provider): Provider =>
     provider.repeatsSafely
