@@ -1,4 +1,4 @@
-import type { Fetch } from "@pigy/core";
+import { type Fetch, imageTypes } from "@pigy/core";
 import { askableUrl } from "./host.ts";
 import { following, redirects, timeLimit } from "./http.ts";
 
@@ -109,7 +109,10 @@ export async function fetchAsset(
         try {
           response = await fetch(at, {
             method: "GET",
-            headers: { Accept: "image/*", "User-Agent": "pigy (image)" },
+            headers: {
+              Accept: imageTypes.join(", "),
+              "User-Agent": "pigy (image)",
+            },
             // Followed by `following`, which looks at each address.
             redirect: "manual",
             signal,
@@ -150,28 +153,27 @@ export async function fetchAsset(
     const reader = response.body?.getReader();
     let bytes = 0;
     if (reader) {
-      for (;;) {
-        let read: ReadableStreamReadResult<Uint8Array>;
-        try {
-          read = await reader.read();
-        } catch (cause) {
-          // A body that breaks off, or takes too long.
-          throw failed(cause);
+      try {
+        for (;;) {
+          let read: ReadableStreamReadResult<Uint8Array>;
+          try {
+            read = await reader.read();
+          } catch (cause) {
+            // A body that breaks off, or takes too long.
+            throw failed(cause);
+          }
+          if (read.done) break;
+          bytes += read.value.byteLength;
+          if (bytes > limits.maxBytes) throw tooLarge();
+          if (read.value.byteLength > 0) await sink(read.value);
+          // A sink that is slower than the time, or a caller that has
+          // gone: what the sink was handed is its own, and the rest is not
+          // read.
+          if (signal.aborted) throw failed(signal.reason);
         }
-        if (read.done) break;
-        bytes += read.value.byteLength;
-        if (bytes > limits.maxBytes) {
-          await reader.cancel().catch(() => {});
-          throw tooLarge();
-        }
-        if (read.value.byteLength > 0) await sink(read.value);
-        // A sink that is slower than the time, or a caller that has
-        // gone: what the sink was handed is its own, and the rest is not
-        // read.
-        if (signal.aborted) {
-          await reader.cancel().catch(() => {});
-          throw failed(signal.reason);
-        }
+      } catch (cause) {
+        await reader.cancel().catch(() => {});
+        throw cause;
       }
     }
     if (bytes === 0) {

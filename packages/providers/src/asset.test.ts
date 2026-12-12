@@ -96,6 +96,9 @@ describe("fetchAsset", () => {
     ]);
     for (const request of asked) {
       expect(request.method).toBe("GET");
+      expect(request.headers.get("Accept")).toBe(
+        "image/jpeg, image/png, image/webp, image/gif",
+      );
       expect(request.headers.get("Cookie")).toBeNull();
       expect(request.headers.get("Authorization")).toBeNull();
     }
@@ -309,12 +312,31 @@ describe("fetchAsset", () => {
     await expect(
       fetched(broken, "https://files.example/a.png"),
     ).rejects.toThrow("A check of a simulated world");
-    const { fetch } = web({ "https://files.example/a.png": () => file("x") });
+  });
+
+  it("cancels the rest of the file when the sink fails and preserves its error", async () => {
+    let cancelled = false;
+    const { fetch } = web({
+      "https://files.example/a.png": () =>
+        file(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.enqueue(new Uint8Array(10));
+            },
+            cancel() {
+              cancelled = true;
+              throw new Error("The connection broke");
+            },
+          }),
+        ),
+    });
+    const failure = new Error("The bucket failed");
     await expect(
       fetchAsset(fetch, "https://files.example/a.png", limits, async () => {
-        throw new Error("The bucket failed");
+        throw failure;
       }),
-    ).rejects.toThrow("The bucket failed");
+    ).rejects.toBe(failure);
+    expect(cancelled).toBe(true);
   });
 
   it("asks nothing once the request that it fetches for has gone, and stops a file on its way then, with the reason of its going", async () => {
