@@ -1133,9 +1133,13 @@ export function createMastodonProvider({
               body,
               type: `multipart/form-data; boundary=${boundary}`,
             },
-            // As long as for an image, and a second for every megabyte:
-            // the step sends the whole file before the answer comes.
-            timeoutMs: timeoutMs * uploadTimeFactor + size / 1_000,
+            // Some instances accept hundreds of megabytes. Leave a
+            // minute of the five-minute workflow step for opening the
+            // credentials and the bucket and recording the answer.
+            timeoutMs: Math.min(
+              timeoutMs * uploadTimeFactor + size / 1_000,
+              240_000,
+            ),
           }),
           domain,
         );
@@ -1283,7 +1287,10 @@ export function createMastodonProvider({
         replyToId: status.in_reply_to_id ?? null,
         images: (status.media_attachments ?? [])
           .filter(({ type }) => type !== "video")
-          .map(({ description }) => ({ alt: description ?? "" })),
+          .map(({ type, description }) => ({
+            alt: description ?? "",
+            ...(type === "gifv" && { gifv: true as const }),
+          })),
         video:
           (status.media_attachments ?? [])
             .filter(({ type }) => type === "video")

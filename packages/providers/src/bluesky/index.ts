@@ -364,17 +364,29 @@ const postSchema = z.object({
 });
 
 /**
- * How far the video service has come with a video: `app.bsky.video.defs`
- * `#jobStatus`. `blob` is there once it is done, `error` and `message`
- * where it failed.
+ * A job of the video service. A failed state is enough without a reason.
+ * The service had the upload token earlier. Nothing it says about a job
+ * later can safely be quoted, and only an MP4 blob with a CID goes into
+ * the progress. The PDS uses base32 for a CID.
  */
-const jobSchema = z.object({
-  jobId: z.string().min(1),
+const jobIdSchema = z.object({ jobId: z.string().min(1) });
+const jobSchema = jobIdSchema.extend({
   state: z.string(),
-  blob: blobSchema.optional(),
-  error: z.string().optional(),
-  message: z.string().optional(),
+  blob: blobSchema
+    .extend({
+      ref: z.strictObject({ $link: z.string().regex(/^b[a-z2-7]{20,}$/) }),
+      mimeType: z.literal("video/mp4"),
+      size: z.number().int().positive().max(300_000_000),
+    })
+    .optional(),
 });
+
+function videoFailed() {
+  return new ProviderError(
+    "fail",
+    "Bluesky could not take the video of this post.",
+  );
+}
 
 /**
  * What `uploadVideo` and `getJobStatus` answer with: the lexicons wrap the
@@ -723,12 +735,20 @@ export function createBlueskyProvider({
         { status },
       );
     }
+    // A proxy can repeat a secret in the error code as well as in
+    // the message. An unrecognizable code has no use to the caller.
+    const code = errorOf(answer);
     return new ProviderError(
       "fail",
       said
         ? `${host} refused the request: ${said}`
         : `${host} refused the request (HTTP ${status}).`,
-      { status, code: errorOf(answer) },
+      {
+        status,
+        code: secrets.some((secret) => code?.includes(secret))
+          ? undefined
+          : code,
+      },
     );
   }
 
@@ -1142,6 +1162,9 @@ export function createBlueskyProvider({
     video: { id: string; type: string; size: number },
     media: NonNullable<Parameters<Provider["publishStep"]>[0]["media"]>,
   ): Promise<string> {
+    if (video.type !== "video/mp4") {
+      throw new ProviderError("fail", "Bluesky takes MP4 videos only.");
+    }
     const { pds, did, accessToken, dpopKey } = credentials;
     const authorization = await withProof(
       `${pds}/xrpc/com.atproto.server.getServiceAuth?${new URLSearchParams({
@@ -1159,9 +1182,11 @@ export function createBlueskyProvider({
       authorization.status === 403 &&
       errorOf(authorization) === "ScopeMissingError"
     ) {
+      // A session from before the RPC permission still works for
+      // text and images. Only this delivery needs a new grant.
       throw new ProviderError(
-        "reconnect",
-        "Connect this Bluesky account again to let pigy upload videos.",
+        "fail",
+        "In Channels, choose Connect account and connect this Bluesky account again to let pigy upload videos.",
         { status: authorization.status },
       );
     }
@@ -1174,7 +1199,7 @@ export function createBlueskyProvider({
       "Bluesky",
     );
     const { body, size } = await media.stream(video.id);
-    const name = `${randomToken(12)}.${video.type === "video/quicktime" ? "mov" : "mp4"}`;
+    const name = `${randomToken(12)}.mp4`;
     const answer = await request(
       `https://${videoService}/xrpc/app.bsky.video.uploadVideo?${new URLSearchParams({ did, name })}`,
       {
@@ -1188,14 +1213,21 @@ export function createBlueskyProvider({
     );
     // A file that the service has already: it names the job that it has
     // of it. GUESS, from what the service answers, PLAN.md section 19.
-    if (answer.status === 409 && errorOf(answer) === "already_exists") {
-      const known = z
-        .object({ jobId: z.string().min(1) })
-        .safeParse(answer.json).data;
-      if (known) return known.jobId;
+    const duplicate =
+      answer.status === 409 && errorOf(answer) === "already_exists";
+    if (!duplicate && answer.status !== 200) throw failure(answer);
+    const job = duplicate
+      ? understood(jobIdSchema, answer.json, videoService)
+      : understood(jobAnswerSchema, answer.json, videoService);
+    // This is the last step that knows the token. Never record a
+    // reflection of it or send one back in the query of a public poll.
+    if (
+      job.jobId.includes(token) ||
+      ("state" in job && job.state === "JOB_STATE_FAILED")
+    ) {
+      throw videoFailed();
     }
-    if (answer.status !== 200) throw failure(answer);
-    return understood(jobAnswerSchema, answer.json, videoService).jobId;
+    return job.jobId;
   }
 
   /**
@@ -1210,7 +1242,9 @@ export function createBlueskyProvider({
       {},
     );
     if (answer.status === 404 || answer.status === 400) return null;
-    if (answer.status !== 200) throw failure(answer);
+    // The usual retry messages quote nothing from the service.
+    if (answer.status === 429 || answer.status >= 500) throw failure(answer);
+    if (answer.status !== 200) throw videoFailed();
     return understood(jobAnswerSchema, answer.json, videoService);
   }
 
@@ -1721,15 +1755,7 @@ export function createBlueskyProvider({
             blobsAgain: true,
           });
         }
-        if (job.state === "JOB_STATE_FAILED") {
-          const said = quotable(job.message ?? job.error ?? "", []);
-          throw new ProviderError(
-            "fail",
-            said
-              ? `Bluesky could not take the video of this post: ${said}`
-              : "Bluesky could not take the video of this post.",
-          );
-        }
+        if (job.state === "JOB_STATE_FAILED") throw videoFailed();
         if (job.state === "JOB_STATE_COMPLETED" && job.blob) {
           return stepped(parts, {
             ...notes,

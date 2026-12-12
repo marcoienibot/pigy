@@ -3,6 +3,7 @@ import {
   defaultMediaLimits,
   defaultVideoLimits,
   type Fetch,
+  maxWorldVideoBytes,
   sandboxBlueskyHandles,
 } from "@pigy/core";
 import {
@@ -12,7 +13,6 @@ import {
 import { feed } from "@pigy/simulators/world";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { developmentBlueskyClientKeys } from "../src/development-keys.ts";
-import { maxWorldVideoBytes } from "../src/sim/world.ts";
 import { WorkspaceStore } from "../src/workspace/store.ts";
 import {
   channelsOf,

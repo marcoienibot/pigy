@@ -56,6 +56,29 @@ test("Exif is seen where a camera wrote it", () => {
   expect(hasExif(webpFile(4, 4, { clean: true }))).toBe(false);
 });
 
+test("reading a range of a video only loads the pieces it overlaps", () => {
+  const storage = memoryStorage();
+  const reads: string[] = [];
+  const blobs = createBlobs(
+    {
+      ...storage,
+      get(key) {
+        if (key.startsWith("blob-piece/")) reads.push(key);
+        return storage.get(key);
+      },
+    },
+    () => 1,
+  );
+  const piece = 512 * 1024;
+  const bytes = new Uint8Array(4 * piece).map((_, index) => index % 251);
+  const id = blobs.put(bytes);
+  const offset = 2 * piece - 5;
+  const part = blobs.get(id, { offset, length: 10 });
+  expect(part?.length).toBe(10);
+  expect(part).toEqual(bytes.slice(offset, offset + 10));
+  expect(reads).toEqual([`blob-piece/${id}/1`, `blob-piece/${id}/2`]);
+});
+
 test("a world keeps the bytes of its images, the latest of them within a limit", () => {
   let number = 0;
   const blobs = createBlobs(memoryStorage(), () => ++number);

@@ -1869,6 +1869,26 @@ describe("video", () => {
     );
   });
 
+  it("calls a video without sound gifv, like a GIF, while the feed keeps the uploaded video", async () => {
+    const sim = setup();
+    const { token } = await connect(sim);
+    const { media } = await upload(
+      sim,
+      token,
+      videoFile({ audioFormat: null }),
+    );
+    for (let look = 0; look < 3; look++) {
+      await api(sim, "GET", `/api/v1/media/${media.id}`, token);
+    }
+    const { status, response } = await publish(sim, token, {
+      status: "",
+      media_ids: [media.id],
+    });
+    expect(response.status).toBe(200);
+    expect(status).toMatchObject({ media_attachments: [{ type: "gifv" }] });
+    expect(feed(sim.world)[0]?.post.video?.type).toBe("video/mp4");
+  });
+
   it("works on a video after it has answered, and posts it once it is done", async () => {
     const sim = setup();
     const { token } = await connect(sim);

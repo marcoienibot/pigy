@@ -35,6 +35,8 @@ export type MediaAttachment = {
   size: number;
   /** Of a video, in milliseconds. Left out for an image. */
   duration?: number;
+  /** Mastodon reports a video without an audio track as gifv. */
+  silent?: boolean;
   description: string;
   /** In milliseconds since the epoch. */
   createdAt: number;
@@ -116,11 +118,12 @@ export function mediaJson(media: MediaAttachment) {
     id: media.id,
     // GUESS: a GIF becomes a video without sound, which Mastodon calls
     // "gifv", whether or not it moves.
-    type: isVideo(media)
-      ? "video"
-      : media.type === "image/gif"
+    type:
+      media.type === "image/gif" || media.silent
         ? "gifv"
-        : "image",
+        : isVideo(media)
+          ? "video"
+          : "image",
     url: media.processing > 0 ? null : url,
     preview_url: media.processing > 0 ? null : `${url}/small`,
     remote_url: null,
@@ -265,7 +268,8 @@ function uploadVideo(
     id: state.nextId(),
     domain: instance.domain,
     accountId: account.id,
-    blob: state.world.blobs.put(bytes),
+    blob: state.world.blobs.put(bytes, { type: info.type }),
+    silent: info.audioFormat === null,
     type: info.type,
     width: info.width,
     height: info.height,

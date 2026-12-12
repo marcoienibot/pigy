@@ -6,14 +6,13 @@ import {
   sandboxFeedMarks,
   sandboxFeedSchema,
 } from "@pigy/core";
-import { imageInfo, videoInfo } from "@pigy/simulators/world";
+import { imageInfo } from "@pigy/simulators/world";
 import { drizzle } from "drizzle-orm/d1";
 import { type Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { requireUser } from "../auth/guards.ts";
 import type { AppDependencies, AppEnv } from "../env.ts";
 import { handleNotFound, InvalidField, parseJsonBody } from "../errors.ts";
-import { rangeOf } from "../media/routes.ts";
 import { imagePolicy } from "../security-headers.ts";
 import type { WorkspaceIdentity } from "../workspace/store.ts";
 import { workspacesOf } from "../workspace/workspaces.ts";
@@ -26,6 +25,7 @@ import {
   worldFetch,
   worldImage,
   worldPage,
+  worldVideo,
 } from "./world.ts";
 
 /**
@@ -189,25 +189,27 @@ export function sandboxRoutes(dependencies: AppDependencies): Hono<AppEnv> {
     });
   });
 
-  // The video of a post of the feed, the same way, in the range that a
-  // `<video>` asks for. The world hands it out whole: it is small enough,
-  // `maxWorldVideoBytes`.
+  // The video of a post of the feed, in the range the player asks for.
   app.get("/videos/:id", async (c) => {
     const sandbox = await ownSandbox(c, dependencies);
-    const bytes = await worldImage(c.env.SIM_WORLD, sandbox, c.req.param("id"));
-    const info = bytes && videoInfo(bytes);
-    if (!bytes || !info) return handleNotFound(c);
+    const video = await worldVideo(
+      c.env.SIM_WORLD,
+      sandbox,
+      c.req.param("id"),
+      c.req.header("Range"),
+    );
+    if (!video) return handleNotFound(c);
+    const { type, size, range, bytes } = video;
     const headers = new Headers({
-      "Content-Type": info.type,
+      "Content-Type": type,
       "Accept-Ranges": "bytes",
       "X-Content-Type-Options": "nosniff",
       "Content-Disposition": "attachment",
       "Content-Security-Policy": imagePolicy,
       "Cross-Origin-Resource-Policy": "same-origin",
     });
-    const range = rangeOf(c.req.header("Range"), bytes.length);
     if (range === "unsatisfiable") {
-      headers.set("Content-Range", `bytes */${bytes.length}`);
+      headers.set("Content-Range", `bytes */${size}`);
       return new Response(null, { status: 416, headers });
     }
     if (!range) {
@@ -216,12 +218,12 @@ export function sandboxRoutes(dependencies: AppDependencies): Hono<AppEnv> {
     const { offset, length } = range;
     headers.set(
       "Content-Range",
-      `bytes ${offset}-${offset + length - 1}/${bytes.length}`,
+      `bytes ${offset}-${offset + length - 1}/${size}`,
     );
-    return new Response(
-      bytes.subarray(offset, offset + length) as Uint8Array<ArrayBuffer>,
-      { status: 206, headers },
-    );
+    return new Response(bytes as Uint8Array<ArrayBuffer>, {
+      status: 206,
+      headers,
+    });
   });
 
   app.get("/faults", async (c) => {

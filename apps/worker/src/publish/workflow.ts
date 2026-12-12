@@ -196,8 +196,9 @@ export const beginsWaitsMs = [1000, 5000, 15_000];
  * result, so the platform runs it again only when it was cut off: its time
  * was up, the Worker went away under it, or the workspace could not be
  * asked for what it needs. It waits before it does, because the run before
- * has to be over. The time is far more than a step takes: an adapter gives
- * up on a request after half a minute.
+ * has to be over. An ordinary request gets half a minute. A Mastodon
+ * video upload can take up to four minutes, leaving a minute for the
+ * rest of that step.
  */
 const networkStep = {
   retries: { limit: 3, delay: "1 minute", backoff: "exponential" },
@@ -768,6 +769,9 @@ export async function deliver(
     let { limits } = channel;
     if (
       !limits ||
+      // A sandbox channel connected before video has no record of the
+      // lower limit of its world. Ask once and sync it to every client.
+      (workspace.environment === "sandbox" && !limits.media?.video) ||
       now().getTime() - (channel.limitsCheckedAt ?? 0) >= limitsLifetimeMs
     ) {
       const { provider, vault: channelVault } = adapterOf(channel.network);

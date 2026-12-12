@@ -1,12 +1,10 @@
 import {
   type Fetch,
-  type Limits,
-  mediaLimitsOf,
+  maxWorldVideoBytes,
   type SandboxFault,
   type SandboxFaults,
   type SandboxFeed,
   type SandboxPost,
-  videoLimitsOf,
 } from "@pigy/core";
 import {
   linkedInAuthorizationHost,
@@ -24,38 +22,12 @@ import type { ArmOutcome, WorldContents, WorldRequest } from "./object.ts";
  */
 
 /**
- * The most bytes of a video that the simulated networks of a sandbox
- * take: 24 MiB. A request to a simulated network crosses into the object
- * of its world whole, as plain data, and a call into an object carries
- * 32 MiB at most; the world keeps 48 MiB of what it was sent,
- * `maxBlobBytes` of @pigy/simulators/world. So the limits of a channel
- * in a sandbox say this of a video, `sandboxLimits`, and the editor
- * tells a person who attaches a longer one, as for every limit.
- */
-export const maxWorldVideoBytes = 24 * 1024 * 1024;
-
-/**
  * The most bytes of a request that the world is sent: a video and the
  * form around it. A request with more is answered by the world, with a
  * 413, as a network answers what is more than it takes, and is never
  * read whole.
  */
 const maxWorldRequestBytes = maxWorldVideoBytes + 1024 * 1024;
-
-/** The limits of an account in a sandbox: those of its network, with a video of `maxWorldVideoBytes` at most. */
-export function sandboxLimits(limits: Limits): Limits {
-  const video = videoLimitsOf(limits);
-  return {
-    ...limits,
-    media: {
-      ...mediaLimitsOf(limits),
-      video: {
-        ...video,
-        maxBytes: Math.min(video.maxBytes, maxWorldVideoBytes),
-      },
-    },
-  };
-}
 
 /**
  * The body of `request`, read whole, or null where it has more than
@@ -296,12 +268,7 @@ function threaded({ accounts, posts }: WorldContents): SandboxFeed {
   };
 }
 
-/**
- * The bytes of an image or a video that was published in the world of
- * the sandbox `workspace`, by the name that the feed has for it, or null
- * if the world does not keep them, or never had them. A video is
- * `maxWorldVideoBytes` at most, so it crosses out of the object whole.
- */
+/** An image of a simulated post, or null if the world does not keep it. */
 export async function worldImage(
   namespace: Bindings["SIM_WORLD"],
   workspace: WorkspaceIdentity,
@@ -310,6 +277,20 @@ export async function worldImage(
   const bytes = await namespace.getByName(workspace.id).image(workspace, id);
   if (bytes === undefined) throw foreign(workspace);
   return bytes;
+}
+
+/** The requested range of a simulated video, or null if it is gone. */
+export async function worldVideo(
+  namespace: Bindings["SIM_WORLD"],
+  workspace: WorkspaceIdentity,
+  id: string,
+  range: string | undefined,
+) {
+  const video = await namespace
+    .getByName(workspace.id)
+    .video(workspace, id, range);
+  if (video === undefined) throw foreign(workspace);
+  return video;
 }
 
 /** How the networks of the sandbox `workspace` can fail, and what is armed. */

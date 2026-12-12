@@ -1,6 +1,6 @@
 import { videoInfo } from "../world/index.ts";
 import { json, withFaults, xrpcError } from "./http.ts";
-import { accountOf, blobCid, maxVideoBytes } from "./record.ts";
+import { accountOf, blobCid } from "./record.ts";
 import { forget, type State, type VideoJob } from "./state.ts";
 
 /**
@@ -28,12 +28,11 @@ import { forget, type State, type VideoJob } from "./state.ts";
 export const blueskyVideoHost = "video.bsky.app";
 
 /**
- * What the service takes: a video of three minutes at most, of the
- * bytes that an embed takes, and 25 videos or ten gigabytes a day of an
- * account. GUESS: the numbers that the guide and the app give.
+ * GUESS: the upload limit is 100 MB, three minutes, and 25 videos or
+ * ten gigabytes a day per account. The embed has a separate limit.
  */
 export const videoServiceLimits = {
-  maxBytes: maxVideoBytes,
+  maxBytes: 100_000_000,
   maxDurationMs: 3 * 60 * 1000,
   dailyVideos: 25,
   dailyBytes: 10_000_000_000,
@@ -122,8 +121,8 @@ async function uploadVideo(state: State, request: Request, url: URL) {
     );
   }
   const type = (request.headers.get("Content-Type") ?? "").split(";")[0];
-  if (!type?.startsWith("video/")) {
-    return invalid("Request encoding (Content-Type) must be a video");
+  if (type !== "video/mp4") {
+    return invalid("Request encoding (Content-Type) must be video/mp4");
   }
   const bytes = new Uint8Array(await request.arrayBuffer());
   if (bytes.length === 0) return invalid("The video is empty");
@@ -134,7 +133,7 @@ async function uploadVideo(state: State, request: Request, url: URL) {
   }
   const info = videoInfo(bytes);
   if (!info) {
-    return invalid("The simulated video service takes MP4 and QuickTime");
+    return invalid("The simulated video service takes MP4");
   }
   if (info.type !== type) {
     return invalid(`The bytes are ${info.type}, and the request says ${type}`);
@@ -146,6 +145,9 @@ async function uploadVideo(state: State, request: Request, url: URL) {
   const jobs = state.videoJobs.all().filter((job) => job.did === did);
   const known = jobs.find((job) => job.cid === cid);
   if (known) {
+    // A job and the records that refer to its blob can outlive the
+    // world's copy. Reuse the name so they all play the same file.
+    state.world.blobs.put(bytes, { type, restore: known.blob });
     if (known.asks >= 2) store(state, known);
     return json(409, {
       error: "already_exists",
@@ -167,7 +169,7 @@ async function uploadVideo(state: State, request: Request, url: URL) {
     jobId: `job-${state.world.nextNumber()}`,
     did: account.id,
     cid,
-    blob: state.world.blobs.put(bytes),
+    blob: state.world.blobs.put(bytes, { type }),
     size: bytes.length,
     width: info.width,
     height: info.height,

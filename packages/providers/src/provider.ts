@@ -319,7 +319,11 @@ export type RemotePost = {
    * The images of the post, in the order they are shown in, each with
    * what the network keeps as its description: empty where it keeps none.
    */
-  images: { alt: string }[];
+  images: {
+    alt: string;
+    /** Mastodon reports both moving GIFs and silent videos this way. */
+    gifv?: true;
+  }[];
   /**
    * The video of the post, with what the network keeps as its
    * description, or null for a post without one.

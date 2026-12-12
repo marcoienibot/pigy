@@ -468,7 +468,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
      * It comes as the content names it, with what pigy read of it, and
      * with its bytes.
      */
-    async function videoOf(alt: string): Promise<TestVideo> {
+    async function videoOf(alt: string, silent = false): Promise<TestVideo> {
       const number = ++videoCount;
       const bytes = videoFile({
         width: 320 + number * 16,
@@ -476,6 +476,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         frames: 30,
         frameRate: 30,
         frameBytes: 512,
+        ...(silent && { audioFormat: null }),
       });
       const { facts } = await scanVideo(memoryBytes(bytes));
       return { bytes, video: { id: `video-${number}`, ...facts, alt } };
@@ -1549,50 +1550,65 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
     });
 
     describe("publishing a video", () => {
-      it("publishes a part with its video and what it shows, read as a stream", async ({
-        skip,
-      }) => {
-        const harness = await setup();
-        if (harness.noVideos) return skip("This run publishes no videos");
-        const text = `${harness.tag} A post with a video`;
-        const video = await videoOf("Waves on a beach, seen from a pier");
-        let steps = 0;
-        const { progress } = await publishParts(harness, [text], {
-          videos: [video],
-          runner: {
-            sleep: (_name, seconds) => harness.sleep(seconds),
-            run: async (_name, step) => {
-              const next = recorded(await step());
-              // What a step made at the network for the video is in the
-              // progress, which holds no secret: the service token of an
-              // upload either.
-              for (const secret of harness.secrets) {
-                expect(JSON.stringify(next)).not.toContain(secret);
-              }
-              expect(++steps).toBeLessThan(50);
-              return next;
-            },
-          },
-        });
-        expect(progress.done).toBe(true);
-        expect(progress.parts).toHaveLength(1);
-        if (harness.simulation) {
-          expect(harness.simulation.shown()).toMatchObject([
-            { text, images: [], video: shownVideo(video) },
-          ]);
-        }
-        const [part] = progress.parts;
-        const { readPost } = harness.provider;
-        if (part && readPost) {
-          const post = await withAccess(harness, (credentials) =>
-            readPost(credentials, part.id),
+      it.for([false, true])(
+        "publishes a part with its video and what it shows, read as a stream (silent: %s)",
+        async (silent, { skip }) => {
+          const harness = await setup();
+          if (harness.noVideos) return skip("This run publishes no videos");
+          const text = `${harness.tag} A post with a video`;
+          const video = await videoOf(
+            "Waves on a beach, seen from a pier",
+            silent,
           );
-          expect(post).toMatchObject({
-            images: [],
-            video: { alt: video.video.alt },
+          let steps = 0;
+          const { progress } = await publishParts(harness, [text], {
+            videos: [video],
+            runner: {
+              sleep: (_name, seconds) => harness.sleep(seconds),
+              run: async (_name, step) => {
+                const next = recorded(await step());
+                // What a step made at the network for the video is in the
+                // progress, which holds no secret: the service token of an
+                // upload either.
+                for (const secret of harness.secrets) {
+                  expect(JSON.stringify(next)).not.toContain(secret);
+                }
+                expect(++steps).toBeLessThan(50);
+                return next;
+              },
+            },
           });
-        }
-      });
+          expect(progress.done).toBe(true);
+          expect(progress.parts).toHaveLength(1);
+          if (harness.simulation) {
+            expect(harness.simulation.shown()).toMatchObject([
+              { text, images: [], video: shownVideo(video) },
+            ]);
+          }
+          const [part] = progress.parts;
+          const { readPost } = harness.provider;
+          if (part && readPost) {
+            const post = await withAccess(harness, (credentials) =>
+              readPost(credentials, part.id),
+            );
+            // A silent video on Mastodon can come back as gifv. The
+            // sender knows what was uploaded, the reader only its type.
+            const { alt } = video.video;
+            if (
+              silent &&
+              harness.provider.network === "mastodon" &&
+              post?.images[0]?.gifv
+            ) {
+              expect(post).toMatchObject({
+                images: [{ alt, gifv: true }],
+                video: null,
+              });
+            } else {
+              expect(post).toMatchObject({ images: [], video: { alt } });
+            }
+          }
+        },
+      );
 
       it("publishes a part that is a video and no text, and is told of one that plays too long before", async ({
         skip,

@@ -42,6 +42,7 @@ import {
   mediaLinksWith,
   sandboxMediaOrigin,
 } from "../media/links.ts";
+import { rangeOf } from "../media/routes.ts";
 import {
   blueskyClientMetadataPath,
   blueskyKeysWithoutRequest,
@@ -253,7 +254,28 @@ export function simWorldObject({
       if (!this.#bind(workspaceIdentitySchema.parse(workspace))) {
         return undefined;
       }
-      return this.#world().world.blobs.get(id) ?? null;
+      const { blobs } = this.#world().world;
+      return blobs.video(id) ? null : (blobs.get(id) ?? null);
+    }
+
+    /**
+     * The same for a video, whose type the network read when it took
+     * the file. Only pieces of the range the player asks for are read,
+     * and only those bytes cross out of the object.
+     */
+    video(workspace: WorkspaceIdentity, id: string, header?: string) {
+      if (!this.#bind(workspaceIdentitySchema.parse(workspace))) {
+        return undefined;
+      }
+      const { blobs } = this.#world().world;
+      const info = blobs.video(id);
+      if (!info) return null;
+      const range = rangeOf(header, info.size);
+      if (range === "unsatisfiable") {
+        return { ...info, range, bytes: null } as const;
+      }
+      const bytes = blobs.get(id, range ?? undefined);
+      return bytes ? { ...info, range, bytes } : null;
     }
 
     /**

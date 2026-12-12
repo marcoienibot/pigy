@@ -1,4 +1,5 @@
 import type { SimStorage } from "./storage.ts";
+import type { SimVideoType } from "./videos.ts";
 
 /**
  * What the simulated networks do with the bytes of an image: say what the
@@ -127,16 +128,21 @@ export function hasExif(bytes: Uint8Array): boolean {
   );
 }
 
-/** The most bytes of images that a world keeps: 48 MiB. */
+/** The most bytes of images and videos that a world keeps: 48 MiB. */
 export const maxBlobBytes = 48 * 1024 * 1024;
 
 // A value of the storage is far smaller than an image may be.
 const pieceBytes = 512 * 1024;
 
-type BlobRecord = { size: number; pieces: number; number: number };
+type BlobRecord = {
+  size: number;
+  pieces: number;
+  number: number;
+  videoType?: SimVideoType;
+};
 
 /**
- * The bytes that a world keeps: of the images that were published in it.
+ * The bytes that a world keeps of its images and videos.
  * A world keeps so many bytes and no more, `maxBlobBytes`: the oldest go
  * when there are more, and whoever asks for one of them is told that it
  * is gone. A simulated network shows what was posted lately, which is
@@ -144,9 +150,22 @@ type BlobRecord = { size: number; pieces: number; number: number };
  */
 export type SimBlobs = {
   /** Keeps `bytes`, and returns the name to ask for them by. */
-  put(bytes: Uint8Array): string;
+  put(
+    bytes: Uint8Array,
+    video?: {
+      /** As read from the bytes by the simulated network at upload. */
+      type: SimVideoType;
+      /** A job for the same bytes can outlive them. Restore its original name. */
+      restore?: string;
+    },
+  ): string;
+  /** How to serve a video without reading the whole file again. */
+  video(id: string): { type: SimVideoType; size: number } | undefined;
   /** The bytes under `id`, or undefined if the world has none. */
-  get(id: string): Uint8Array | undefined;
+  get(
+    id: string,
+    range?: { offset: number; length: number },
+  ): Uint8Array | undefined;
 };
 
 export function createBlobs(
@@ -162,9 +181,11 @@ export function createBlobs(
     storage.delete(`blob/${id}`);
   };
   return {
-    put(bytes) {
+    put(bytes, video) {
+      const restore = video?.restore;
+      if (restore && record(restore)) return restore;
       const number = nextNumber();
-      const id = `blob${number}`;
+      const id = restore ?? `blob${number}`;
       const pieces = Math.ceil(bytes.length / pieceBytes);
       for (let piece = 0; piece < pieces; piece++) {
         storage.put(
@@ -176,6 +197,7 @@ export function createBlobs(
         size: bytes.length,
         pieces,
         number,
+        ...(video && { videoType: video.type }),
       } satisfies BlobRecord);
       // The oldest first, until what is left is within the limit.
       const kept = Array.from(
@@ -193,14 +215,31 @@ export function createBlobs(
       }
       return id;
     },
-    get(id) {
+    video(id) {
+      const found = record(id);
+      return found?.videoType
+        ? { type: found.videoType, size: found.size }
+        : undefined;
+    },
+    get(id, range) {
       const found = record(id);
       if (!found) return undefined;
-      const bytes = new Uint8Array(found.size);
-      for (let piece = 0; piece < found.pieces; piece++) {
+      const { offset, length } = range ?? { offset: 0, length: found.size };
+      const end = offset + length;
+      if (offset < 0 || length < 0 || end > found.size) return undefined;
+      const bytes = new Uint8Array(length);
+      for (
+        let piece = Math.floor(offset / pieceBytes);
+        piece * pieceBytes < end;
+        piece++
+      ) {
         const part = storage.get(`blob-piece/${id}/${piece}`);
         if (!(part instanceof Uint8Array)) return undefined;
-        bytes.set(part, piece * pieceBytes);
+        const start = piece * pieceBytes;
+        bytes.set(
+          part.subarray(Math.max(0, offset - start), end - start),
+          Math.max(0, start - offset),
+        );
       }
       return bytes;
     },

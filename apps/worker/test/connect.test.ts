@@ -4,12 +4,12 @@ import {
   defaultMediaLimits,
   defaultVideoLimits,
   maxConnectIdentifierLength,
+  maxWorldVideoBytes,
   sandboxMastodonDomain,
 } from "@pigy/core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pendingLifetimeMs } from "../src/channels/pending.ts";
 import { oauthStates } from "../src/db/schema.ts";
-import { maxWorldVideoBytes } from "../src/sim/world.ts";
 import { WorkspaceStore } from "../src/workspace/store.ts";
 import {
   channelsOf,

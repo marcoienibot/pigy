@@ -2041,11 +2041,47 @@ describe("publishing a video", () => {
         files,
       ),
     );
-    expect(refused.kind).toBe("reconnect");
-    expect(refused.message).toMatch(/video/);
+    expect(refused.kind).toBe("fail");
+    expect(refused.message).toMatch(/Connect account.*video/);
     expect(
       test.requests.some((url) => url.includes("/app.bsky.video.uploadVideo")),
     ).toBe(false);
+  });
+
+  it("still asks for a new connection when the PDS refuses the account itself", async () => {
+    const test = await setup();
+    const { credentials } = (await connected(test)).access;
+    test.intercept(async (request, simulator) =>
+      request.url.includes("/com.atproto.server.getServiceAuth")
+        ? Response.json({ error: "Forbidden" }, { status: 403 })
+        : simulator(request),
+    );
+    const { video: clip, files } = await video("clip");
+    const refused = await failure(() =>
+      publishVideo(test, credentials, [{ text: "x", video: clip }], files),
+    );
+    expect(refused.kind).toBe("reconnect");
+  });
+
+  it("does not send a QuickTime file to the MP4 upload method", async () => {
+    const test = await setup();
+    const { credentials } = (await connected(test)).access;
+    const bytes = videoFile({ brand: "qt  " });
+    const { facts } = await scanVideo(memoryBytes(bytes));
+    const video = { id: "clip", ...facts, alt: "" };
+    const refused = await failure(() =>
+      publishVideo(
+        test,
+        credentials,
+        [{ text: "", video }],
+        new Map([[video.id, bytes]]),
+      ),
+    );
+    expect(refused.kind).toBe("fail");
+    expect(refused.message).toContain("MP4");
+    expect(test.requests.some((url) => url.includes("getServiceAuth"))).toBe(
+      false,
+    );
   });
 
   it("hands the video to the video service with a service token that the PDS issued for an upload, and embeds the blob that the service made", async () => {
@@ -2170,33 +2206,172 @@ describe("publishing a video", () => {
     expect(feed(test.world)).toEqual([]);
   });
 
-  it("fails with what the service said when it could not take the video", async () => {
+  it.each([200, 409])(
+    "refuses a job ID that repeats the service token in a %i answer before recording or polling it",
+    async (status) => {
+      const test = await setup();
+      const { credentials } = (await connected(test)).access;
+      let token = "";
+      test.intercept(async (request, simulator) => {
+        if (!request.url.includes("/app.bsky.video.uploadVideo"))
+          return simulator(request);
+        token =
+          request.headers.get("Authorization")?.slice("Bearer ".length) ?? "";
+        const jobId = `job-${token}`;
+        return Response.json(
+          status === 409
+            ? { error: "already_exists", jobId }
+            : { jobStatus: { jobId, state: "JOB_STATE_CREATED" } },
+          { status },
+        );
+      });
+      const { video: clip, files } = await video("clip");
+      const refused = await failure(() =>
+        test.provider.publishStep({
+          credentials,
+          key: "target",
+          progress: null,
+          content: { parts: [{ text: "x", video: clip }] },
+          media: memoryMedia(files),
+        }),
+      );
+      expect(token).not.toBe("");
+      expect(refused.kind).toBe("fail");
+      expect(refused.message).not.toContain(token);
+      expect(test.requests.join(" ")).not.toContain(token);
+    },
+  );
+
+  it("keeps a reflected service token out of the error code of an upload refusal", async () => {
     const test = await setup();
     const { credentials } = (await connected(test)).access;
+    let token = "";
     test.intercept(async (request, simulator) => {
-      if (!request.url.includes("/app.bsky.video.getJobStatus")) {
+      if (!request.url.includes("/app.bsky.video.uploadVideo"))
         return simulator(request);
-      }
-      const jobId = new URL(request.url).searchParams.get("jobId");
-      return Response.json({
-        jobStatus: {
-          jobId,
-          did: test.ada.id,
-          state: "JOB_STATE_FAILED",
-          error: "Unprocessable",
-          message: "Video is too long",
-        },
-      });
+      token =
+        request.headers.get("Authorization")?.slice("Bearer ".length) ?? "";
+      return Response.json(
+        { error: token, message: `Bad token ${token}` },
+        { status: 400 },
+      );
     });
     const { video: clip, files } = await video("clip");
     const refused = await failure(() =>
       publishVideo(test, credentials, [{ text: "x", video: clip }], files),
     );
-    expect(refused.kind).toBe("fail");
-    expect(refused.message).toBe(
-      "Bluesky could not take the video of this post: Video is too long",
-    );
+    expect(token).not.toBe("");
+    expect(refused.message).not.toContain(token);
+    expect(JSON.stringify(refused)).not.toContain(token);
   });
+
+  it.each(["upload", "poll", "poll without a reason", "poll refusal"])(
+    "stops a failed video job at %s without quoting a service token from the upload",
+    async (when) => {
+      const test = await setup();
+      const { credentials } = (await connected(test)).access;
+      let token = "";
+      let polls = 0;
+      test.intercept(async (request, simulator) => {
+        if (request.url.includes("/app.bsky.video.uploadVideo")) {
+          token =
+            request.headers.get("Authorization")?.slice("Bearer ".length) ?? "";
+          if (when === "upload") {
+            return Response.json({ jobId: "j", state: "JOB_STATE_FAILED" });
+          }
+        }
+        if (!request.url.includes("/app.bsky.video.getJobStatus"))
+          return simulator(request);
+        polls++;
+        const jobId = new URL(request.url).searchParams.get("jobId");
+        if (when === "poll refusal") {
+          return Response.json(
+            { error: token, message: `Bad token ${token}` },
+            { status: 403 },
+          );
+        }
+        return Response.json({
+          jobStatus: {
+            jobId,
+            did: test.ada.id,
+            state: "JOB_STATE_FAILED",
+            ...(when === "poll" && {
+              error: "Unprocessable",
+              message: `Bad token ${token}`,
+            }),
+          },
+        });
+      });
+      const { video: clip, files } = await video("clip");
+      const refused = await failure(() =>
+        publishVideo(test, credentials, [{ text: "x", video: clip }], files),
+      );
+      expect(token).not.toBe("");
+      expect(refused.kind).toBe("fail");
+      expect(refused.message).not.toContain(token);
+      expect(JSON.stringify(refused)).not.toContain(token);
+      expect(polls).toBe(when === "upload" ? 0 : 1);
+      expect(feed(test.world)).toEqual([]);
+    },
+  );
+
+  it("waits for a completed job even if an unfamiliar state includes a blob", async () => {
+    const test = await setup();
+    const { credentials } = (await connected(test)).access;
+    let polls = 0;
+    test.intercept(async (request, simulator) => {
+      const answer = await simulator(request);
+      if (!request.url.includes("/app.bsky.video.getJobStatus")) return answer;
+      polls++;
+      if (polls !== 2) return answer;
+      const { jobStatus } = (await answer.json()) as {
+        jobStatus: { blob: unknown };
+      };
+      expect(jobStatus.blob).toBeDefined();
+      return Response.json({
+        jobStatus: { ...jobStatus, state: "JOB_STATE_CHECKING" },
+      });
+    });
+    const { video: clip, files } = await video("clip");
+    await publishVideo(test, credentials, [{ text: "x", video: clip }], files);
+    expect(polls).toBe(3);
+    expect(feed(test.world)).toHaveLength(1);
+  });
+
+  it.each(["blob", "job"])(
+    "retries a lost %s only once when the same video job still leaves the PDS without the blob",
+    async (lost) => {
+      const test = await setup();
+      const { credentials } = (await connected(test)).access;
+      const uploads: number[] = [];
+      let lostJob = false;
+      test.intercept(async (request, simulator) => {
+        if (
+          lost === "job" &&
+          !lostJob &&
+          request.url.includes("/app.bsky.video.getJobStatus")
+        ) {
+          lostJob = true;
+          return Response.json({ error: "NotFound" }, { status: 404 });
+        }
+        if (request.url.includes("/com.atproto.repo.createRecord")) {
+          return Response.json({ error: "BlobNotFound" }, { status: 400 });
+        }
+        const answer = await simulator(request);
+        if (request.url.includes("/app.bsky.video.uploadVideo"))
+          uploads.push(answer.status);
+        return answer;
+      });
+      const { video: clip, files } = await video("clip");
+      const refused = await failure(() =>
+        publishVideo(test, credentials, [{ text: "x", video: clip }], files),
+      );
+      expect(refused.kind).toBe("fail");
+      expect(refused.message).toContain("also after pigy uploaded it again");
+      expect(uploads).toEqual([200, 409]);
+      expect(feed(test.world)).toEqual([]);
+    },
+  );
 
   it("waits longer every time for a service that goes on working on the video, and has the step tried again later after a while", async () => {
     const test = await setup();

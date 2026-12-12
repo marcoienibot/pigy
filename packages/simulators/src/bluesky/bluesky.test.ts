@@ -18,6 +18,7 @@ import {
   entitiesOf,
   feed,
   isSimulatedSecret,
+  maxBlobBytes,
   simulationNotice,
 } from "../world/index.ts";
 import {
@@ -1513,14 +1514,20 @@ describe("the video service", () => {
   }
 
   /** Hands `file` to the video service with `token`, as the guide does. */
-  function upload(sim: Sim, token: string, file: Uint8Array, did = sim.ada.id) {
+  function upload(
+    sim: Sim,
+    token: string,
+    file: Uint8Array,
+    did = sim.ada.id,
+    type = "video/mp4",
+  ) {
     return sim.simulator.fetch(
       `${videoOrigin}/xrpc/app.bsky.video.uploadVideo?${new URLSearchParams({ did, name: "video.mp4" })}`,
       {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
-          "Content-Type": "video/mp4",
+          "Content-Type": type,
         },
         body: file as Uint8Array<ArrayBuffer>,
       },
@@ -1611,6 +1618,56 @@ describe("the video service", () => {
       alt: "A harbour at dusk",
     });
     expect(sim.world.blobs.get(shown?.video?.blob ?? "")).toEqual(file);
+  });
+
+  it("requires the MP4 encoding of uploadVideo even when the file is a valid QuickTime video", async () => {
+    const sim = await setup();
+    const tokens = await connected(sim);
+    const token = String(
+      (await body(await serviceToken(sim, tokens.access_token))).token,
+    );
+    const mov = videoFile({ brand: "qt  " });
+    const answer = await upload(sim, token, mov, sim.ada.id, "video/quicktime");
+    expect(answer.status).toBe(400);
+    // Giving the same bytes another label is no conversion either.
+    expect((await upload(sim, token, mov)).status).toBe(400);
+  });
+
+  it("can play the same file again after the world dropped the bytes of a published job", async () => {
+    const sim = await setup();
+    const tokens = await connected(sim);
+    const token = String(
+      (await body(await serviceToken(sim, tokens.access_token))).token,
+    );
+    const file = videoFile();
+    const jobId = String((await body(await upload(sim, token, file))).jobId);
+    await jobStatus(sim, jobId);
+    const done = (await (await jobStatus(sim, jobId)).json()) as {
+      jobStatus: { blob: Record<string, unknown> };
+    };
+    const publish = (text: string) =>
+      createRecord(
+        sim,
+        tokens.access_token,
+        post(text, {
+          embed: { $type: "app.bsky.embed.video", video: done.jobStatus.blob },
+        }),
+      );
+    expect((await publish("Before")).status).toBe(200);
+    const first = feed(sim.world)[0]?.post.video?.blob ?? "";
+    expect(sim.world.blobs.get(first)).toEqual(file);
+    const other = new Uint8Array(8 * 1024 * 1024);
+    for (let size = 0; size < maxBlobBytes; size += other.length) {
+      sim.world.blobs.put(other);
+    }
+    expect(sim.world.blobs.get(first)).toBeUndefined();
+    const again = await upload(sim, token, file);
+    expect(again.status).toBe(409);
+    expect(await body(again)).toMatchObject({ jobId });
+    await jobStatus(sim, jobId);
+    expect((await publish("After")).status).toBe(200);
+    const next = feed(sim.world).find(({ post }) => post.text === "After");
+    expect(sim.world.blobs.get(next?.post.video?.blob ?? "")).toEqual(file);
   });
 
   it("refuses an embed of a video that the PDS does not have", async () => {

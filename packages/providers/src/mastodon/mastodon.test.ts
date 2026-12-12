@@ -15,7 +15,7 @@ import {
   type Instance,
 } from "@pigy/simulators/mastodon";
 import { answerConsent, createWorld, feed } from "@pigy/simulators/world";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { memoryAppStore } from "../../test/mastodon-apps.ts";
 import { memoryMedia } from "../../test/media.ts";
 import { ProviderError } from "../errors.ts";
@@ -1069,6 +1069,46 @@ describe("publishing a video", () => {
     });
   });
 
+  it("marks the same ambiguous gifv on readback of a silent video and a moving GIF", async () => {
+    const sim = setup();
+    const { credentials } = await connect(sim);
+    const alt = "Waves";
+    const { video: clip, files } = await video("clip", alt, {
+      audioFormat: null,
+    });
+    const gif = {
+      id: "gif",
+      type: "image/gif",
+      width: 9,
+      height: 7,
+      size: 200,
+      alt,
+      animated: true,
+    } as const;
+    files.set(gif.id, gifFile(9, 7, { frames: 2 }));
+    const result = await publishAll(
+      sim,
+      credentials,
+      {
+        parts: [
+          { text: "Silent", video: clip },
+          { text: "GIF", media: [gif] },
+        ],
+      },
+      { files },
+    );
+    expect(result.parts).toHaveLength(2);
+    for (const { id } of result.parts) {
+      expect(await sim.provider.readPost?.(credentials, id)).toMatchObject({
+        images: [{ alt, gifv: true }],
+        video: null,
+      });
+    }
+    const shown = feed(sim.world).map(({ post }) => post);
+    expect(shown[0]?.video?.type).toBe("video/mp4");
+    expect(shown[1]?.images?.[0]?.type).toBe("image/gif");
+  });
+
   it("sends no description for a video that has none, and names a QuickTime file as one", async () => {
     const sim = setup();
     const { credentials } = await connect(sim);
@@ -1127,6 +1167,42 @@ describe("publishing a video", () => {
       clip.size,
     ]);
   });
+
+  it.each([200, 512])(
+    "leaves a minute of the workflow step outside the request for a %i MiB video",
+    async (mib) => {
+      const sim = setup();
+      const { credentials } = await connect(sim);
+      const { video: clip, files } = await video("clip");
+      const content = { parts: [{ text: "A video", video: clip }] };
+      const request = { content, credentials, key: "target", progress: null };
+      const progress = await sim.provider.publishStep(request);
+      const media = memoryMedia(files);
+      // The timer goes by the framed size. Report it without allocating
+      // hundreds of megabytes for a test of the request deadline.
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      try {
+        await sim.provider.publishStep({
+          ...request,
+          progress,
+          media: {
+            ...media,
+            stream: async (id, frame) => ({
+              ...(await media.stream(id, frame)),
+              size: mib * 1024 * 1024 + 500,
+            }),
+          },
+        });
+        const longest = Math.max(
+          ...timers.mock.calls.map(([, delay]) => delay ?? 0),
+        );
+        expect(longest).toBeGreaterThan(120_000);
+        expect(longest).toBeLessThanOrEqual(240_000);
+      } finally {
+        timers.mockRestore();
+      }
+    },
+  );
 
   it("says that the instance is still working on the video when it goes on working on it", async () => {
     const sim = setup();

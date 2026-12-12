@@ -250,10 +250,11 @@ const minute = 60 * 1000;
  *   of length. It encodes what it does not play as it is, so every codec
  *   that pigy knows is taken. An instance says its own in
  *   `configuration.media_attachments`.
- * - Bluesky: the lexicon `app.bsky.embed.video` has a blob of 100,000,000
- *   bytes and a description of 1000 characters. The video service takes
- *   three minutes, GUESS, and MP4 and QuickTime with H.264 or HEVC and the
- *   sound of a phone, GUESS: it encodes what it is sent.
+ * - Bluesky: app.bsky.video.uploadVideo takes MP4. pigy limits the
+ *   upload to 100 MB and the description to 1000 characters. The
+ *   300 MB of app.bsky.embed.video is for the encoded blob. GUESS:
+ *   three minutes and the codecs of a phone, H.264 or HEVC with AAC,
+ *   MP3 or Opus.
  * - LinkedIn: GUESS, all of it, for phase 8b: what the Videos API was
  *   said to take, MP4 of 75 KB to 500 MB that plays 3 seconds to 30
  *   minutes.
@@ -286,7 +287,7 @@ export const defaultVideoLimits: {
     maxWidth: null,
     maxFrameRate: null,
     minFrameRate: null,
-    types: ["video/mp4", "video/quicktime"],
+    types: ["video/mp4"],
     videoCodecs: ["h264", "hevc"],
     audioCodecs: ["aac", "mp3", "opus"],
     maxAltLength: 1000,
@@ -336,6 +337,32 @@ export function videoLimitsOf(limits: Limits): VideoLimits {
 }
 
 /**
+ * The most bytes of a video that the simulated networks of a sandbox
+ * take: 24 MiB. A request to a simulated network crosses into the object
+ * of its world whole, as plain data, and a call into an object carries
+ * 32 MiB at most; the world keeps 48 MiB of what it was sent,
+ * `maxBlobBytes` of @pigy/simulators/world. So the limits of a channel
+ * in a sandbox say this of a video, `sandboxLimits`, and the editor
+ * tells a person who attaches a longer one, as for every limit.
+ */
+export const maxWorldVideoBytes = 24 * 1024 * 1024;
+
+/** The limits of an account in a sandbox: those of its network, with a video of `maxWorldVideoBytes` at most. */
+export function sandboxLimits(limits: Limits): Limits {
+  const video = videoLimitsOf(limits);
+  return {
+    ...limits,
+    media: {
+      ...mediaLimitsOf(limits),
+      video: {
+        ...video,
+        maxBytes: Math.min(video.maxBytes, maxWorldVideoBytes),
+      },
+    },
+  };
+}
+
+/**
  * Why `video` is more than an account with `limits` takes, in words for
  * people, each with the rule that it breaks: nothing, if it is taken.
  * Nothing is made of a video for a network, so each of these keeps it
@@ -374,9 +401,17 @@ export function videoRefusals(
     });
   }
   if (video.size > limits.maxBytes) {
+    const size = megabytes(video.size);
+    const limit = megabytes(limits.maxBytes);
+    // Rounding can make the two sizes look equal.
+    const extra = video.size - limits.maxBytes;
+    const howMuch =
+      size === limit
+        ? `${extra} ${extra === 1 ? "byte" : "bytes"} over the limit`
+        : size;
     refusals.push({
       rule: "bytes",
-      message: `is ${megabytes(video.size)}, and ${network} takes ${megabytes(limits.maxBytes)} at most`,
+      message: `is ${howMuch}, and ${network} takes ${limit} at most`,
     });
   }
   if (video.duration > limits.maxDuration) {

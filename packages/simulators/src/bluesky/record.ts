@@ -461,14 +461,8 @@ function facetsProblem(state: State, text: string, facets: unknown) {
 const imagesEmbed = "app.bsky.embed.images";
 const videoEmbed = "app.bsky.embed.video";
 
-/**
- * The lexicon `app.bsky.embed.video`: a blob of `video/mp4` of a hundred
- * million bytes at most, and a description of 1000 graphemes and 10,000
- * bytes.
- */
-export const maxVideoBytes = 100_000_000;
-const maxVideoAltGraphemes = 1000;
-const maxVideoAltBytes = 10_000;
+/** app.bsky.embed.video limits the encoded MP4 blob to 300 MB. */
+const maxVideoBytes = 300_000_000;
 
 /** The lexicon `app.bsky.embed.images`: four images of a million bytes. */
 export const maxImages = 4;
@@ -627,14 +621,8 @@ function videoProblem(
     }
   }
   const { video, alt, aspectRatio } = embed;
-  if (alt !== undefined) {
-    if (
-      typeof alt !== "string" ||
-      graphemeLength(alt) > maxVideoAltGraphemes ||
-      encoder.encode(alt).length > maxVideoAltBytes
-    ) {
-      return `record/embed/alt must be a string of at most ${maxVideoAltGraphemes} graphemes`;
-    }
+  if (alt !== undefined && typeof alt !== "string") {
+    return "record/embed/alt must be a string";
   }
   if (aspectRatio !== undefined) {
     if (

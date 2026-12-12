@@ -1,4 +1,9 @@
-import type { Clock, Fetch, Network } from "@pigy/core";
+import {
+  type Clock,
+  type Fetch,
+  type Network,
+  sandboxLimits,
+} from "@pigy/core";
 import type { Provider } from "@pigy/providers";
 import { createBlueskyProvider } from "@pigy/providers/bluesky";
 import { createLinkedInProvider } from "@pigy/providers/linkedin";
@@ -6,7 +11,6 @@ import { createMastodonProvider } from "@pigy/providers/mastodon";
 import { createThreadsProvider } from "@pigy/providers/threads";
 import { drizzle } from "drizzle-orm/d1";
 import type { Bindings } from "../env.ts";
-import { sandboxLimits } from "../sim/world.ts";
 import type { Vault } from "../vault.ts";
 import type { WorkspaceIdentity } from "../workspace/store.ts";
 import {

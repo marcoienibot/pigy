@@ -95,7 +95,7 @@ function readVideo(bytes: Uint8Array): SimVideoInfo | null {
   const length = movieV1
     ? Number(view.getBigUint64(mvhd.body + 24))
     : view.getUint32(mvhd.body + 16);
-  if (timescale === 0) return null;
+  let seconds = timescale > 0 ? length / timescale : 0;
 
   let picture: Omit<SimVideoInfo, "type" | "duration" | "audioFormat"> | null =
     null;
@@ -127,6 +127,8 @@ function readVideo(bytes: Uint8Array): SimVideoInfo | null {
     const span = mediaV1
       ? Number(view.getBigUint64(mdhd.body + 24))
       : view.getUint32(mdhd.body + 16);
+    // A movie header can leave the length to the picture track.
+    if (!seconds && scale > 0) seconds = span / scale;
     const stsz = child(bytes, stbl, "stsz");
     const frames = stsz ? view.getUint32(stsz.body + 8) : 0;
     picture = {
@@ -139,11 +141,19 @@ function readVideo(bytes: Uint8Array): SimVideoInfo | null {
       videoFormat: format,
     };
   }
-  if (!picture || picture.width === 0 || picture.height === 0) return null;
+  const duration = Math.max(1, Math.round(seconds * 1000));
+  if (
+    !picture?.width ||
+    !picture.height ||
+    !seconds ||
+    !Number.isSafeInteger(duration)
+  ) {
+    return null;
+  }
   return {
     type: brand === "qt  " ? "video/quicktime" : "video/mp4",
     ...picture,
-    duration: Math.round((length * 1000) / timescale),
+    duration,
     audioFormat,
   };
 }

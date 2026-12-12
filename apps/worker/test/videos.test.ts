@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import {
   type MutatorArgs,
+  maxWorldVideoBytes,
   mediaFilePath,
   memoryBytes,
   originalLifetimeMs,
@@ -9,11 +10,11 @@ import {
   scanVideo,
   uploadChunks,
 } from "@pigy/core";
-import { videoFile } from "@pigy/core/test-images";
+import { pngFile, videoFile } from "@pigy/core/test-images";
 import { feed } from "@pigy/simulators/world";
 import { expect, it } from "vitest";
 import { imagePolicy } from "../src/security-headers.ts";
-import { maxWorldVideoBytes } from "../src/sim/world.ts";
+import { mutateWorkspace } from "../src/workspace/workspaces.ts";
 import {
   connectBlueskyInSandbox,
   connectBlueskyLive,
@@ -21,11 +22,12 @@ import {
   connectLinkedInInSandbox,
   connectThreadsInSandbox,
 } from "./channels.ts";
-import type { Browser } from "./helpers.ts";
+import { type Browser, urlOf } from "./helpers.ts";
 import {
   attach,
   beginUpload,
   completeUpload,
+  createMedia,
   holds,
   kept,
   look,
@@ -42,7 +44,7 @@ import {
   targetOf,
   writeDraft,
 } from "./publishing.ts";
-import { newId, SyncClient } from "./sync-client.ts";
+import { identityOf, newId, SyncClient } from "./sync-client.ts";
 
 /**
  * Videos: taken in from a device, served to their owner in ranges, and
@@ -203,7 +205,14 @@ it("publishes a post with a video to a simulated Mastodon account and a simulate
   const client = new SyncClient();
   await client.connect(browser, workspaceId);
   const draft = await writeDraft(client, workspaceId, "A pier");
-  const video = await upload(browser, client, workspaceId, clip());
+  // A phone can leave the movie duration at zero. The picture track
+  // still says two seconds. Both networks must return a usable feed.
+  const file = clip();
+  const mvhd = new TextDecoder("latin1").decode(file).indexOf("mvhd");
+  expect(mvhd).toBeGreaterThan(0);
+  new DataView(file.buffer).setUint32(mvhd + 20, 0);
+  const video = await upload(browser, client, workspaceId, file);
+  expect(video.duration).toBe(2000);
   await attach(client, draft.partIds[0] ?? "", video.id, "Waves at dawn");
 
   const targets = await publishTo(
@@ -217,6 +226,16 @@ it("publishes a post with a video to a simulated Mastodon account and a simulate
     expect(targetOf(client, targetId)).toMatchObject({ status: "sent" });
   }
 
+  // The unmarked feed goes through the same parser before it leaves
+  // out the attachments for clients that predate them.
+  const plain = await browser.fetch("/api/sandbox/feed");
+  expect(plain.status).toBe(200);
+  const { accounts } = await plain.json<{
+    accounts: { posts: { text: string }[] }[];
+  }>();
+  expect(
+    accounts.flatMap(({ posts }) => posts.map(({ text }) => text)),
+  ).toEqual(["A pier", "A pier"]);
   const posts = await sandboxPosts(browser);
   expect(posts.map(({ network }) => network).sort()).toEqual([
     "bluesky",
@@ -243,14 +262,66 @@ it("publishes a post with a video to a simulated Mastodon account and a simulate
     const part = await browser.fetch(path, {
       headers: { Range: "bytes=4-11" },
     });
+    expect(part.headers.get("Content-Range")).toBe(
+      `bytes 4-11/${bytes.length}`,
+    );
     expect(part.status).toBe(206);
     expect(new Uint8Array(await part.arrayBuffer())).toEqual(
       bytes.subarray(4, 12),
+    );
+    const beyond = await browser.fetch(path, {
+      headers: { Range: `bytes=${bytes.length}-` },
+    });
+    expect(beyond.status).toBe(416);
+    expect(beyond.headers.get("Content-Range")).toBe(`bytes */${bytes.length}`);
+    const suffix = await browser.fetch(path, {
+      headers: { Range: "bytes=-20" },
+    });
+    expect(new Uint8Array(await suffix.arrayBuffer())).toEqual(
+      bytes.slice(-20),
     );
   }
   // The video of a sandbox is somebody's, as its images are.
   const stranger = await browser.fetch(sandboxVideoPath("blob999999"));
   expect(stranger.status).toBe(404);
+});
+
+it("leaves an older Bluesky connection usable for text and images after it refused the video permission", async () => {
+  const { test, browser, workspaces } = await started({
+    interceptNetwork: (network) => async (input, init) =>
+      urlOf(input).includes("/com.atproto.server.getServiceAuth")
+        ? Response.json({ error: "ScopeMissingError" }, { status: 403 })
+        : network(input, init),
+  });
+  const workspaceId = workspaces.live;
+  const { channel = "" } = await connectBlueskyLive(test, browser, workspaceId);
+  const client = new SyncClient();
+  await client.connect(browser, workspaceId);
+  const first = await writeDraft(client, workspaceId, "A video");
+  const video = await upload(browser, client, workspaceId, clip());
+  await attach(client, first.partIds[0] ?? "", video.id);
+  const [target = ""] = await publishTo(client, first.postId, channel);
+  expect(await ended(client, first.postId)).toMatchObject({ status: "error" });
+  expect(targetOf(client, target).error).toMatch(/video/);
+  expect(client.table("channel")[0]?.status).toBe("connected");
+
+  const text = await writeDraft(client, workspaceId, "Only text");
+  await publishTo(client, text.postId, channel);
+  expect(await ended(client, text.postId)).toMatchObject({ status: "sent" });
+  // The clock stands still otherwise. Two Bluesky records in one
+  // instant can be listed in either order or choose the same key.
+  test.advance(1);
+  const picture = await writeDraft(client, workspaceId, "A picture");
+  const image = await upload(browser, client, workspaceId, await pngFile(8, 8));
+  await attach(client, picture.partIds[0] ?? "", image.id, "The pier");
+  await publishTo(client, picture.postId, channel);
+  expect(await ended(client, picture.postId)).toMatchObject({ status: "sent" });
+  expect(
+    feed(test.network.world, ["bluesky"]).map(({ post }) => post),
+  ).toMatchObject([
+    { text: "Only text" },
+    { text: "A picture", images: [{ alt: "The pier" }] },
+  ]);
 });
 
 it("publishes a thread with a video to the accounts that stand for the real Mastodon and Bluesky, reading it from the bucket as it goes", async () => {
@@ -313,6 +384,48 @@ it("holds the video of a sandbox to what its world keeps, and a live account to 
   expect(
     await limitsIn(workspaces.sandbox, sandbox.channel ?? ""),
   ).toMatchObject({ maxBytes: maxWorldVideoBytes });
+});
+
+it("checks a sandbox channel cached before video against 24 MiB even on the day it was connected", async () => {
+  const { test, browser, workspaces } = await started();
+  const workspaceId = workspaces.sandbox;
+  const workspace = await identityOf(test, workspaceId);
+  const { channel = "" } = await connectInSandbox(browser, workspaceId);
+  const client = new SyncClient();
+  await client.connect(browser, workspaceId);
+  const limits = client.table("channel")[0]?.limits;
+  if (!limits?.media) throw new Error("Missing limits");
+  const { video: _, ...media } = limits.media;
+  expect(
+    await mutateWorkspace(env.WORKSPACE, workspace, "channel.setLimits", {
+      id: channel,
+      limits: { ...limits, media },
+    }),
+  ).toEqual({ ok: true });
+  const draft = await writeDraft(client, workspaceId, "Too large");
+  // Only the row is needed. The workflow must refuse the size before
+  // looking in the bucket or handing any bytes to the simulator.
+  const file = clip();
+  const { facts } = await scanVideo(memoryBytes(file));
+  const size = 24 * 1024 * 1024 + 1;
+  const id = await createMedia(client, file, { size });
+  expect(
+    await mutateWorkspace(env.WORKSPACE, workspace, "media.ready", {
+      ...facts,
+      id,
+      size,
+    }),
+  ).toEqual({ ok: true });
+  await attach(client, draft.partIds[0] ?? "", id);
+  const [target = ""] = await publishTo(client, draft.postId, channel);
+  expect(await ended(client, draft.postId)).toMatchObject({ status: "error" });
+  expect(targetOf(client, target).error).toContain(
+    "Mastodon takes 24 MB at most",
+  );
+  expect(client.table("channel")[0]?.limits?.media?.video?.maxBytes).toBe(
+    24 * 1024 * 1024,
+  );
+  expect(await sandboxPosts(browser)).toEqual([]);
 });
 
 it("sends no video to a network that pigy publishes none to yet, and says so", async () => {

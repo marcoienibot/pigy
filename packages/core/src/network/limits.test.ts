@@ -5,6 +5,7 @@ import {
   type Limits,
   limitsSchema,
   maxContentLength,
+  sandboxLimits,
   validateContent,
   variantFor,
   variantName,
@@ -499,6 +500,40 @@ describe("validateContent with a video", () => {
   it("takes a part that is only a video, on both networks that pigy publishes videos to", () => {
     expect(validateContent(mastodon, with_({}))).toEqual([]);
     expect(validateContent(bluesky, with_({}))).toEqual([]);
+  });
+
+  it("applies the sandbox video limit to channels saved before video, preserving smaller limits", () => {
+    const size = 24 * 1024 * 1024;
+    for (const live of [mastodon, bluesky]) {
+      const old = { ...live, media: defaultMediaLimits[live.network] };
+      const sandbox = sandboxLimits(old);
+      expect(validateContent(sandbox, with_({ size }))).toEqual([]);
+      const larger = with_({ size: size + 1 });
+      expect(validateContent(sandbox, larger)).toMatchObject([
+        { rule: "bytes", message: expect.stringContaining("1 byte over") },
+      ]);
+      expect(validateContent(old, larger)).toEqual([]);
+    }
+    const small = {
+      ...mastodon,
+      media: {
+        ...defaultMediaLimits.mastodon,
+        video: { ...defaultVideoLimits.mastodon, maxBytes: 10_000_000 },
+      },
+    };
+    expect(sandboxLimits(small)).toEqual(small);
+  });
+
+  it("allows QuickTime on Mastodon and requires MP4 on Bluesky", () => {
+    const mov = with_({ type: "video/quicktime" });
+    expect(validateContent(mastodon, mov)).toEqual([]);
+    expect(validateContent(bluesky, mov)).toMatchObject([
+      {
+        code: "video_refused",
+        rule: "type",
+        message: expect.stringContaining("Bluesky takes MP4"),
+      },
+    ]);
   });
 
   it("says of a video that a network would refuse which network and why, rule by rule", () => {
