@@ -284,22 +284,29 @@ export function imagesOf(
         error: `altText is ${altText.length} characters long, and the limit is ${maxAltLength}`,
       };
     }
-    const image = state.images.get(id);
-    // GUESS: an image of somebody else's is one that the author does not
-    // have, and is refused the same way.
-    if (!image || image.ownerId !== member.id) {
-      return { status: 422, error: `The image ${id} does not exist` };
-    }
-    const status = statusOf(state, image);
-    if (status !== "AVAILABLE" || !image.file || "failed" in image.file) {
-      // GUESS: LinkedIn refuses a post with an image that it is not done
-      // with, as it documents for a video.
-      return {
-        status: 422,
-        error: `The image ${id} is not available: it is ${status}`,
-      };
-    }
-    images.push({ ...image.file, alt: altText });
+    const image = imageOf(state, member, id);
+    if ("error" in image) return image;
+    images.push({ ...image, alt: altText });
   }
   return images;
+}
+
+/** An image or article thumbnail must be available to this member. */
+export function imageOf(state: State, member: LinkedInMember, id: string) {
+  const image = state.images.get(id);
+  // GUESS: an image of somebody else's is one that the author does not
+  // have, and is refused the same way.
+  if (!image || image.ownerId !== member.id) {
+    return { status: 422, error: `The image ${id} does not exist` };
+  }
+  const status = statusOf(state, image);
+  if (status !== "AVAILABLE" || !image.file || "failed" in image.file) {
+    // GUESS: LinkedIn refuses a post with an image that it is not done
+    // with, as it documents for a video.
+    return {
+      status: 422,
+      error: `The image ${id} is not available: it is ${status}`,
+    };
+  }
+  return image.file;
 }

@@ -19,6 +19,7 @@ import {
 } from "@pigy/core";
 import {
   type CredentialSource,
+  type Json,
   type Provider,
   ProviderError,
   type PublishProgress,
@@ -48,7 +49,7 @@ import {
   renewChannelAccess,
   stepBegins,
 } from "../workspace/workspaces.ts";
-import { type Deadline, readCards } from "./cards.ts";
+import { type Deadline, readCardPicture, readCards } from "./cards.ts";
 import {
   cutOffMessage,
   type DeliveryParams,
@@ -96,6 +97,8 @@ import { retryWaitSeconds } from "./retry.ts";
  *    delivery as failed when it never works. What it returns says which file each image goes out
  *    as, and what that file is: no bytes. A post without images skips
  *    the step, as every run from before pigy had images does.
+ *    A `card-picture-N` step for each card that offers a picture reads
+ *    and uploads it. Only the public reference goes to the next step.
  * 5. `publish` of @pigy/providers drives the adapter of the network: each
  *    of its steps is a step here, `publish-1`, `publish-2` and so on, with
  *    at most one request that changes something on the network. After
@@ -799,6 +802,10 @@ export async function deliver(
     };
   };
 
+  // The workflow has no incoming request to name this deployment.
+  const ownHosts =
+    env.APP_URL && URL.canParse(env.APP_URL) ? [new URL(env.APP_URL).host] : [];
+
   /**
    * The content of a delivery with the cards of its links, where pigy
    * makes them: read in a step of their own, so that every step of the
@@ -823,6 +830,12 @@ export async function deliver(
     // Nor is one read for a part with images: a post shows its images
     // or the card of its link, and where pigy makes the card, the images
     // are what it sends.
+    // LinkedIn makes a single post, with the images of every part.
+    if (
+      channel.network === "linkedin" &&
+      content.parts.some((part) => part.media?.length)
+    )
+      return content;
     const links = cardLinks(channel.network, content).map((link, index) =>
       index < published || content.parts[index]?.media?.length ? null : link,
     );
@@ -839,7 +852,7 @@ export async function deliver(
     const read = await step.do("cards", cardStep, async () => ({
       cards: await readCards(
         links,
-        (link) => fetchLinkCard(reach.fetch, link),
+        (link) => fetchLinkCard(reach.fetch, link, { ownHosts }),
         deadline,
         { ...where, step: "cards" },
       ),
@@ -962,14 +975,55 @@ export async function deliver(
       );
       if (!underWay) throw superseded();
     }
+    const access = accessOf(prepared.channel, provider, channelVault);
+    const content = await withCards(
+      { ...prepared, content: await withMedia(prepared) },
+      reach,
+    );
+    // An upload never posts and may run again. Give it its own name:
+    // inserting a numbered publish step would move LinkedIn's first
+    // post past the note of a run that began before pictures, or one
+    // in which the page offered none. Keep only the public reference.
+    const cardPictures: Json[] = [];
+    const upload = provider.uploadCardPicture;
+    if (upload) {
+      for (const [index, { card }] of content.parts.entries()) {
+        if (!card?.hasPicture) continue;
+        const name = `card-picture-${index + 1}`;
+        cardPictures[index] = await tried(name, async () => {
+          const picture = await readCardPicture(
+            reach.fetch,
+            card,
+            ownHosts,
+            imagesTransformer(env.IMAGES),
+            deadline,
+          );
+          if (!picture) return null;
+          try {
+            return await withCredentials(access, (credentials) =>
+              upload(credentials, picture),
+            );
+          } catch (error) {
+            // Nothing has posted. Even a lost upload leaves the text
+            // card. An error may quote the upload, so log none of it.
+            if (error instanceof Ended || error instanceof Unasked) throw error;
+            if (!(error instanceof ProviderError)) {
+              log.warn("delivery", "The picture of a card was not uploaded", {
+                ...where,
+                step: name,
+              });
+            }
+            return null;
+          }
+        });
+      }
+    }
     await publish(
       sendingOnce(provider),
       {
-        ...accessOf(prepared.channel, provider, channelVault),
-        content: await withCards(
-          { ...prepared, content: await withMedia(prepared) },
-          reach,
-        ),
+        ...access,
+        content,
+        cardPictures,
         // The images are read from the bucket, by the names that the
         // step above gave them. A network that fetches an image itself
         // is told a link that pigy signs: for a live workspace at the

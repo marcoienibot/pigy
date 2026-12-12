@@ -154,7 +154,11 @@ export function agent(
   /** Sends a request with a proof, and again if the server asks for a nonce. */
   async function send(
     url: string,
-    init: { method: string; headers?: Record<string, string>; body?: string },
+    init: {
+      method: string;
+      headers?: Record<string, string>;
+      body?: string | Uint8Array<ArrayBuffer>;
+    },
     accessToken?: string,
   ): Promise<Response> {
     const { host } = new URL(url);

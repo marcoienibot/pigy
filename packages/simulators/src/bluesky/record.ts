@@ -36,7 +36,7 @@ import {
  * - a mention has to name an account of this world.
  *
  * Of the embeds, two are simulated: the card of a link,
- * `app.bsky.embed.external`, without a picture, and images,
+ * `app.bsky.embed.external`, with its optional picture, and images,
  * `app.bsky.embed.images`, whose blobs the account has to have uploaded:
  * `imagesProblem`. Not simulated, and refused: every other embed, labels,
  * extra tags and the deprecated entities.
@@ -270,7 +270,7 @@ export function postProblem(
   const embedProblem =
     isObject(record.embed) && record.embed.$type === imagesEmbed
       ? imagesProblem(state, account, record.embed)
-      : externalProblem(record.embed);
+      : externalProblem(state, account, record.embed);
   if (embedProblem) return embedProblem;
   if (reply !== undefined) {
     if (!isObject(reply)) return "record/reply must be an object";
@@ -480,14 +480,22 @@ export function blobOf(
   return blob;
 }
 
-/** The blobs that an embed of images refers to, in order. */
+/** The blobs that a record refers to, including the picture of a card. */
 export function blobsOf(
   state: State,
   account: string,
   record: Record<string, unknown>,
 ): { blob: StoredBlob; alt: string }[] {
   const { embed } = record;
-  if (!isObject(embed) || embed.$type !== imagesEmbed) return [];
+  if (!isObject(embed)) return [];
+  if (embed.$type === externalEmbed && isObject(embed.external)) {
+    const thumb = embed.external.thumb as
+      | { ref: { $link: string } }
+      | undefined;
+    const blob = thumb && blobOf(state, account, thumb.ref.$link);
+    return blob ? [{ blob, alt: "" }] : [];
+  }
+  if (embed.$type !== imagesEmbed) return [];
   return (embed.images as { image: { ref: { $link: string } }; alt: string }[])
     .map(({ image, alt }) => ({
       blob: blobOf(state, account, image.ref.$link),
@@ -541,33 +549,49 @@ function imagesProblem(
         return `${where}/aspectRatio must have a width and a height of 1 or more`;
       }
     }
-    if (
-      !isObject(image) ||
-      image.$type !== "blob" ||
-      !isObject(image.ref) ||
-      typeof image.ref.$link !== "string" ||
-      typeof image.mimeType !== "string" ||
-      typeof image.size !== "number"
-    ) {
-      return `${where}/image should be a blob ref`;
-    }
-    if (!image.mimeType.startsWith("image/")) {
-      return `${where}/image: Wrong type of file. It is ${image.mimeType} but it must match image/*`;
-    }
-    if (image.size > maxImageBytes) {
-      return `${where}/image: This file is too large. It is ${image.size} but the maximum size is ${maxImageBytes}`;
-    }
-    const stored = blobOf(state, account, image.ref.$link);
-    if (!stored) return `Could not find blob: ${image.ref.$link}`;
-    if (stored.mimeType !== image.mimeType || stored.size !== image.size) {
-      return `${where}/image is not the blob that was uploaded`;
-    }
+    const problem = blobProblem(state, account, image, `${where}/image`);
+    if (problem) return problem;
+  }
+  return undefined;
+}
+
+/** Both image embeds and external thumbs take an uploaded image blob. */
+function blobProblem(
+  state: State,
+  account: string,
+  image: unknown,
+  where: string,
+) {
+  if (
+    !isObject(image) ||
+    image.$type !== "blob" ||
+    !isObject(image.ref) ||
+    typeof image.ref.$link !== "string" ||
+    typeof image.mimeType !== "string" ||
+    typeof image.size !== "number"
+  ) {
+    return `${where} should be a blob ref`;
+  }
+  if (!image.mimeType.startsWith("image/")) {
+    return `${where}: Wrong type of file. It is ${image.mimeType} but it must match image/*`;
+  }
+  if (image.size > maxImageBytes) {
+    return `${where}: This file is too large. It is ${image.size} but the maximum size is ${maxImageBytes}`;
+  }
+  const stored = blobOf(state, account, image.ref.$link);
+  if (!stored) return `Could not find blob: ${image.ref.$link}`;
+  if (stored.mimeType !== image.mimeType || stored.size !== image.size) {
+    return `${where} is not the blob that was uploaded`;
   }
   return undefined;
 }
 
 /** What is wrong with `embed`, or undefined if the simulated PDS takes it. */
-function externalProblem(embed: unknown): string | undefined {
+function externalProblem(
+  state: State,
+  account: string,
+  embed: unknown,
+): string | undefined {
   if (embed === undefined) return undefined;
   if (!isObject(embed)) return "record/embed must be an object";
   if (embed.$type !== externalEmbed) {
@@ -578,10 +602,7 @@ function externalProblem(embed: unknown): string | undefined {
     return `record/embed must have "external" and nothing else`;
   }
   for (const key of Object.keys(external)) {
-    if (key === "thumb") {
-      return "record/embed/external/thumb is not simulated: the simulated PDS keeps no blobs";
-    }
-    if (!["uri", "title", "description"].includes(key)) {
+    if (!["uri", "title", "description", "thumb"].includes(key)) {
       return `record/embed/external/${key} is not a field of an external embed`;
     }
   }
@@ -592,6 +613,14 @@ function externalProblem(embed: unknown): string | undefined {
   }
   if (typeof external.description !== "string") {
     return "record/embed/external/description must be a string";
+  }
+  if ("thumb" in external) {
+    return blobProblem(
+      state,
+      account,
+      external.thumb,
+      "record/embed/external/thumb",
+    );
   }
   return undefined;
 }
@@ -640,8 +669,9 @@ export function shownOf(
           url: external.uri as string,
           title: external.title as string,
           description: external.description as string,
+          ...(images[0] && { picture: images[0].blob }),
         }
       : null,
-    ...(images.length > 0 && { images }),
+    ...(!external && images.length > 0 && { images }),
   };
 }

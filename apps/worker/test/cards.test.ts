@@ -5,6 +5,7 @@ import {
   cardsDeadlineMs,
   type Deadline,
   maxCardsPerDelivery,
+  readCardPicture,
   readCards,
 } from "../src/publish/cards.ts";
 import { entriesOf, expectErrors } from "./helpers.ts";
@@ -148,4 +149,35 @@ describe("readCards", () => {
       null,
     ]);
   });
+});
+
+it("ends a picture read on its own deadline even when the file never arrives", async () => {
+  const { deadline, asked, pass, cleared } = deadlineOfTest();
+  const url = "https://example.test/";
+  const card = { ...cardOf(url), hasPicture: true as const };
+  let signal: AbortSignal | undefined;
+  const reading = readCardPicture(
+    async (input, init) => {
+      if (String(input) === url)
+        return new Response(
+          `<title>${card.title}</title><meta property="og:image" content="/slow">`,
+          { headers: { "Content-Type": "text/html" } },
+        );
+      signal = init?.signal ?? undefined;
+      pass();
+      return new Promise<Response>(() => {});
+    },
+    card,
+    [],
+    {
+      make: async () => {
+        throw new Error("No picture to draw");
+      },
+    },
+    deadline,
+  );
+  expect(await reading).toBeNull();
+  expect(asked).toEqual([cardsDeadlineMs]);
+  expect(cleared()).toBe(true);
+  expect(signal?.aborted).toBe(true);
 });

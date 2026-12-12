@@ -128,7 +128,13 @@ export type SimImage = {
 };
 
 /** What a simulated network shows of the page that a link leads to. */
-export type SimCard = { url: string; title: string; description: string };
+export type SimCard = {
+  url: string;
+  title: string;
+  description: string;
+  /** The name of the uploaded picture in this world's blobs. */
+  picture?: string;
+};
 
 export type SimWorld = {
   /** The time in the world: the clock it was made with, moved by `advance`. */

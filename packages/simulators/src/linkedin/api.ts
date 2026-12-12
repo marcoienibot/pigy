@@ -1,7 +1,7 @@
 import { findLinks } from "../mastodon/text.ts";
 import type { SimCard, SimEntity, SimImage } from "../world/world.ts";
 import { apiError, empty, json } from "./http.ts";
-import { imagesOf } from "./images.ts";
+import { imageOf, imagesOf } from "./images.ts";
 import {
   duplicateWindowMs,
   type LinkedInMember,
@@ -75,8 +75,7 @@ const invalidField = (status: number, field: string, problem: string) =>
  * what is wrong with it. A post has one content at most: "Posts API".
  *
  * Not simulated, and refused: every other content, which is a video, a
- * document, a poll and a carousel, and the picture of an article,
- * `thumbnail`, which is an image that was uploaded before.
+ * document, a poll and a carousel.
  */
 function contentOf(
   state: State,
@@ -111,31 +110,27 @@ function contentOf(
       error: `The simulated LinkedIn takes an article or images for the content of a post, and no "${kind ?? "empty content"}"`,
     };
   }
-  const card = articleOf(content.article);
+  const card = articleOf(state, member, content.article);
   return "error" in card
-    ? { status: card.notSimulated ? 400 : 422, ...card }
-    : { card, images: [] as SimImage[] };
+    ? { status: 422, error: card.error }
+    : { card, images: [] };
 }
 
 /**
  * The preview of a link that an article gives a post: "Posts API",
  * "Article Post Creation". LinkedIn reads no page for a post of an
  * application, so the application says what the preview shows: the
- * address, `source`, and a `title`, both required, and a `description`.
+ * address, `source`, and a `title`, both required, and optionally a
+ * `description` and an uploaded image as a `thumbnail`.
  */
 function articleOf(
+  state: State,
+  member: LinkedInMember,
   article: unknown,
-): SimCard | { error: string; notSimulated?: true } {
+): SimCard | { error: string } {
   if (!isRecord(article)) return { error: "content/article must be an object" };
   for (const field of Object.keys(article)) {
-    if (field === "thumbnail") {
-      return {
-        notSimulated: true,
-        error:
-          "The simulated LinkedIn takes no picture for an article: an article has no thumbnail there",
-      };
-    }
-    if (!["source", "title", "description"].includes(field)) {
+    if (!["source", "title", "description", "thumbnail"].includes(field)) {
       return { error: `content/article has no field "${field}"` };
     }
   }
@@ -155,7 +150,16 @@ function articleOf(
   if (description !== undefined && typeof description !== "string") {
     return { error: "content/article/description must be a string" };
   }
+  let picture: string | undefined;
+  if ("thumbnail" in article) {
+    if (typeof article.thumbnail !== "string")
+      return { error: "thumbnail must be an image URN" };
+    const image = imageOf(state, member, article.thumbnail);
+    if ("error" in image) return image;
+    picture = image.blob;
+  }
   return {
+    ...(picture && { picture }),
     url: source as string,
     title,
     description: (description as string | undefined) ?? "",

@@ -1,5 +1,13 @@
-import type { LinkCard } from "@pigy/core";
+import {
+  chunksOf,
+  cleanImage,
+  type Fetch,
+  type LinkCard,
+  scanImage,
+} from "@pigy/core";
+import { fetchCardPicture } from "@pigy/providers/card";
 import { type LogContext, log } from "../log.ts";
+import { type ImageTransformer, makeVariant } from "../media/transform.ts";
 
 /**
  * What the step `cards` of the publishing workflow does: it reads the
@@ -108,4 +116,77 @@ export async function readCards(
   // As they are now: a page that answers after the time is up changes
   // nothing of what is handed out.
   return [...cards];
+}
+
+/**
+ * A page chooses the file, so be stricter than for an attachment. Check
+ * the layout and strip metadata before the decoder sees it. Always make
+ * a still JPEG, even of a JPEG that fits. This both proves that the
+ * picture can be drawn and puts a bound on what comes back from Images.
+ * Both networks take this, including the million-byte external thumb.
+ */
+async function pictureOf(
+  bytes: Uint8Array,
+  transformer: ImageTransformer,
+  signal: AbortSignal,
+) {
+  const file = new Blob([bytes]);
+  const facts = await scanImage(chunksOf(file.stream()));
+  if (
+    facts.width > 8192 ||
+    facts.height > 8192 ||
+    facts.width * facts.height > 16_000_000
+  )
+    return null;
+  const pieces: Uint8Array[] = [];
+  await cleanImage(chunksOf(file.stream()), facts, (piece) => {
+    pieces.push(piece);
+  });
+  const clean = new Blob(pieces);
+  const side = 1200;
+  const picture = await makeVariant(
+    transformer,
+    async () => {
+      signal.throwIfAborted();
+      return clean.stream();
+    },
+    {
+      width: Math.min(side, facts.width),
+      height: Math.min(side, facts.height),
+    },
+    { type: "image/jpeg", maxBytes: 1_000_000, maxPixels: side * side },
+  );
+  const { type, width, height, animated } = picture.facts;
+  if (type !== "image/jpeg" || animated || width > side || height > side)
+    return null;
+  return picture.bytes;
+}
+
+/**
+ * The bytes exist only inside the upload step. Even if a fetch or Images
+ * never answers, the caller goes on without them. Never log the exception:
+ * a fetch failure can repeat the URL, a decoder error part of the file.
+ */
+export async function readCardPicture(
+  fetch: Fetch,
+  card: LinkCard,
+  ownHosts: readonly string[],
+  transformer: ImageTransformer,
+  deadline: Deadline,
+): Promise<Uint8Array | null> {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const read = async () => {
+    const bytes = await fetchCardPicture(fetch, card, ownHosts, signal);
+    return bytes && pictureOf(bytes, transformer, signal);
+  };
+  const { passed, clear } = deadline(cardsDeadlineMs);
+  try {
+    return await Promise.race([read(), passed.then(() => null)]);
+  } catch {
+    return null;
+  } finally {
+    controller.abort();
+    clear();
+  }
 }

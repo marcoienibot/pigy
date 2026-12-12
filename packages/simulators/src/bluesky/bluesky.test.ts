@@ -1,3 +1,4 @@
+import { pngFile } from "@pigy/core/test-images";
 import { describe, expect, it } from "vitest";
 import {
   agent,
@@ -997,7 +998,7 @@ describe("the repository of an account", () => {
     ).toContain("no feature");
   });
 
-  it("keeps the card of a link, and takes no picture for it", async () => {
+  it("keeps the card of a link and accepts only a matching uploaded blob for its picture", async () => {
     const sim = await setup();
     const tokens = await connected(sim);
     const external = {
@@ -1032,11 +1033,43 @@ describe("the repository of an account", () => {
     expect(
       await refused(embed({ uri: external.uri, title: "No description" })),
     ).toBe(400);
-    // Blobs are not simulated, so a picture is refused and not ignored.
     expect(await refused(embed({ ...external, thumb: {} }))).toBe(400);
     expect(await refused({ $type: "app.bsky.embed.images", images: [] })).toBe(
       400,
     );
+    const bytes = await pngFile(100, 100);
+    const uploaded = await sim.pigy.send(
+      `https://${pdsHost}/xrpc/com.atproto.repo.uploadBlob`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "image/png" },
+        body: new Uint8Array(bytes),
+      },
+      tokens.access_token,
+    );
+    expect(uploaded.status).toBe(200);
+    const thumb = (await body(uploaded)).blob as Record<string, unknown>;
+    for (const change of [
+      { size: bytes.length + 1 },
+      { mimeType: "image/jpeg" },
+      { ref: { $link: "absent" } },
+      { size: 1_000_001 },
+    ]) {
+      expect(
+        await refused(embed({ ...external, thumb: { ...thumb, ...change } })),
+      ).toBe(400);
+    }
+    const withPicture = await createRecord(
+      sim,
+      tokens.access_token,
+      post("Picture", { embed: embed({ ...external, thumb }) }),
+    );
+    expect(withPicture.status).toBe(200);
+    const cardPost = feed(sim.world).find(
+      ({ post }) => post.text === "Picture",
+    )?.post;
+    expect(sim.world.blobs.get(cardPost?.card?.picture ?? "")).toEqual(bytes);
+    expect(cardPost?.images).toBeUndefined();
   });
 
   it("takes a reply only to a post that is there, named by its hash, in its thread", async () => {

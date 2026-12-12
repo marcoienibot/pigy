@@ -52,6 +52,7 @@ import {
   facetSchema,
   facetsOf,
   mentionedHandles,
+  thumbSchema,
 } from "./richtext.ts";
 
 export { parseHandle } from "./identity.ts";
@@ -81,9 +82,7 @@ export { parseHandle } from "./identity.ts";
  * its clock as a parameter and keeps nothing between calls.
  *
  * A post goes out with its links, mentions and tags marked up, and with
- * its images or else the card of its first link: richtext.ts. A card has
- * no picture, which pigy would have to upload as a blob of its own, and
- * does not.
+ * its images or else the card of its first link: richtext.ts.
  */
 
 /** The collection that posts are records of. */
@@ -1032,6 +1031,21 @@ export function createBlueskyProvider({
     return answer.json;
   }
 
+  async function upload(
+    access: BlueskyCredentials,
+    body: Uint8Array,
+    type: string,
+  ) {
+    return understood(
+      uploadedSchema,
+      await xrpc(access, new Map(), "com.atproto.repo.uploadBlob", undefined, {
+        body,
+        type,
+      }),
+      "Bluesky",
+    ).blob;
+  }
+
   /**
    * A record of the repository of `did` at `pds`, or null if there is
    * none. Records are public: no token is sent.
@@ -1403,7 +1417,14 @@ export function createBlueskyProvider({
       };
     },
 
-    async publishStep({ credentials, content, progress, media }) {
+    async uploadCardPicture(credentials, bytes) {
+      const blob = thumbSchema.safeParse(
+        await upload(parseCredentials(credentials), bytes, "image/jpeg"),
+      ).data;
+      return blob?.size === bytes.length ? blob : null;
+    },
+
+    async publishStep({ credentials, content, progress, media, cardPictures }) {
       const access = parseCredentials(credentials);
       const recorded =
         progress === null ? null : publishProgressSchema.safeParse(progress);
@@ -1478,17 +1499,7 @@ export function createBlueskyProvider({
             "pigy cannot read the images of this post.",
           );
         }
-        const { blob } = understood(
-          uploadedSchema,
-          await xrpc(
-            access,
-            new Map(),
-            "com.atproto.repo.uploadBlob",
-            undefined,
-            { body: await media.read(next.id), type: next.type },
-          ),
-          "Bluesky",
-        );
+        const blob = await upload(access, await media.read(next.id), next.type);
         return stepped(parts, {
           did: notes.did,
           refs: notes.refs,
@@ -1512,7 +1523,7 @@ export function createBlueskyProvider({
                   aspectRatio: { width, height },
                 })),
               }
-            : embedOf(part.text, part.card);
+            : embedOf(part.text, part.card, cardPictures?.[index]);
         return stepped(parts, {
           did: notes.did,
           refs: notes.refs,
@@ -1554,7 +1565,7 @@ export function createBlueskyProvider({
         // at another address, with another text, replying to anything
         // else, with other links, mentions or tags marked or another
         // card than the step that chose the key noted, or with anything
-        // that pigy does not send, such as a picture or a language.
+        // that pigy does not send, such as a language.
         const post = writtenPostSchema.safeParse(found.value).data;
         const replies = post?.reply;
         if (
@@ -1599,6 +1610,22 @@ export function createBlueskyProvider({
             },
           );
         } catch (error) {
+          // A definite refusal of the optional blob leaves the text
+          // card. Record that change before writing, under the same key:
+          // a lost answer still has to be settled by an exact match.
+          // GUESS: a validation error can name the field by its path.
+          if (
+            embed?.$type === "app.bsky.embed.external" &&
+            embed.external.thumb &&
+            error instanceof ProviderError &&
+            error.status === 400 &&
+            (error.code === "BlobNotFound" ||
+              (error.code === "InvalidRequest" &&
+                /external[./]thumb\b/.test(error.message)))
+          ) {
+            const { thumb, ...external } = embed.external;
+            return stepped(parts, { ...notes, embed: { ...embed, external } });
+          }
           // The PDS no longer has a blob that the embed names: it drops
           // one that no record refers to, and this delivery is taken up
           // long after its images were uploaded. The record was not

@@ -9,8 +9,10 @@ import {
   type SandboxFeed,
   sandboxBlueskyHandles,
   sandboxFeedSchema,
+  sandboxImagePath,
   sandboxLink,
 } from "@pigy/core";
+import { jpegFile } from "@pigy/core/test-images";
 import { entitiesOf, feed } from "@pigy/simulators/world";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { cardsAtOnce } from "../src/publish/cards.ts";
@@ -36,6 +38,7 @@ import {
   type TestSetup,
   urlOf,
 } from "./helpers.ts";
+import { attach, factsOf, gpsText, holds, photo, upload } from "./media.ts";
 import {
   ended,
   follow,
@@ -781,5 +784,232 @@ describe("the accounts that a text mentions, for the editor", () => {
     expect(
       (await askMentions(browser, workspaces.live, "bluesky", names)).status,
     ).toBe(400);
+  });
+});
+
+describe("the picture of a link card", () => {
+  const link = "https://blog.example.test/first-post";
+  const picture = "https://pictures.example/file?temporary=private-picture";
+  const page = () =>
+    new Response(
+      `<title>Article</title><meta property="og:image" content="${picture}">`,
+      {
+        headers: { "Content-Type": "text/html" },
+      },
+    );
+
+  it.each(["bluesky", "linkedin"] as const)(
+    "shows the uploaded picture of a later part on %s in the sandbox",
+    async (network) => {
+      const { test, browser, client, workspace, channel } = await withChannel(
+        network,
+        "sandbox",
+      );
+      const draft = await writeDraft(
+        client,
+        workspace,
+        "Intro",
+        `Read ${link}`,
+      );
+      await publishTo(client, draft.postId, channel);
+      expect(await ended(client, draft.postId)).toMatchObject({
+        status: "sent",
+      });
+      const [post] = (await feedOf(browser)).accounts.flatMap(
+        ({ posts }) => posts,
+      );
+      const shown = network === "linkedin" ? post : post?.replies[0];
+      expect(shown?.images).toEqual([]);
+      expect(shown?.card).toMatchObject({
+        url: link,
+        title: "The first post",
+        picture: expect.stringMatching(/^blob[0-9]+$/),
+      });
+      const response = await browser.fetch(
+        sandboxImagePath(shown?.card?.picture ?? ""),
+      );
+      expect(response.headers.get("Cache-Control")).toContain("no-store");
+      expect(
+        await factsOf(new Uint8Array(await response.arrayBuffer())),
+      ).toMatchObject({
+        type: "image/jpeg",
+        width: 120,
+        height: 80,
+      });
+      expect(test.network.requests).toEqual([]);
+    },
+  );
+
+  it.each(["bluesky", "linkedin"] as const)(
+    "sends %s only a resized, clean JPEG and keeps no source in the preview or workflow",
+    async (network) => {
+      const file = await photo(1600, 1200);
+      const asked: string[] = [];
+      const { test, browser, client, workspace, channel, workflows } =
+        await withChannel(network, "live", {
+          interceptNetwork: (next) => async (input, init) => {
+            const url = urlOf(input);
+            if (url === link) return page();
+            if (url === picture) {
+              asked.push(url);
+              return new Response(file as Uint8Array<ArrayBuffer>);
+            }
+            return next(input, init);
+          },
+        });
+      const preview = {
+        url: link,
+        title: "Article",
+        description: "",
+        hasPicture: true,
+      };
+      // Inspect the wire, before the schema could drop a field.
+      expect(await (await askCard(browser, workspace, link)).json()).toEqual({
+        card: preview,
+      });
+      expect(asked).toEqual([]);
+      const draft = await writeDraft(client, workspace, link);
+      await publishTo(client, draft.postId, channel);
+      expect(await ended(client, draft.postId)).toMatchObject({
+        status: "sent",
+      });
+      expect(asked).toEqual([picture]);
+      const [run] = await workflows.get();
+      expect(await run?.waitForStepResult({ name: "cards" })).toEqual({
+        cards: [preview],
+      });
+      const result = await run?.waitForStepResult({ name: "card-picture-1" });
+      const { world } = test.network;
+      const post = feed(world, [network])[0]?.post;
+      const bytes = world.blobs.get(post?.card?.picture ?? "");
+      if (!bytes) throw new Error("The card has no picture");
+      expect(bytes.length).toBeLessThanOrEqual(1_000_000);
+      const facts = await factsOf(bytes);
+      expect(facts.type).toBe("image/jpeg");
+      expect(facts.width).toBeLessThanOrEqual(1200);
+      expect(facts.width / facts.height).toBeCloseTo(4 / 3, 1);
+      expect(holds(file, gpsText)).toBe(true);
+      expect(holds(bytes, gpsText)).toBe(false);
+      expect(result).toEqual({
+        value:
+          network === "linkedin"
+            ? expect.stringMatching(/^urn:li:image:[a-zA-Z0-9_-]+$/)
+            : {
+                $type: "blob",
+                ref: { $link: expect.stringMatching(/^bafkrei[a-z2-7]+$/) },
+                mimeType: "image/jpeg",
+                size: bytes.length,
+              },
+      });
+      expect(client.table("media")).toEqual([]);
+      expect(JSON.stringify(client.table("post_target"))).not.toContain(
+        "private-picture",
+      );
+    },
+  );
+
+  it.each(["bluesky", "linkedin"] as const)(
+    "keeps the text card on %s when an upload loses its answer",
+    async (network) => {
+      const { test, client, workspace, channel } = await withChannel(
+        network,
+        "live",
+      );
+      if (network === "linkedin")
+        test.network.linkedin.arm({
+          kind: "lost-response",
+          operation: "upload",
+        });
+      else
+        test.network.bluesky.arm({
+          kind: "lost-response",
+          operation: "publish",
+        });
+      const draft = await writeDraft(client, workspace, link);
+      await publishTo(client, draft.postId, channel);
+      expect(await ended(client, draft.postId)).toMatchObject({
+        status: "sent",
+      });
+      expect(
+        feed(test.network.world, [network]).map(({ post }) => post.card),
+      ).toEqual([
+        {
+          url: link,
+          title: "The first post",
+          description:
+            "What a blog of the simulated web has to say for itself.",
+        },
+      ]);
+    },
+  );
+
+  it.each(["bluesky", "linkedin"] as const)(
+    "skips even the page for a card that an attachment replaces on %s",
+    async (network) => {
+      const { test, browser, client, workspace, channel } = await withChannel(
+        network,
+        "live",
+      );
+      const draft = await writeDraft(client, workspace, link, "Second");
+      const image = await upload(browser, client, workspace, await photo());
+      // On LinkedIn even an image of another part wins.
+      await attach(
+        client,
+        draft.partIds[network === "linkedin" ? 1 : 0] ?? "",
+        image.id,
+        "Landscape",
+      );
+      await publishTo(client, draft.postId, channel);
+      expect(await ended(client, draft.postId)).toMatchObject({
+        status: "sent",
+      });
+      expect(test.network.requests).not.toContain(`GET ${link}`);
+      expect(feed(test.network.world, [network])[0]?.post).toMatchObject({
+        card: null,
+        images: [{ alt: "Landscape" }],
+      });
+    },
+  );
+
+  it.each([
+    [
+      "not a picture",
+      () =>
+        new Response("<svg/>", { headers: { "Content-Type": "image/png" } }),
+    ],
+    [
+      "too many pixels",
+      () => new Response(new Uint8Array(jpegFile(8192, 8192))),
+    ],
+    [
+      "a broken connection",
+      () => {
+        throw new Error(picture);
+      },
+    ],
+  ] as const)("leaves the text card alone for %s", async (_, answer) => {
+    const { test, client, workspace, channel } = await withChannel(
+      "bluesky",
+      "live",
+      {
+        interceptNetwork: (next) => async (input, init) => {
+          const url = urlOf(input);
+          return url === link
+            ? page()
+            : url === picture
+              ? answer()
+              : next(input, init);
+        },
+      },
+    );
+    const draft = await writeDraft(client, workspace, link);
+    await publishTo(client, draft.postId, channel);
+    expect(await ended(client, draft.postId)).toMatchObject({ status: "sent" });
+    expect(test.network.requests.join(" ")).not.toContain("uploadBlob");
+    expect(feed(test.network.world, ["bluesky"])[0]?.post.card).toEqual({
+      url: link,
+      title: "Article",
+      description: "",
+    });
   });
 });

@@ -219,12 +219,13 @@ export type PublishRequest = {
    *
    * A part may come with the card of its first link, `card`, where the
    * caller has read the page: a provider whose network shows a card only
-   * if it is sent one sends it. It is no part of what a step looks for:
-   * a page says one thing today and another tomorrow, so a step that is
-   * run again may be handed another card, or none, and still takes what
-   * the run before it published for its own.
+   * if it is sent one sends it. A page may change between attempts, so
+   * a provider that looks for a record notes the exact embed, picture
+   * included, before writing and compares with those notes alone.
    */
   content: PostContent;
+  /** Public references from uploadCardPicture by part, null where absent. */
+  cardPictures?: readonly Json[];
   /**
    * Where the images of `content` are read from. Left out by a caller
    * that publishes no images: a step that needs one and has no source
@@ -491,6 +492,14 @@ export type Provider = {
    * a moment later.
    */
   mentionable?(names: readonly string[]): Promise<string[]>;
+
+  /**
+   * Uploads a still JPEG for the card of one link. One repeatable step
+   * of its own, like a media upload, which never posts. The result is a
+   * public reference only, checked again in publishStep. A failure leaves
+   * the card without a picture. Only providers that need one have this.
+   */
+  uploadCardPicture?(credentials: Json, bytes: Uint8Array): Promise<Json>;
 
   /**
    * Takes the publishing of a post one step further and returns how far it

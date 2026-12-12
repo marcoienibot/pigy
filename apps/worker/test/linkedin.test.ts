@@ -982,6 +982,41 @@ describe("a step that asks LinkedIn to publish and is cut off", () => {
     return { held, intercept };
   }
 
+  it("does not shift the post past its note if a restarted run discovers a picture", async () => {
+    const { held, intercept } = answersHeld();
+    const link = "https://blog.example.test/first-post";
+    const context = await withChannel("live", {
+      interceptNetwork: (network) => {
+        const send = intercept(network);
+        return (input, init) => {
+          // A run before the deploy, or a page without a picture then.
+          if (urlOf(input) === link && !held.arrived) {
+            return Promise.resolve(
+              new Response("<title>The first post</title>", {
+                headers: { "Content-Type": "text/html" },
+              }),
+            );
+          }
+          return send(input, init);
+        };
+      },
+    });
+    onTestFinished(() => {
+      held.closed = false;
+    });
+    const { draft, targetId } = await publish(context, link);
+    await vi.waitFor(() => expect(held.arrived).toBe(1), patience);
+    using run = await runOf(context.workspace, targetId);
+    await run.restart();
+    await ended(context.client, draft.postId);
+    expect(targetOf(context.client, targetId).status).toBe("uncertain");
+    expect(context.test.network.requests).toContain(
+      "GET https://example.test/images/sunset.png",
+    );
+    expect(context.asked()).toBe(1);
+    expect(await context.posted()).toHaveLength(1);
+  });
+
   it("is not run a second time when the run is taken up again: the delivery ends as one that nobody knows the outcome of", async () => {
     const { held, intercept } = answersHeld();
     const context = await withChannel("live", { interceptNetwork: intercept });

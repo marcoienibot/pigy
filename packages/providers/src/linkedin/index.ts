@@ -4,6 +4,7 @@ import {
   type Fetch,
   joinLinkedInParts,
   type Limits,
+  type LinkCard,
   linkedInMaxCharacters,
   type PostContent,
 } from "@pigy/core";
@@ -95,6 +96,7 @@ const pendingSchema = z.strictObject({
 
 // What names an image of the Images API.
 const imageUrn = /^urn:li:image:[A-Za-z0-9_-]+$/;
+const thumbnailSchema = z.string().max(256).regex(imageUrn);
 
 /**
  * The adapter's notes between two steps of a post. None of it is secret:
@@ -107,6 +109,8 @@ const notesSchema = z.strictObject({
    * and so on. Recorded image by image, before the post that names them.
    */
   images: z.array(z.string().regex(imageUrn)),
+  /** A post refused for its optional thumbnail goes on without one. */
+  withoutThumbnail: z.literal(true).exactOptional(),
   /**
    * How often in a row LinkedIn refused the post for one of its images,
    * which it may still be working on.
@@ -256,17 +260,16 @@ type Call = {
  * title of an article and refuses the whole post without one, so a card
  * whose title is blank, which pigy's own reading never makes and the
  * type of a card does not rule out, is not sent: the contract says that
- * a post is not kept back for its card. No picture: an article takes one
- * that was uploaded before, and pigy does not read the picture of a page.
+ * a post is not kept back for its card.
  */
-function articleOf(content: PostContent) {
-  const card = content.parts.find((part) => part.card)?.card;
+function articleOf(card: LinkCard | undefined, thumbnail: string | undefined) {
   if (!card || card.title.trim() === "") return {};
   return {
     content: {
       article: {
         source: card.url,
         title: card.title,
+        ...(thumbnail && { thumbnail }),
         ...(card.description && { description: card.description }),
       },
     },
@@ -439,7 +442,7 @@ export function createLinkedInProvider({
    */
   async function upload(
     { accessToken, memberId }: LinkedInCredentials,
-    image: ContentImage,
+    type: string,
     bytes: Uint8Array,
   ): Promise<string> {
     const { value } = understood(
@@ -469,7 +472,7 @@ export function createLinkedInProvider({
     await call(address.host, `${address.pathname}${address.search}`, {
       method: "PUT",
       token: accessToken,
-      bytes: { data: bytes, type: image.type },
+      bytes: { data: bytes, type },
       // The address, and its token of the upload, `ut`, which is what
       // lets the bytes in. GUESS: that nothing else in it does. The other
       // values of its query are words such as "uploads" and "0", which
@@ -638,6 +641,15 @@ export function createLinkedInProvider({
       return { network: "linkedin", maxCharacters: linkedInMaxCharacters };
     },
 
+    async uploadCardPicture(credentials, bytes) {
+      const urn = await upload(
+        parseCredentials(credentials),
+        "image/jpeg",
+        bytes,
+      );
+      return thumbnailSchema.safeParse(urn).data ?? null;
+    },
+
     /**
      * A step that uploads an image can be run again: it uploads another,
      * and the one that the run before it uploaded is in no post. Every
@@ -719,6 +731,7 @@ export function createLinkedInProvider({
       content,
       progress,
       mayHaveSentBefore,
+      cardPictures,
       media,
     }) {
       const { accessToken, memberId } = parseCredentials(credentials);
@@ -774,12 +787,18 @@ export function createLinkedInProvider({
         }
         const urn = await upload(
           { accessToken, memberId },
-          next,
+          next.type,
           await media.read(next.id),
         );
         return stepped({ ...notes, images: [...notes.images, urn], waits: 0 });
       }
 
+      const index = content.parts.findIndex((part) => part.card);
+      const card = content.parts[index]?.card;
+      const thumbnail =
+        !images.length && card?.title.trim() && !notes.withoutThumbnail
+          ? thumbnailSchema.safeParse(cardPictures?.[index]).data
+          : undefined;
       const call: Call = {
         method: "POST",
         token: accessToken,
@@ -791,7 +810,7 @@ export function createLinkedInProvider({
           // content, and somebody put the images there.
           ...(images.length > 0
             ? imagesContent(notes.images, images)
-            : articleOf(content)),
+            : articleOf(card, thumbnail)),
           visibility,
           distribution: {
             feedDistribution: "MAIN_FEED",
@@ -873,6 +892,16 @@ export function createLinkedInProvider({
             { status },
           );
         }
+      }
+      // GUESS: LinkedIn names the URN or the thumbnail field when
+      // refusing an article for its image. Only a clear refusal gets a
+      // second post step, guarded by sendingOnce like the first.
+      if (
+        thumbnail &&
+        ![401, 403, 426, 429].includes(status) &&
+        (message.includes(thumbnail) || /\bthumbnail\b/i.test(message))
+      ) {
+        return stepped({ ...notes, withoutThumbnail: true });
       }
       // A refusal for an image of the post: one that LinkedIn is still
       // working on, or one that it no longer has. Nothing was posted. The

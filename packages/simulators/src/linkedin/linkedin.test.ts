@@ -533,13 +533,13 @@ describe("posting", () => {
     ["no address", { title: "A title" }, 422],
     ["an address that is none", { source: "example", title: "A title" }, 422],
     [
-      "a picture, which is not simulated",
+      "an image that was never uploaded",
       {
         source: "https://example.test/",
         title: "A title",
         thumbnail: "urn:li:image:1",
       },
-      400,
+      422,
     ],
   ])("refuses an article with %s", async (_name, article, status) => {
     const sim = setup();
@@ -794,6 +794,34 @@ describe("images", () => {
     expect((await put(sim, uploadUrl, bytes, token)).status).toBe(201);
     return image;
   }
+
+  it("takes an article thumbnail from the author's available images only", async () => {
+    const sim = setup();
+    const token = await tokenFor(sim);
+    const article = (thumbnail: string) =>
+      publish(sim, token, {
+        ...postOf(sim.ada.id, "Article"),
+        content: {
+          article: {
+            source: "https://example.test/",
+            title: "Article",
+            thumbnail,
+          },
+        },
+      });
+    const bytes = await pngFile(100, 100);
+    const grace = await tokenFor(sim, sim.grace);
+    const other = await initialize(sim, grace, sim.grace.id);
+    expect((await put(sim, other.uploadUrl, bytes, grace)).status).toBe(201);
+    expect((await article(other.image)).status).toBe(422);
+    const { uploadUrl, image } = await initialize(sim, token);
+    expect((await article(image)).status).toBe(422);
+    expect((await put(sim, uploadUrl, bytes, token)).status).toBe(201);
+    expect((await article(image)).status).toBe(201);
+    const post = feed(sim.world)[0]?.post;
+    expect(sim.world.blobs.get(post?.card?.picture ?? "")).toEqual(bytes);
+    expect(post?.images).toBeUndefined();
+  });
 
   it("makes an image, takes its bytes once at the address that it named, with the token of its member, and says how it stands", async () => {
     const sim = setup();

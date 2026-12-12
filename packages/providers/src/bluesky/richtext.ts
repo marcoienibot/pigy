@@ -106,18 +106,6 @@ export function firstLink(text: string): string | undefined {
   return link?.kind === "link" ? link.url : undefined;
 }
 
-/** The card of a link, as a record embeds one: without a picture. */
-export const externalSchema = z.strictObject({
-  $type: z.literal("app.bsky.embed.external"),
-  external: z.strictObject({
-    uri: z.string(),
-    title: z.string(),
-    description: z.string(),
-  }),
-});
-
-export type External = z.infer<typeof externalSchema>;
-
 /**
  * A blob, as the PDS names one that was uploaded to it and as a record
  * refers to it: by the hash of its bytes, with its type and its size.
@@ -131,6 +119,27 @@ export const blobSchema = z.strictObject({
 });
 
 export type Blob = z.infer<typeof blobSchema>;
+
+// app.bsky.embed.external#external takes an image blob of at most
+// 1,000,000 bytes. pigy makes a still JPEG and expects a raw CIDv1.
+export const thumbSchema = blobSchema.extend({
+  ref: z.strictObject({ $link: z.string().regex(/^bafkrei[a-z2-7]{52}$/) }),
+  mimeType: z.literal("image/jpeg"),
+  size: z.number().int().positive().max(1_000_000),
+});
+
+/** The card of a link, as a record embeds one. */
+export const externalSchema = z.strictObject({
+  $type: z.literal("app.bsky.embed.external"),
+  external: z.strictObject({
+    uri: z.string(),
+    title: z.string(),
+    description: z.string(),
+    thumb: thumbSchema.exactOptional(),
+  }),
+});
+
+export type External = z.infer<typeof externalSchema>;
 
 /** The images of a post, as a record embeds them: `app.bsky.embed.images`. */
 export const imagesSchema = z.strictObject({
@@ -165,14 +174,17 @@ export type Embed = z.infer<typeof embedSchema>;
 export function embedOf(
   text: string,
   card: LinkCard | undefined,
+  picture?: unknown,
 ): External | undefined {
   if (!card || card.url !== firstLink(text)) return undefined;
+  const thumb = thumbSchema.safeParse(picture).data;
   return {
     $type: "app.bsky.embed.external",
     external: {
       uri: card.url,
       title: card.title,
       description: card.description,
+      ...(thumb && { thumb }),
     },
   };
 }

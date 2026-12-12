@@ -1,5 +1,5 @@
 import type { ContentImage, Fetch, PostContent } from "@pigy/core";
-import { pngFile } from "@pigy/core/test-images";
+import { jpegFile, pngFile } from "@pigy/core/test-images";
 import {
   createLinkedInSimulator,
   slowProcessingMs,
@@ -349,6 +349,71 @@ describe("publishing", () => {
       progress: null,
     });
     expect(feed(test.world, ["linkedin"])[0]?.post.card).toEqual(card);
+  });
+
+  it("guards both post steps when LinkedIn refuses a thumbnail and takes the article without it", async () => {
+    const test = setup();
+    const { credentials } = await connect(test);
+    const card = {
+      url: "https://example.test/",
+      title: "Article",
+      description: "A page",
+    };
+    const content = { parts: [{ text: card.url, card }] };
+    const thumbnail = await test.provider.uploadCardPicture?.(
+      credentials,
+      jpegFile(64, 48),
+    );
+    expect(thumbnail).toEqual(expect.stringMatching(/^urn:li:image:/));
+    const request = {
+      credentials,
+      content,
+      key: "target",
+      cardPictures: [thumbnail ?? null],
+    };
+    const step = (progress: PublishProgress | null) => {
+      expect(test.provider.stepRepeatsSafely?.({ content, progress })).toBe(
+        false,
+      );
+      return test.provider.publishStep({ ...request, progress });
+    };
+    test.world.table("linkedin", "image").delete(String(thumbnail));
+    const refused = await step(null);
+    expect(refused.done).toBe(false);
+    expect(published(test)).toEqual([]);
+    expect((await step(refused)).done).toBe(true);
+    const sent = await Promise.all(
+      test.requests.filter(posts).map((request) => request.json()),
+    );
+    expect(sent[0]).toHaveProperty("content.article.thumbnail", thumbnail);
+    expect(sent[1]).not.toHaveProperty("content.article.thumbnail");
+    expect(feed(test.world).map(({ post }) => post.card)).toEqual([card]);
+  });
+
+  it("does not fall back to a second post on an uncertain answer to an article with a thumbnail", async () => {
+    const test = setup();
+    const { credentials } = await connect(test);
+    const card = {
+      url: "https://example.test/",
+      title: "Article",
+      description: "",
+    };
+    const thumbnail = await test.provider.uploadCardPicture?.(
+      credentials,
+      jpegFile(64, 48),
+    );
+    test.simulator.arm({ kind: "lost-response", operation: "publish" });
+    await expect(
+      test.provider.publishStep({
+        credentials,
+        content: { parts: [{ text: card.url, card }] },
+        key: "target",
+        progress: null,
+        cardPictures: [thumbnail ?? null],
+      }),
+    ).rejects.toMatchObject({ kind: "uncertain" });
+    expect(test.requests.filter(posts)).toHaveLength(1);
+    expect(feed(test.world)[0]?.post.card?.picture).toBeDefined();
   });
 
   it("posts without a preview where a card has a blank title, which no page read by pigy has and LinkedIn refuses", async () => {

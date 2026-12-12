@@ -23,6 +23,7 @@ export type WebPage = {
   title?: string;
   /** What `og:title` says, if the page has one. */
   ogTitle?: string;
+  ogImage?: string;
   /** What `<meta name="description">` says. */
   description?: string;
   /** What `og:description` says. */
@@ -52,6 +53,7 @@ export const webPages: readonly WebPage[] = [
     url: "https://blog.example.test/first-post",
     title: "The first post | Example blog",
     ogTitle: "The first post",
+    ogImage: "https://example.test/images/moved",
     ogDescription: "What a blog of the simulated web has to say for itself.",
     description: "A description that the Open Graph one takes the place of.",
   },
@@ -150,7 +152,7 @@ function render(page: WebPage): string {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-${page.title === undefined ? "" : `<title>${escapeHtml(page.title)}</title>\n`}${meta("name", "description", page.description)}${meta("property", "og:title", page.ogTitle)}${meta("property", "og:description", page.ogDescription)}</head>
+${page.title === undefined ? "" : `<title>${escapeHtml(page.title)}</title>\n`}${meta("name", "description", page.description)}${meta("property", "og:title", page.ogTitle)}${meta("property", "og:description", page.ogDescription)}${meta("property", "og:image", page.ogImage)}</head>
 <body>
 <p>A page of the simulated web of a pigy sandbox.</p>
 </body>

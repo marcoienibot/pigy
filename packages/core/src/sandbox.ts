@@ -129,7 +129,13 @@ export type SandboxPost = {
    * The card of a link that the network shows with the post, or null. Its
    * texts are what a page says of itself: text, never markup.
    */
-  card: { url: string; title: string; description: string } | null;
+  card: {
+    url: string;
+    title: string;
+    description: string;
+    /** An ID for sandboxImagePath, never the address from the page. */
+    picture?: string | undefined;
+  } | null;
   /**
    * The images of the post, in the order that the network shows them in.
    * Left out by a server from before the simulated networks took images.
@@ -186,6 +192,11 @@ export const sandboxPostSchema: z.ZodType<SandboxPost> = z.object({
       url: z.string(),
       title: z.string(),
       description: z.string(),
+      picture: z
+        .string()
+        .max(100)
+        .regex(/^blob[0-9]+$/)
+        .optional(),
     })
     .nullable(),
   images: z

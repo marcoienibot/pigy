@@ -38,6 +38,8 @@ export type CredentialSource = {
 /** What a post is published with. */
 export type PublishJob = CredentialSource & {
   content: PostContent;
+  /** See `PublishRequest.cardPictures`. */
+  cardPictures?: readonly Json[];
   /** See `PublishRequest.media`. */
   media?: MediaSource;
   /** See `PublishRequest.key`. */
@@ -134,6 +136,7 @@ export async function publish(
     }
     const request = {
       content: job.content,
+      ...(job.cardPictures && { cardPictures: job.cardPictures }),
       key: job.key,
       progress,
       ...(job.media && { media: job.media }),

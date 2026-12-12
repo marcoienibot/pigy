@@ -1252,6 +1252,133 @@ describe("publishing", () => {
     expect(feed(test.world)[0]?.post.card?.title).toBe("As the page was");
   });
 
+  it("records the exact thumb before it writes, and compares it when an answer was lost", async () => {
+    const test = await setup();
+    const {
+      access: { credentials },
+    } = await connected(test);
+    const card = {
+      url: "https://example.test/",
+      title: "A page",
+      description: "",
+    };
+    const content = { parts: [{ text: card.url, card }] };
+    const request = { credentials, content, key: "target" };
+    const picture = await test.provider.uploadCardPicture?.(
+      credentials,
+      jpegFile(64, 48),
+    );
+    const other = await test.provider.uploadCardPicture?.(
+      credentials,
+      jpegFile(40, 40),
+    );
+    const choose = (reference: Json) =>
+      test.provider.publishStep({
+        ...request,
+        progress: null,
+        cardPictures: [reference],
+      });
+    const chosen = await choose(picture ?? null);
+    expect(chosen.state).toMatchObject({
+      embed: {
+        external: { thumb: { $type: "blob", size: jpegFile(64, 48).length } },
+      },
+    });
+    // A changed page, then no picture at all, between runs of the write.
+    const written = await test.provider.publishStep({
+      ...request,
+      progress: chosen,
+      cardPictures: [other ?? null],
+    });
+    expect(
+      await test.provider.publishStep({ ...request, progress: chosen }),
+    ).toEqual(written);
+    expect(feed(test.world)).toHaveLength(1);
+    const post = feed(test.world)[0]?.post;
+    expect(test.world.blobs.get(post?.card?.picture ?? "")).toEqual(
+      jpegFile(64, 48),
+    );
+    // Nothing else differs, not even the record key. A missing thumb
+    // (as noted before the deploy), or another blob, cannot match.
+    for (const reference of [null, other]) {
+      const different = await choose(reference ?? null);
+      const progress = {
+        ...different,
+        state: {
+          ...(different.state as Record<string, Json>),
+          rkey: (chosen.state as { rkey: string }).rkey,
+        },
+      };
+      await expect(
+        test.provider.publishStep({ ...request, progress }),
+      ).rejects.toMatchObject({
+        kind: "fail",
+        message: expect.stringContaining("another post"),
+      });
+    }
+  });
+
+  it.each(["missing", "refused"])(
+    "drops a %s thumb before it writes again, keeping the key and text card",
+    async (reason) => {
+      const test = await setup();
+      const {
+        access: { credentials },
+      } = await connected(test);
+      const card = {
+        url: "https://example.test/",
+        title: "A page",
+        description: "",
+      };
+      const picture = await test.provider.uploadCardPicture?.(
+        credentials,
+        jpegFile(64, 48),
+      );
+      const step = (progress: PublishProgress | null) =>
+        test.provider.publishStep({
+          credentials,
+          content: { parts: [{ text: card.url, card }] },
+          key: "target",
+          progress,
+          cardPictures: [picture ?? null],
+        });
+      const chosen = await step(null);
+      const { did, rkey, embed } = chosen.state as {
+        did: string;
+        rkey: string;
+        embed: { external: { thumb: { ref: { $link: string } } } };
+      };
+      if (reason === "missing") {
+        // Drop the unreferenced blob, as a PDS may. The next step
+        // receives a definite BlobNotFound and publishes nothing.
+        test.world
+          .table("bluesky", "blob")
+          .delete(`${did}/${embed.external.thumb.ref.$link}`);
+      } else {
+        test.intercept(async (request, simulator) =>
+          request.url.endsWith("createRecord")
+            ? Response.json(
+                {
+                  error: "InvalidRequest",
+                  message: "record/embed/external/thumb is invalid",
+                },
+                { status: 400 },
+              )
+            : simulator(request),
+        );
+      }
+      const plain = await step(chosen);
+      test.intercept(undefined);
+      expect(plain.state).toMatchObject({ rkey });
+      expect(plain.state).not.toHaveProperty("embed.external.thumb");
+      expect(feed(test.world)).toEqual([]);
+      const written = await step(plain);
+      expect(written.done).toBe(true);
+      expect(await step(plain)).toEqual(written);
+      expect(feed(test.world).map(({ post }) => post.card)).toEqual([card]);
+    },
+  );
+
   it("takes a part that was written before pigy marked anything up for its own, and goes on with the thread", async () => {
     const test = await setup();
     const { access } = await connected(test);
