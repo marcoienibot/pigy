@@ -1344,6 +1344,32 @@ describe("videos", () => {
     expect(published(test)).toEqual(["A pier"]);
   });
 
+  it("sends only the bytes of a short file for the full 4 MiB range in the Videos API example", async () => {
+    const test = await movie();
+    const url = "https://www.linkedin.com/dms-uploads/1?sau=secret1";
+    test.hooks.intercept = async (request) => {
+      if (request.url.includes("initializeUpload"))
+        return Response.json({
+          value: {
+            video: "urn:li:video:x",
+            uploadToken: "",
+            uploadInstructions: [
+              { firstByte: 0, lastByte: 4 * 1024 * 1024 - 1, uploadUrl: url },
+            ],
+          },
+        });
+      if (request.method === "PUT") {
+        expect((await request.arrayBuffer()).byteLength).toBe(
+          test.bytes.length,
+        );
+        return new Response(null, { headers: { ETag: "part-1" } });
+      }
+      return new Response();
+    };
+    expect((await test.run()).done).toBe(false);
+    expect(test.requests.filter((r) => r.method === "PUT")).toHaveLength(1);
+  });
+
   it("uses each inclusive range once and finalizes with the unquoted ETags in order", async () => {
     const test = await movie();
     const urls = [
@@ -1409,6 +1435,7 @@ describe("videos", () => {
     { firstByte: 1 },
     { firstByte: 3 },
     { lastByte: 1 },
+    { lastByte: 150_000 },
     { lastByte: 1e12 },
     { uploadUrl: "https://www.linkedin.com.example/upload" },
     { uploadUrl: "http://www.linkedin.com/upload" },

@@ -51,16 +51,22 @@ function instructions(
   if (video.includes(token) || (uploadToken && video.includes(uploadToken)))
     throw invalid();
   const addresses = new Set<string>();
+  const ranges = [];
   let next = 0;
   for (const { firstByte, lastByte, uploadUrl } of uploadInstructions) {
+    const length = lastByte - firstByte + 1;
+    // The Videos API example names bytes 0..4194303 for a 1055736-byte
+    // file. Only a full, aligned final chunk may extend beyond EOF.
+    const fullChunk = firstByte % partBytes === 0 && length === partBytes;
     if (
       firstByte !== next ||
-      lastByte < firstByte ||
-      lastByte >= size ||
-      lastByte - firstByte + 1 > partBytes
+      firstByte >= size ||
+      length <= 0 ||
+      length > partBytes ||
+      (lastByte >= size && !fullChunk)
     )
       throw invalid();
-    next = lastByte + 1;
+    next = Math.min(size, lastByte + 1);
     let url: URL;
     try {
       url = new URL(uploadUrl);
@@ -72,9 +78,14 @@ function instructions(
       if (secret.length >= 8 && video.includes(secret)) throw invalid();
     }
     addresses.add(url.href);
+    ranges.push({
+      uploadUrl: url.href,
+      offset: firstByte,
+      length: next - firstByte,
+    });
   }
   if (next !== size) throw invalid();
-  return uploadInstructions;
+  return ranges;
 }
 
 export function isUploadAddress(url: URL): boolean {
@@ -127,7 +138,7 @@ export async function uploadVideo(
   );
   const parts = instructions(value, video.size, accessToken);
   const uploadedPartIds: string[] = [];
-  for (const { uploadUrl, firstByte, lastByte } of parts) {
+  for (const { uploadUrl, offset, length } of parts) {
     if (
       value.uploadUrlsExpireAt !== undefined &&
       now().getTime() >= value.uploadUrlsExpireAt
@@ -136,11 +147,7 @@ export async function uploadVideo(
     }
     // Do not open another R2 stream once this step is out of time.
     remaining();
-    const length = lastByte - firstByte + 1;
-    const { body, size } = await media.stream(video.id, {
-      offset: firstByte,
-      length,
-    });
+    const { body, size } = await media.stream(video.id, { offset, length });
     try {
       if (size !== length)
         throw new ProviderError(
