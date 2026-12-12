@@ -176,7 +176,6 @@ export function imageNotes(
         (network === "bluesky" && hasLink) ||
         (network === "linkedin" && (hasLink || post.joinedCard)),
     );
-  const shows = new Set(noCard).size === 1 ? "shows" : "show";
   if (video) {
     // Nothing is made of a video for a network: what one takes, it takes
     // as it is, and what it does not, it refuses, which `compose` says.
@@ -203,7 +202,7 @@ export function imageNotes(
     }
     if (noCard.length > 0) {
       notes.push(
-        `${names(noCard)} ${shows} the video and no card for the link: a post has one or the other there.`,
+        `An attached video replaces the link card on ${names(noCard)}.`,
       );
     }
     return notes;
@@ -225,9 +224,7 @@ export function imageNotes(
     );
   }
   if (noCard.length > 0) {
-    notes.push(
-      `${names(noCard)} ${shows} the images and no card for the link: a post has one or the other there.`,
-    );
+    notes.push(`Attached images replace the link card on ${names(noCard)}.`);
   }
   const still = limits.filter((of) =>
     images.some(

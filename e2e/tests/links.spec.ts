@@ -704,20 +704,32 @@ test("each network is said to show the card of the link that it leads with, and 
     .setInputFiles(file("gulls.png", png(240, 320)));
   await expect(first).toHaveCount(0);
   await expect(page.locator("[data-image-notes]").first()).toContainText(
-    "no card for the link",
+    "Attached images replace the link card on Bluesky and LinkedIn.",
   );
   await page.getByRole("button", { name: "Remove image 1 of part 1" }).click();
   await expect(first).toContainText(picture);
   await expect(first).not.toContainText("LinkedIn");
 
-  // The same link loses its picture offer again when a video takes
-  // the place of the card on Bluesky.
+  // An attached video suppresses both cards. LinkedIn sees the image
+  // in the second part as well, so the two cannot be sent together.
   await page
     .getByLabel("Image or video files for part 1")
-    .setInputFiles(file("waves.mp4", mp4(640, 360), "video/mp4"));
+    .setInputFiles(
+      file(
+        "waves.mp4",
+        mp4(640, 360, { seconds: 3, frameBytes: 1024 }),
+        "video/mp4",
+      ),
+    );
   await expect(page.locator("[data-image-notes]").first()).toContainText(
-    "Bluesky shows the video and no card for the link",
+    "An attached video replaces the link card on Bluesky and LinkedIn.",
   );
+  const conflict = page.getByText(
+    /LinkedIn joins the parts into one post and takes a video or images/,
+  );
+  await expect(conflict).toBeVisible();
+  await page.getByRole("button", { name: "Remove image 1 of part 2" }).click();
+  await expect(conflict).toHaveCount(0);
   await expect(first).toHaveCount(0);
   expect(await overflowOf(page)).toBeLessThanOrEqual(0);
 });

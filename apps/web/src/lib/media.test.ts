@@ -210,9 +210,7 @@ describe("imageNotes", () => {
   it("says where the card of a link gives way to the images", () => {
     expect(
       imageNotes([image()], [blueskyLimits, mastodonLimits], true),
-    ).toEqual([
-      "Bluesky shows the images and no card for the link: a post has one or the other there.",
-    ]);
+    ).toEqual(["Attached images replace the link card on Bluesky."]);
     // Without a link there is no card to speak of.
     expect(imageNotes([image()], [blueskyLimits], false)).toEqual([]);
   });
@@ -233,7 +231,7 @@ describe("imageNotes", () => {
     ).toEqual([
       "LinkedIn gets the parts as one post, with these images and those of the other parts together.",
       // The link is in another part, and LinkedIn shows one card of it.
-      "LinkedIn shows the images and no card for the link: a post has one or the other there.",
+      "Attached images replace the link card on LinkedIn.",
     ]);
     // Bluesky goes by the part alone: each part is a post there.
     expect(
@@ -693,7 +691,7 @@ describe("videos", () => {
     });
     expect(imageNotes([aVideo()], [linkedin, blueskyLimits], true)).toEqual([
       "LinkedIn does not receive the video description. Include it in the post text if needed.",
-      "Bluesky and LinkedIn show the video and no card for the link: a post has one or the other there.",
+      "An attached video replaces the link card on Bluesky and LinkedIn.",
     ]);
   });
 
@@ -703,7 +701,7 @@ describe("videos", () => {
       imageNotes([aVideo({}, "")], [blueskyLimits, mastodonLimits], true),
     ).toEqual([
       "The video has no description. People who use a screen reader hear nothing of it.",
-      "Bluesky shows the video and no card for the link: a post has one or the other there.",
+      "An attached video replaces the link card on Bluesky.",
     ]);
     // Nothing is made smaller of a video, however large.
     expect(
