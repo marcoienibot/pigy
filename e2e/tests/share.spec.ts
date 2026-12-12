@@ -475,6 +475,42 @@ test("the share screen that a share is sent on to has the policy of the app, wit
   await screen.close();
 });
 
+test("a share cannot be saved while its files are being checked and can still be discarded", async ({
+  ownPage: page,
+  context,
+}) => {
+  await serviceWorkerAnswersFor(page);
+  // Hold the first read until after Discard. An early Enter must not
+  // queue a save that outlives the share screen.
+  await context.addInitScript(() => {
+    const stream = File.prototype.stream;
+    File.prototype.stream = function () {
+      if (this.name !== "held.png") return stream.call(this);
+      return new ReadableStream<Uint8Array<ArrayBuffer>>({
+        start(controller) {
+          window.addEventListener("finish-file", () => controller.close(), {
+            once: true,
+          });
+        },
+      });
+    };
+  });
+  const screen = await postShare(context, new URL(page.url()).origin, {}, [
+    file("held.png", png(20, 20)),
+  ]);
+  await expect(screen.getByText("Reading the images…")).toBeVisible();
+  await expect(save(screen)).toBeDisabled();
+  await screen.keyboard.press("Enter");
+  await screen.getByRole("button", { name: "Discard" }).click();
+  await expect(screen).toHaveURL(/\/$/);
+  await screen.evaluate(() => window.dispatchEvent(new Event("finish-file")));
+  await expect.poll(() => waitingShares(screen)).toBe(0);
+  await expectSync(screen, "Synced");
+  await expect(draftRows(screen)).toHaveCount(0);
+  await expect(editor(screen)).toHaveCount(0);
+  await screen.close();
+});
+
 test("a form that a site posts to the share address saves nothing and uploads nothing, and its files go when the person discards them", async ({
   ownPage: page,
   context,

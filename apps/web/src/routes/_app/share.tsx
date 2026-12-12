@@ -98,13 +98,17 @@ function Share() {
   // Nothing was shared: an address that somebody typed, or a share of
   // nothing.
   if (!sharesSomething(shared)) return <Navigate to="/" replace />;
-  const nothing = images !== undefined && images.images.length === 0;
+  const files = images?.images ?? [];
+  // A decision about files waits until the person can see what was
+  // accepted. Never queue a save that could outlive a later Discard.
+  const canSave =
+    !saving &&
+    (shared.files === undefined || images !== undefined) &&
+    (text !== "" || files.length > 0);
 
   const save = async () => {
-    if (saving) return;
+    if (!canSave) return;
     setSaving(true);
-    // Enter can come before the files are read: they are waited for.
-    const { images: files } = await loaded;
     const id = uuidv7(new Date());
     const partId = uuidv7(new Date());
     mutate("post.create", { id, partId, text });
@@ -143,16 +147,13 @@ function Share() {
         )}
         {shared.files === undefined ? null : <SharedPictures images={images} />}
         <div className="flex flex-wrap items-center gap-2">
-          {/* The main thing to do, so it has the keyboard: Enter saves. */}
-          <Button
-            autoFocus
-            disabled={saving || (nothing && text === "")}
-            onClick={() => void save()}
-          >
+          {/* Enter saves a text share immediately. */}
+          <Button autoFocus disabled={!canSave} onClick={() => void save()}>
             Save as draft
           </Button>
           <Button
             variant="outline"
+            disabled={saving}
             onClick={() => {
               dropShared();
               void navigate({ to: "/", replace: true });

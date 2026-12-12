@@ -192,6 +192,35 @@ describe("receiveShare", () => {
     ]);
   });
 
+  it("stops a share over the limit even when its length is unknown", async () => {
+    const { store, shareTools } = tools();
+    // Reuse a chunk. Stop on our own if the reader takes too much.
+    const piece = new Uint8Array(8 * 1024 * 1024);
+    let sent = 0;
+    let cancelled = false;
+    const request = new Request(`${origin}/share`, {
+      method: "POST",
+      headers: { "Content-Type": "multipart/form-data; boundary=example" },
+      body: new ReadableStream({
+        pull(controller) {
+          if (sent > maxShareBody + 3 * piece.length) {
+            controller.error(new Error("The reader did not stop"));
+            return;
+          }
+          sent += piece.length;
+          controller.enqueue(piece);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+      duplex: "half",
+    } as RequestInit);
+    await receiveShare(request, origin, shareTools);
+    expect(cancelled).toBe(true);
+    expect(store.all()).toMatchObject([{ files: [], tooLarge: true }]);
+  });
+
   it("makes a share of nothing of a form that is none", async () => {
     const { store, shareTools } = tools();
     const answer = await receiveShare(

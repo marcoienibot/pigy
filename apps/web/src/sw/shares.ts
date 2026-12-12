@@ -13,8 +13,8 @@
  * screen, and go when the person has decided, has left the screen, or
  * after `keptShareMs`, whoever looks first. One share is kept at a time:
  * the next one deletes it, so that a site that posts the form again and
- * again fills the device with one share at most, and a body that is far
- * larger than a share can be is not read at all. A share is nobody's when
+ * again fills the device with one share at most. The form reader gets
+ * at most `maxShareBody` bytes. A share is nobody's when
  * it comes, before anybody was asked, as a text in an address is. It is
  * the person's whom the share screen first shows it to, `owner`, and
  * nobody else's from then on: an address of the share screen in the
@@ -338,10 +338,33 @@ export async function receiveShare(
   origin: string,
   { store, now, newId }: ShareTools,
 ): Promise<Response> {
-  const length = Number(request.headers.get("Content-Length") ?? 0);
-  if (length > maxShareBody) {
-    // Not read: the bytes of a share that large are not what pigy takes.
+  let tooLarge = Number(request.headers.get("Content-Length")) > maxShareBody;
+  let form: FormData | undefined;
+  if (tooLarge) {
     await request.body?.cancel().catch(() => {});
+  } else if (request.body) {
+    // The length can be missing. Bound the bytes that reach the form
+    // parser, before it has to hold all the files at once.
+    let bytes = 0;
+    const body = request.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(piece, controller) {
+          bytes += piece.byteLength;
+          if (bytes > maxShareBody) {
+            tooLarge = true;
+            throw new Error("The share is too large");
+          }
+          controller.enqueue(piece);
+        },
+      }),
+    );
+    try {
+      form = await new Response(body, { headers: request.headers }).formData();
+    } catch {
+      // A broken or unreadable form shares nothing.
+    }
+  }
+  if (tooLarge) {
     return redirectToShare(
       origin,
       await keep(store, {
@@ -352,12 +375,6 @@ export async function receiveShare(
         tooLarge: true,
       }),
     );
-  }
-  let form: FormData | undefined;
-  try {
-    form = await request.formData();
-  } catch {
-    form = undefined;
   }
   const query = new URLSearchParams();
   for (const name of ["title", "text", "url"]) {
