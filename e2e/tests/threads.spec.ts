@@ -148,6 +148,7 @@ test("a thread is written part by part, with the keys and the buttons, reordered
 
 test("each part is counted the way the network of each chosen account counts, and says so near the limit and over it", async ({
   ownPage: page,
+  isMobile,
 }) => {
   // Two accounts are connected first, each through its consent page,
   // which is most of the time that other tests have for all they do.
@@ -216,6 +217,12 @@ test("each part is counted the way the network of each chosen account counts, an
   });
   await expect(publish).toBeDisabled();
 
+  // On a short screen the accounts and their warnings can take up all
+  // the space. Both the text to fix and the actions must stay reachable.
+  await page.setViewportSize({ width: isMobile ? 375 : 950, height: 320 });
+  await partField(page, 2).scrollIntoViewIfNeeded();
+  await expect(partField(page, 2)).toBeInViewport();
+
   // A part that is empty keeps the post back too, and is named.
   await partField(page, 2).fill("");
   await expect(publishPanel(page).getByRole("status")).toHaveText(
@@ -224,6 +231,8 @@ test("each part is counted the way the network of each chosen account counts, an
   await expect(publish).toBeDisabled();
   await partField(page, 2).fill("Short");
   await expect(publish).toBeEnabled();
+  await publish.scrollIntoViewIfNeeded();
+  await expect(publish).toBeInViewport({ ratio: 1 });
   expect(await overflowOf(page)).toBe(0);
 });
 

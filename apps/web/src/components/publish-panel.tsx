@@ -312,7 +312,7 @@ export function PublishPanel({
   return (
     <section
       aria-label="Publish"
-      className="flex shrink-0 flex-col gap-2 border-t px-4 py-3 md:px-6"
+      className="flex max-h-1/2 shrink-0 flex-col gap-2 overflow-y-auto border-t px-4 py-3 md:px-6"
     >
       {choices.length === 0 ? (
         <p className="text-muted-foreground">
