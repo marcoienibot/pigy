@@ -60,7 +60,7 @@ export type PartImage = {
 /** Whether `image` is the video of its part. */
 export const isVideo = (image: PartImage) => image.media?.kind === "video";
 
-/** The images of every part that has some, in the order they are shown in. */
+/** The attachments of each part, either images in order or one video. */
 export type PartImages = ReadonlyMap<string, readonly PartImage[]>;
 
 const none: readonly PartImage[] = [];
@@ -126,7 +126,7 @@ export function contentImagesOf(
   );
 }
 
-/** The images of the part `partId`. */
+/** The images or video attached to `partId`, including pending uploads. */
 export const imagesOf = (images: PartImages, partId: string) =>
   images.get(partId) ?? none;
 

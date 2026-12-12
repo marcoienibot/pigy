@@ -328,9 +328,8 @@ const sameFacets = (found: unknown[] | undefined, written: Facet[]) =>
     : canonical(found) === canonical(written);
 
 /**
- * Whether a record has the card or the images that a step writes, or
- * none like it. Images are the same if they are the same bytes, which
- * the hash in a blob says, with the same descriptions, in the same order.
+ * The record must match the saved embed, including a card's thumbnail,
+ * the images in order or the video blob, with their descriptions.
  */
 const sameEmbed = (found: Embed | undefined, written: Embed | undefined) =>
   found === undefined || written === undefined
@@ -455,8 +454,8 @@ const notesSchema = z.strictObject({
   /**
    * What the next part is written with besides its text, as the step
    * that chose `rkey` made it: the facets of its links, its tags and the
-   * mentions of the accounts that the step found, and the card of its
-   * first link. All of it is what the record says in public. The step
+   * mentions of the accounts that the step found, and its images, video
+   * or link card. All of it is what the record says in public. The step
    * that writes sends exactly this, and takes a record under its key
    * for its own only if it has exactly this, in every run: whatever the
    * handles lead to by then, whatever a page says by then, and whatever

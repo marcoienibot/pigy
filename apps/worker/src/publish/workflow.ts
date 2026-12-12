@@ -82,18 +82,7 @@ import { retryWaitSeconds } from "./retry.ts";
  *    one to a network whose adapter tells the deliveries to an account
  *    apart, `tellsDeliveriesApart` of the contract: what the others have
  *    recorded stays good there.
- * 3. `cards` reads the pages that the first links of the parts lead to,
- *    for a network that shows the card of a link only if it is sent one,
- *    `cardMaker` of @pigy/core, as Bluesky and LinkedIn: several at
- *    once, and none for a part that an attempt before has published. It
- *    asks nothing of the network and changes nothing anywhere, and it
- *    does not fail: a page that cannot be read leaves its link without
- *    a card, and after a time of its own the step is over with what it
- *    has read, `readCards` of cards.ts. So nothing is caught around it.
- *    What comes out of it all the same is the platform's, as out of
- *    every step. A delivery to a network that makes its cards itself
- *    skips the step, and so does one without a link.
- * 4. `media` makes the images of the post fit the network, for a post
+ * 3. `media` makes the images of the post fit the network, for a post
  *    that has images: of an image with more bytes or pixels than the
  *    account takes, or of a type that its network does not take, a
  *    smaller one is made, once, and kept in the bucket next to the
@@ -103,6 +92,18 @@ import { retryWaitSeconds } from "./retry.ts";
  *    delivery as failed when it never works. For a video it checks that
  *    the bucket still has the original. The result names the files and
  *    describes them without their bytes. Posts without media skip it.
+ * 4. `cards` reads the pages that the first links of the parts lead to,
+ *    for a network that shows the card of a link only if it is sent one,
+ *    `cardMaker` of @pigy/core, as Bluesky and LinkedIn: several at
+ *    once, and none for a part that an attempt before has published. It
+ *    asks nothing of the network and changes nothing anywhere, and it
+ *    does not fail: a page that cannot be read leaves its link without
+ *    a card, and after a time of its own the step is over with what it
+ *    has read, `readCards` of cards.ts. So nothing is caught around it.
+ *    What comes out of it all the same is the platform's, as out of
+ *    every step. A delivery to a network that makes its cards itself
+ *    skips the step. An attachment replaces the card for that part
+ *    on Bluesky and for the entire post on LinkedIn.
  *    A `card-picture-N` step for each card that offers a picture reads
  *    and uploads it. Only the public reference goes to the next step.
  * 5. `publish` of @pigy/providers drives the adapter of the network: each
@@ -877,15 +878,14 @@ export async function deliver(
   };
 
   /**
-   * The content of a delivery with its images as the network gets them:
-   * `imagesFor`, in a step of its own, so that every step of the adapter
-   * is handed the same files. A part that an attempt before this one has
+   * Prepare images and check that videos are still in the bucket. Every
+   * adapter step gets the same files. A part that an earlier attempt has
    * published needs none.
    *
    * The step goes by the limits of the account as the workspace has them
    * now, which `prepare` has just brought up to date. What it returns is
    * the names of files in the bucket and what they are: no secret, and a
-   * few lines for each image.
+   * few lines for each attachment.
    */
   const withMedia = async ({
     content,
