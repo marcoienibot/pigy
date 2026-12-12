@@ -159,7 +159,12 @@ export async function uploadVideo(
           ...streamed,
           body,
         },
-        { timeoutMs: remaining(), maxBytes: 0, reads: () => false },
+        {
+          timeoutMs: remaining(),
+          maxBytes: 0,
+          reads: () => false,
+          omitCause: true,
+        },
       );
       if (status < 200 || status >= 300) {
         throw new ProviderError(

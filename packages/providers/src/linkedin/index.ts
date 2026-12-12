@@ -330,6 +330,7 @@ export function createLinkedInProvider({
       bytes,
       headers,
       remaining = timeoutMs,
+      video = false,
     }: Call,
   ): Promise<HttpAnswer> {
     return send(
@@ -350,7 +351,11 @@ export function createLinkedInProvider({
         ...(form && { body: new URLSearchParams(form).toString() }),
         ...(bytes && { body: bytes.data as Uint8Array<ArrayBuffer> }),
       },
-      { timeoutMs: Math.min(remaining, timeoutMs), maxBytes },
+      {
+        timeoutMs: Math.min(remaining, timeoutMs),
+        maxBytes,
+        omitCause: video || !!bytes,
+      },
     );
   }
 

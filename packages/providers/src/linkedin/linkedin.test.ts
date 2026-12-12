@@ -1472,6 +1472,17 @@ describe("videos", () => {
     expect(test.media.streamed.get("clip")).toBe(1);
   });
 
+  it("discards a transport error containing the signed PUT address", async () => {
+    const test = await movie();
+    test.hooks.intercept = (request) => {
+      if (request.method === "PUT")
+        throw new TypeError(`Failed sending to ${request.url}`);
+    };
+    const error = await failure(() => test.run());
+    expect(error.kind).toBe("retry");
+    expect(error.cause).toBeUndefined();
+  });
+
   it("does not let an echoed upload address, ETag or token out in an error", async () => {
     const test = await movie();
     test.hooks.intercept = async (request) => {

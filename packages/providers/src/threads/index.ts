@@ -321,10 +321,8 @@ const lookSeconds = 10;
 
 /**
  * What a post has to say of itself to be taken for a part that pigy
- * published: the images of the part, the same in number and each saying
- * what it shows as the part does, or none, and nothing else. A photo, a
- * video, a quote or a poll that a person posted with the same words is
- * none of pigy's own. `media_type`, `is_quote_post` and `children` are
+ * published. Its media must agree in kind, number and description.
+ * Quotes and polls never qualify. `media_type`, `is_quote_post` and `children` are
  * documented. GUESS, PLAN.md section 19: that a post says a poll with
  * `poll_attachment`, and that a field which a post has nothing for is
  * left out and not refused.
@@ -369,8 +367,8 @@ const shaped = (
 };
 
 /**
- * What Threads says, without what may be left of the link of an image: a
- * container of an image has the link that Threads fetched it from, which
+ * What Threads says without the signed link. A container of an image
+ * or video has the link that Threads fetched it from, which
  * is good for whoever has it until it expires. Threads may repeat it as
  * it was sent, in a form, where it is percent-encoded, or without its
  * scheme and host, or say what lets in by itself, which is the signature
@@ -390,7 +388,7 @@ const withoutLinks = (said: string) =>
     .replaceAll(/[A-Za-z0-9_-]{32,}/g, "[removed]");
 
 /**
- * What of the link of an image a request names among its secrets: the
+ * What of a media link a request names among its secrets: the
  * link, the link without its scheme and host, and each value of its
  * query, which is where what lets in is, `MediaSource.link`, each also as
  * a form writes it. Taken from the link that the request sends, and not
@@ -457,7 +455,11 @@ export function createThreadsProvider({
         },
         ...(form && { body: all }),
       },
-      { timeoutMs, maxBytes },
+      {
+        timeoutMs,
+        maxBytes,
+        omitCause: !!(params.video_url || params.image_url),
+      },
     );
   }
 

@@ -1235,6 +1235,16 @@ describe("images and videos", () => {
     return { ...test, videoStep };
   }
 
+  it("discards a transport error that echoes the signed video form", async () => {
+    const test = await withVideo();
+    test.hooks.intercept = async (request) => {
+      if (contains(request)) throw new TypeError(await request.text());
+    };
+    const error = await failure(() => test.videoStep(null));
+    expect(error.kind).toBe("retry");
+    expect(error.cause).toBeUndefined();
+  });
+
   it("recovers a video after a lost answer without taking a photo or a video with another description", async () => {
     const test = await withVideo();
     const made = await test.videoStep(null);

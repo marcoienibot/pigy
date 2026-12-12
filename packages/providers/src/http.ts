@@ -12,6 +12,8 @@ import { publicUrl } from "./host.ts";
 export type HttpLimits = {
   /** How long to wait for an answer, in milliseconds. */
   timeoutMs: number;
+  /** A transport error may echo a signed address or a request body. */
+  omitCause?: boolean;
   /** The longest body to read, in bytes. */
   maxBytes: number;
   /**
@@ -238,11 +240,15 @@ async function exchange(
   host: string,
   url: string,
   init: RequestInit,
-  { maxBytes, partial = false, reads }: HttpLimits,
+  { maxBytes, partial = false, reads, omitCause }: HttpLimits,
   timeout: AbortSignal,
 ): Promise<HttpAnswer> {
   const unreachable = (cause: unknown) =>
-    new ProviderError("retry", `${host} could not be reached.`, { cause });
+    new ProviderError(
+      "retry",
+      `${host} could not be reached.`,
+      omitCause ? {} : { cause },
+    );
   let response: Response;
   try {
     response = await fetch(url, {
