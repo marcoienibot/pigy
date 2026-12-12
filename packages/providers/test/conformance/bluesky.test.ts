@@ -59,6 +59,9 @@ async function simulated() {
   // is the upload of the first: so it is armed when the post is on its
   // way.
   let atPost: Parameters<Simulation["arm"]>[0] | undefined;
+  // Images go to the PDS and video to a separate service. Lose the
+  // answer at the upload itself, whichever server received it.
+  let loseUpload = false;
   const fetch: Fetch = async (input, init) => {
     const request = new Request(input, init);
     if (
@@ -75,6 +78,17 @@ async function simulated() {
       new URLSearchParams(await request.clone().text()).get("grant_type") ===
         "authorization_code";
     const response = await simulator.fetch(request);
+    if (
+      loseUpload &&
+      response.ok &&
+      [
+        "/xrpc/com.atproto.repo.uploadBlob",
+        "/xrpc/app.bsky.video.uploadVideo",
+      ].includes(new URL(request.url).pathname)
+    ) {
+      loseUpload = false;
+      throw new TypeError("The upload response was lost on the way back");
+    }
     if (exchange && response.status === 200) {
       const kind = duringConnect;
       duringConnect = undefined;
@@ -137,6 +151,9 @@ async function simulated() {
     armDuringConnect: (kind: Parameters<Simulation["arm"]>[0]) => {
       duringConnect = kind;
     },
+    loseUploadResponse: () => {
+      loseUpload = true;
+    },
     armAtPost: (kind: Parameters<Simulation["arm"]>[0]) => {
       atPost = kind;
     },
@@ -156,6 +173,7 @@ describeProvider("Bluesky, simulated", async () => {
     publishRequests,
     armDuringConnect,
     armAtPost,
+    loseUploadResponse,
   } = await simulated();
   const credentials = await connect();
   // Tokens as Bluesky makes them, which the simulation must refuse: the
@@ -195,12 +213,14 @@ describeProvider("Bluesky, simulated", async () => {
           ? armDuringConnect(kind)
           : during === "publish"
             ? armAtPost(kind)
-            : simulator.arm({
-                kind,
-                // An upload is a request that publishes to the simulated
-                // PDS, and the first of a part with images.
-                operation: during === "upload" ? "publish" : during,
-              }),
+            : during === "upload" && kind === "lost-response"
+              ? loseUploadResponse()
+              : simulator.arm({
+                  kind,
+                  // An upload is a request that publishes to the simulated
+                  // PDS, and the first of a part with images.
+                  operation: during === "upload" ? "publish" : during,
+                }),
       engage: (id, more) => world.engage("bluesky", id, more),
       published: () => feed(world, ["bluesky"]).map(({ post }) => post.text),
       shown: () => shownIn(world, "bluesky"),

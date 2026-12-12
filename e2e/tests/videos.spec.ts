@@ -3,12 +3,14 @@ import {
   connectSimulated,
   connectSimulatedBluesky,
   connectSimulatedLinkedIn,
+  connectSimulatedThreads,
   deliveryTo,
   editor,
   feedOf,
   grace,
   graceOnBluesky,
   graceOnLinkedIn,
+  graceOnThreads,
   openScreen,
   overflowOf,
   publishPanel,
@@ -20,8 +22,7 @@ import { mp4 } from "../videos.ts";
 
 // Videos in the editor of a draft, with the built Worker behind the page:
 // attaching one to a part of its own, describing it, what an account
-// would refuse, and a post that goes out with its video to a simulated
-// Mastodon and a simulated Bluesky account. Each test is somebody of their
+// would refuse, and publishing to each of the four networks. Each test is somebody of their
 // own, in their own sandbox: `ownPage`. The Worker tests cover what the
 // server makes of a file.
 //
@@ -161,7 +162,64 @@ test("a video goes into a part of its own, is described, and goes out to a simul
   expect(await overflowOf(page)).toBe(0);
 });
 
-test("a part takes a video or images, never both, and an account that takes no video yet is said to", async ({
+test("LinkedIn and Threads publish a video with the descriptions each supports, and Sent and the feeds play it in ranges", async ({
+  ownPage: page,
+}) => {
+  test.setTimeout(90_000);
+  await openScreen(page, "Channels");
+  await connectSimulatedLinkedIn(page, graceOnLinkedIn);
+  await connectSimulatedThreads(page, graceOnThreads);
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  const text = "The morning tide";
+  await editor(page).fill(text);
+  await choose(page, [
+    file(
+      "tide.mp4",
+      mp4(640, 360, { seconds: 3, frameBytes: 1024 }),
+      "video/mp4",
+    ),
+  ]);
+  const tile = videoOf(page).getByRole("listitem");
+  await expect(tile).toContainText("0:03");
+  await expect(tile.getByRole("status")).toHaveCount(0, { timeout: 30_000 });
+  await tile
+    .getByRole("textbox", { name: "Description of video of the post" })
+    .fill("Rising water");
+  await channelChoice(page, graceOnLinkedIn).click();
+  await channelChoice(page, graceOnThreads).click();
+  await expect(
+    page.getByText(/LinkedIn does not receive the video description/),
+  ).toBeVisible();
+  await publishPanel(page).getByRole("button", { name: "Publish now" }).click();
+  await expect(editor(page)).toHaveCount(0);
+  await openScreen(page, "Sent");
+  const post = sentPost(page, text);
+  for (const handle of [graceOnLinkedIn, graceOnThreads]) {
+    await expect(deliveryTo(post, handle)).toContainText("Sent", {
+      timeout: 60_000,
+    });
+  }
+  expect(
+    await loaded(page, post.locator('video[aria-label="Video: Rising water"]')),
+  ).toContain(206);
+  await openScreen(page, "Simulator");
+  for (const [handle, label] of [
+    [graceOnLinkedIn, "Video"],
+    [graceOnThreads, "Video: Rising water"],
+  ] as const) {
+    const published = feedOf(page, handle)
+      .getByRole("article")
+      .filter({ hasText: text });
+    const video = published.locator(`video[aria-label="${label}"]`);
+    await expect(video).toHaveAttribute("src", /^\/api\/sandbox\/videos\//);
+    await expect(published).toContainText("0:03");
+    expect(await loaded(page, video)).toContain(206);
+  }
+  expect(await overflowOf(page)).toBe(0);
+});
+
+test("a part takes a video or images, never both, and LinkedIn refuses a short clip", async ({
   ownPage: page,
 }) => {
   await openScreen(page, "Channels");
@@ -175,9 +233,9 @@ test("a part takes a video or images, never both, and an account that takes no v
   await choose(page, [pier()]);
   await expect(videoOf(page).getByRole("listitem")).toHaveCount(1);
 
-  // pigy publishes no videos to LinkedIn yet: said next to the account.
+  // Both the duration and the byte count are too small for LinkedIn.
   await expect(publishPanel(page)).toContainText(
-    "pigy does not publish videos to LinkedIn yet.",
+    "LinkedIn takes 75000 bytes at least",
   );
   await expect(
     publishPanel(page).getByRole("button", { name: "Publish now" }),

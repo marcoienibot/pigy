@@ -61,7 +61,7 @@ export type Simulation = {
    * image of it, or, with "connect",
    * for the next request that completes a connection once the network has
    * taken the code of the callback. With "upload", for the next request
-   * that hands the network an image: its bytes, or the address that the
+   * that hands the network an image or video: its bytes, or the address that the
    * network fetches it from. With "stats", for the next request that
    * reads the stats of a post.
    */
@@ -1715,6 +1715,36 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
           { text: texts[2], images: shownOf(third), video: null },
         ]);
       });
+
+      it.for(["upload", "publish"] as const)(
+        "sends the video once when the %s response is lost",
+        async (during, { skip }) => {
+          const harness = await setup();
+          const { simulation, provider } = harness;
+          if (harness.noVideos || !simulation)
+            return skip("This takes simulated video publishing");
+          const video = await videoOf("Waves");
+          const text = `${harness.tag} The pier`;
+          simulation.arm("lost-response", during);
+          const retries: number[] = [];
+          try {
+            const { progress } = await publishParts(harness, [text], {
+              videos: [video],
+              runner: patientRunner(harness, simulation, () =>
+                retries.push(simulation.shown().length),
+              ),
+            });
+            expect(progress.done).toBe(true);
+            expect(retries).toEqual([during === "publish" ? 1 : 0]);
+          } catch (error) {
+            if (during !== "publish") throw error;
+            expectUncertain(provider, error);
+          }
+          expect(simulation.shown()).toMatchObject([
+            { text, images: [], video: shownVideo(video, provider.network) },
+          ]);
+        },
+      );
 
       it("publishes a post with a video once when every step is run twice", async ({
         skip,
