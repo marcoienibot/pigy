@@ -73,6 +73,9 @@ async function loaded(page: Page, video: Locator): Promise<number[]> {
 test("a video goes into a part of its own, is described, and goes out to a simulated Mastodon and Bluesky account, which the Sent screen and the feeds play from the server", async ({
   ownPage: page,
 }) => {
+  // Both consent flows and the upload come before the two networks
+  // process the video. The default 30 seconds can end during that wait.
+  test.setTimeout(90_000);
   await openScreen(page, "Channels");
   await connectSimulated(page, grace);
   await connectSimulatedBluesky(page, graceOnBluesky);
