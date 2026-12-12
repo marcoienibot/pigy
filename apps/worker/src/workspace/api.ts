@@ -30,8 +30,9 @@ import {
   type ApiPostingSchedule,
   type ApiTarget,
   type AssetInput,
+  apiAssetWeight,
   apiDays,
-  apiImageWeight,
+  apiMediaSchema,
   apiTime,
   type CreatePostRequest,
   defaultApiPageSize,
@@ -354,13 +355,13 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     return post.status === "draft" ? null : "shareNow";
   };
 
-  /** The images of the part `partId`, in their order. */
-  const imagesIn = (partId: string) =>
+  /** The attachments of the part `partId`, in their order. */
+  const attachmentsIn = (partId: string) =>
     inReadingOrder(findRows(db, "part_media", "partId", partId));
 
   /**
    * What `parts` take of the budget of an answer: their texts, and the
-   * descriptions of their images with `apiImageWeight` for the rest of
+   * descriptions of their attachments with `apiAssetWeight` for the rest of
    * each, `maxApiAnswerTextLength`.
    */
   const weightOf = (parts: { id: string; text: string }[]) =>
@@ -368,8 +369,8 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
       (weight, { id, text }) =>
         weight +
         text.length +
-        imagesIn(id).reduce(
-          (images, { alt }) => images + alt.length + apiImageWeight,
+        attachmentsIn(id).reduce(
+          (total, { alt }) => total + alt.length + apiAssetWeight,
           0,
         ),
       0,
@@ -383,17 +384,14 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     left: maxApiAnswerTextLength - weightOf(ownParts(parts)),
   });
 
-  /** The images of the part `partId` as an answer says them. */
   const assetsOf = (partId: string): ApiAsset[] =>
-    imagesIn(partId).map(({ mediaId, alt }) => ({
-      image: {
-        mediaId,
-        // A row of `part_media` names an image that is there: the server
-        // removes only images that are in no part.
-        status: readRow(db, "media", mediaId)?.status ?? "failed",
-        metadata: { altText: alt },
-      },
-    }));
+    attachmentsIn(partId).map(({ mediaId, alt }) => {
+      const row = readRow(db, "media", mediaId);
+      // The foreign key keeps a file as long as a part names it.
+      if (!row) throw new Error("Missing media for an attachment");
+      const file = { mediaId, status: row.status, metadata: { altText: alt } };
+      return row.kind === "video" ? { video: file } : { image: file };
+    });
 
   /** A part after the first, as an answer says it. */
   const threadPart = (part: Row<"post_part">) => ({
@@ -494,13 +492,13 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
   /** The image `id` as the API says it, or a 404 if it is gone. */
   const mediaResource = (id: string): ApiMedia => {
     const row = readRow(db, "media", id);
-    if (!row || row.originalGoneAt !== null) {
+    if (row?.kind !== "image" || row.originalGoneAt !== null) {
       throw new ApiRefusal(404, "There is no such image");
     }
     return {
       id: row.id,
       status: row.status,
-      type: row.type,
+      type: apiMediaSchema.shape.type.parse(row.type),
       size: row.size,
       width: row.width,
       height: row.height,
@@ -523,65 +521,69 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
   };
 
   /**
-   * The images that the assets of a request at `field` name, with their
-   * descriptions: those of `POST /media` by their IDs, and those at an
-   * address as the Worker has fetched them, `images`.
+   * Resolve every reference before comparing it with the attachments a
+   * part already has. Even an unchanged ID must name the requested kind
+   * in this workspace. The Worker has already fetched any image URLs.
    */
-  const imagesNamed = (
+  const attachmentsNamed = (
     field: string,
     assets: AssetInput[],
     images: TakenImages | undefined,
-  ): Image[] =>
-    assets.map(({ image }, index) => {
-      const at = `${field}.${index}.image`;
+  ): Attachment[] =>
+    assets.map((asset, index) => {
+      const kind = "video" in asset ? "video" : "image";
+      const file = "video" in asset ? asset.video : asset.image;
+      const at = `${field}.${index}.${kind}`;
       const mediaId =
-        image.url === undefined ? image.mediaId : images?.at[image.url];
-      // The Worker fetches every address before it calls.
+        "url" in file && file.url !== undefined
+          ? images?.at[file.url]
+          : file.mediaId;
       if (mediaId === undefined) {
         throw new Error(`The image at ${at} was not fetched`);
       }
       const row = readRow(db, "media", mediaId);
-      if (!row || row.originalGoneAt !== null) {
+      if (row?.kind !== kind || row.originalGoneAt !== null) {
         throw new ApiRefusal(
           400,
-          `${at}.mediaId: There is no such image in this workspace, or pigy has let go of it`,
+          `${at}.mediaId: There is no such ${kind} in this workspace, or pigy has let go of it`,
           `${at}.mediaId`,
         );
       }
-      return { mediaId, alt: image.metadata?.altText ?? "" };
+      return { mediaId, alt: file.metadata?.altText ?? "" };
     });
 
-  /** The images that the part `partId` has, to give another part. */
-  const imagesOfPart = (partId: string): Image[] =>
-    imagesIn(partId).map(({ mediaId, alt }) => ({ mediaId, alt }));
+  /** The attachments that the part `partId` has, to give another part. */
+  const attachmentsOfPart = (partId: string): Attachment[] =>
+    attachmentsIn(partId).map(({ mediaId, alt }) => ({ mediaId, alt }));
 
-  /** Puts `images` into the part `partId`, after the ones that it has. */
-  const attach = (partId: string, images: Image[]) => {
-    for (const { mediaId, alt } of images) {
+  /** Puts `attachments` into the part `partId`, after the ones that it has. */
+  const attach = (partId: string, attachments: Attachment[]) => {
+    for (const { mediaId, alt } of attachments) {
       mutate("media.attach", { id: newId(), partId, mediaId, alt });
     }
   };
 
   /**
-   * Gives the part `partId` the images `images`, in the place of the
-   * ones that it has. Where they are the same images in the same order,
-   * only the descriptions that differ change: a script that sends a post
-   * back as it read it changes nothing.
+   * Keep the rows when the same files are in the same order. Only the
+   * descriptions that differ change, so sending back what was read does
+   * nothing to the attachments.
    */
-  const replaceImages = (partId: string, images: Image[]) => {
-    const has = imagesIn(partId);
+  const replaceAttachments = (partId: string, attachments: Attachment[]) => {
+    const has = attachmentsIn(partId);
     const same =
-      has.length === images.length &&
-      has.every(({ mediaId }, index) => mediaId === images[index]?.mediaId);
+      has.length === attachments.length &&
+      has.every(
+        ({ mediaId }, index) => mediaId === attachments[index]?.mediaId,
+      );
     if (same) {
       has.forEach(({ id, alt }, index) => {
-        const wanted = images[index]?.alt ?? "";
+        const wanted = attachments[index]?.alt ?? "";
         if (alt !== wanted) mutate("media.setAlt", { id, alt: wanted });
       });
       return;
     }
     for (const { id } of has) mutate("media.detach", { id });
-    attach(partId, images);
+    attach(partId, attachments);
   };
 
   /**
@@ -606,14 +608,14 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
   /**
    * Gives the channels of `service` that the post goes to the text
    * `texts` in place of the post's own, as "Customize" does in the editor,
-   * with the images `images` of each part of it. A text that they had
+   * with the attachments of each part. A text that they had
    * before is replaced.
    */
   const customize = (
     postId: string,
     service: Network,
     texts: string[],
-    images: Image[][],
+    attachments: Attachment[][],
   ) => {
     const chosen = targetsOf(postId).filter(
       ({ channelId }) => readRow(db, "channel", channelId)?.network === service,
@@ -629,12 +631,10 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
       mutate("target.followPost", { postId, channelId });
       // In as many steps as a client would take for a text of this length.
       ownTextMutations(postId, channelId, texts, newId).forEach(run);
-      // The parts that the mutations made, in their order, each with its
-      // images, as "Customize" begins a text with the images of the
-      // post's.
+      // Match the attachments to the new parts in reading order.
       const parts = partsFor(findRows(db, "post_part", "postId", postId), id);
       parts.forEach((part, index) => {
-        attach(part.id, images[index] ?? []);
+        attach(part.id, attachments[index] ?? []);
       });
     }
   };
@@ -642,11 +642,10 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
   /**
    * Refuses unless the post `postId` is one that the editor would offer
    * to publish: `compose` of the web app has the same rules. It goes
-   * somewhere, to no account that needs connecting again, no part of a
-   * text that an account gets is empty, which a part with an image is
-   * not, and every account takes the text that it gets with its images,
-   * by `validateContent` with the limits of the account. An image must
-   * be ready and still available, and its description must fit.
+   * to at least one account. Each account must be connected and each
+   * part must have text or an attachment. Check the content for each
+   * account with `validateContent`, including the availability of its
+   * files and the lengths of their descriptions.
    * The refusal names the field of the request that the text came from.
    */
   const publishable = (postId: string): void => {
@@ -867,7 +866,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
       const firstId = newId();
       let partId = firstId;
       mutate("post.create", { id: postId, partId, text: body.text });
-      attach(partId, imagesNamed("assets", body.assets ?? [], images));
+      attach(partId, attachmentsNamed("assets", body.assets ?? [], images));
       for (const [index, part] of (body.metadata?.thread ?? []).entries()) {
         const id = newId();
         mutate("part.add", {
@@ -880,7 +879,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
         });
         attach(
           id,
-          imagesNamed(
+          attachmentsNamed(
             `metadata.thread.${index}.assets`,
             part.assets ?? [],
             images,
@@ -904,10 +903,14 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
           ],
           [
             own.assets === undefined
-              ? imagesOfPart(firstId)
-              : imagesNamed(`metadata.${service}.assets`, own.assets, images),
+              ? attachmentsOfPart(firstId)
+              : attachmentsNamed(
+                  `metadata.${service}.assets`,
+                  own.assets,
+                  images,
+                ),
             ...(own.thread ?? []).map((part, index) =>
-              imagesNamed(
+              attachmentsNamed(
                 `metadata.${service}.thread.${index}.assets`,
                 part.assets ?? [],
                 images,
@@ -982,7 +985,10 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
         mutate("part.setText", { id: first.id, text: body.text });
       }
       if (body.assets !== undefined) {
-        replaceImages(first.id, imagesNamed("assets", body.assets, images));
+        replaceAttachments(
+          first.id,
+          attachmentsNamed("assets", body.assets, images),
+        );
       }
       const thread = body.metadata?.thread;
       if (thread !== undefined) {
@@ -991,12 +997,12 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
           const part = further[index];
           const named =
             assets &&
-            imagesNamed(`metadata.thread.${index}.assets`, assets, images);
+            attachmentsNamed(`metadata.thread.${index}.assets`, assets, images);
           if (part) {
             if (part.text !== text)
               mutate("part.setText", { id: part.id, text });
-            // Left out, a part that the post keeps keeps its images.
-            if (named) replaceImages(part.id, named);
+            // Left out, a part that the post keeps keeps its attachments.
+            if (named) replaceAttachments(part.id, named);
             afterId = part.id;
           } else {
             const partId = newId();
@@ -1049,10 +1055,14 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
           ],
           [
             text.assets === undefined
-              ? imagesOfPart(first.id)
-              : imagesNamed(`metadata.${service}.assets`, text.assets, images),
+              ? attachmentsOfPart(first.id)
+              : attachmentsNamed(
+                  `metadata.${service}.assets`,
+                  text.assets,
+                  images,
+                ),
             ...(text.thread ?? []).map((part, index) =>
-              imagesNamed(
+              attachmentsNamed(
                 `metadata.${service}.thread.${index}.assets`,
                 part.assets ?? [],
                 images,
@@ -1201,8 +1211,8 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
   }
 }
 
-/** An image as a part has it: which, and what it shows. */
-type Image = { mediaId: string; alt: string };
+/** A file and its description on one part. */
+type Attachment = { mediaId: string; alt: string };
 
 /**
  * Count stored and pending files against the limit for their kind.

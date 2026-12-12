@@ -7,8 +7,8 @@ import {
 import { maxImagesPerPart, maxUploading } from "../sync/tables.ts";
 import {
   type ApiOperation,
+  apiAssetWeight,
   apiBasePath,
-  apiImageWeight,
   apiMediaSchema,
   apiOperations,
   apiPostSchema,
@@ -50,7 +50,9 @@ const introduction = `The API of pigy does what the app does: it writes posts, s
 
 **Images.** A part of a post has up to ${maxImagesPerPart} images, in \`assets\`: the post's \`assets\` for its first part, and \`assets\` of a part of \`metadata.thread\` for that one. Name an image by its address, \`{ "image": { "url": "https://…", "metadata": { "altText": "…" } } }\`, as in Buffer, and pigy fetches it while it takes the request: an address that it cannot read, or a file that is no image, is refused with a 400 that names the field, and nothing of the request is carried out. Or upload the file first, with \`POST /media\`, and name it by the \`id\` of the answer, \`{ "image": { "mediaId": "…" } }\`: for a file that is not on the web, or one that several posts share. Either way the server keeps a copy of the image without what a camera wrote next to the picture, and makes a smaller one for a network that takes no larger, when the post goes out. All four services accept images. LinkedIn combines the images of every part of a thread into one post. Each service has its own limit on the length of an image description.
 
-**Limits.** A key may make ${apiRateLimit.limit} requests a minute. Beyond that the answer is a 429 with \`Retry-After\`. A body is at most ${maxApiBodyBytes / 1024} KiB, and the file of \`POST /media\` ${maxImageBytes / 1024 / 1024} MiB, which has to arrive within ${fileArrivalMs / 60_000} minutes. A request names ${assetLimits.perRequest} addresses of images at most. A workspace can have ${maxUploading} images on their way at once, counting uploads in the app and images being taken in through the API together. The uploads of a person, in the app and with every key of theirs, are ${uploadRequestsPerMinute} requests of 5 MiB a minute, and the images of a workspace ${maxWorkspaceMediaBytes / 1024 / 1024 / 1024} GiB. An answer carries at most ${maxApiAnswerTextLength} characters of the texts of posts and of the descriptions of their images, each image counting ${apiImageWeight} more: a page of posts ends before the post that would take it past that, and one post leaves out the texts that its channels have of their own once there is no room for more. An entry of \`targets\` whose text was left out says so with \`textOmitted\`, and \`GET /posts/{id}/targets/{channelId}\` has it in full.
+**Videos.** A part can have one video in place of images. Upload it in the app, then use \`{ "video": { "mediaId": "…", "metadata": { "altText": "…" } } }\` from the post in this workspace. The same applies to thread parts and service overrides. Drafts can refer to an upload in progress. To publish, wait for \`status\` to become \`ready\` and choose Mastodon or Bluesky. Only images can be uploaded with \`POST /media\` or fetched by URL.
+
+**Limits.** A key may make ${apiRateLimit.limit} requests a minute. Beyond that the answer is a 429 with \`Retry-After\`. A body is at most ${maxApiBodyBytes / 1024} KiB, and the file of \`POST /media\` ${maxImageBytes / 1024 / 1024} MiB, which has to arrive within ${fileArrivalMs / 60_000} minutes. A request names ${assetLimits.perRequest} addresses of images at most. A workspace can have ${maxUploading} files on their way at once, counting uploads in the app and images being taken in through the API together. The uploads of a person, in the app and with every key of theirs, are ${uploadRequestsPerMinute} requests of 5 MiB a minute, and the images of a workspace ${maxWorkspaceMediaBytes / 1024 / 1024 / 1024} GiB. An answer carries at most ${maxApiAnswerTextLength} characters of the texts of posts and of the descriptions of their attachments, each attachment counting ${apiAssetWeight} more: a page of posts ends before the post that would take it past that, and one post leaves out the texts that its channels have of their own once there is no room for more. An entry of \`targets\` whose text was left out says so with \`textOmitted\`, and \`GET /posts/{id}/targets/{channelId}\` has it in full.
 
 **Times** are ISO 8601, in UTC in every answer, and in the year 9999 at the latest.
 
@@ -262,7 +264,7 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
       "429": {
         ...error(
           takesImages
-            ? "The key has made too many requests, its owner has uploaded too much in a minute, or the workspace has too many images on their way at once"
+            ? "The key has made too many requests, its owner has uploaded too much in a minute, or the workspace has too many files on their way at once"
             : "The key has made too many requests",
         ),
         headers: {

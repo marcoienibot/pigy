@@ -9,22 +9,28 @@ import {
   maxParts,
   maxPartTextLength,
   maxUploading,
+  maxVideoBytes,
   maxWorkspaceMediaBytes,
+  maxWorkspaceVideoBytes,
+  mediaUploadPath,
+  memoryBytes,
   sandboxFeedSchema,
   sandboxImage,
+  scanVideo,
   syncCloseCodes,
   uploadRequestsPerMinute,
 } from "@pigy/core";
 import {
+  type ApiAsset,
   type ApiPost,
-  apiImageWeight,
+  apiAssetWeight,
   apiMediaSchema,
   apiPostListSchema,
   apiPostSchema,
   assetLimits,
   maxApiAnswerTextLength,
 } from "@pigy/core/api";
-import { pngFile } from "@pigy/core/test-images";
+import { pngFile, videoFile } from "@pigy/core/test-images";
 import { webImages } from "@pigy/simulators/web";
 import { feed } from "@pigy/simulators/world";
 import { drizzle } from "drizzle-orm/d1";
@@ -51,14 +57,23 @@ import {
   type TestSetup,
   urlOf,
 } from "./helpers.ts";
-import { gpsText, holds, kept, look, photo, served } from "./media.ts";
-import { connectAccount, patience } from "./publishing.ts";
+import {
+  attach,
+  createMedia,
+  gpsText,
+  holds,
+  kept,
+  look,
+  photo,
+  served,
+  upload as uploadInApp,
+} from "./media.ts";
+import { connectAccount, patience, writeDraft } from "./publishing.ts";
 import { identityOf, newId, objectOf, SyncClient } from "./sync-client.ts";
 
 /**
- * Images through the public API: a file that a script uploads with
- * `POST /media`, and the images that a post names in `assets`, by the ID
- * of such an upload or by an address, which the Worker fetches. With a
+ * The public API takes new images by upload or address and accepts
+ * existing images and videos by ID, even during an editor upload. With a
  * key of a live workspace, which reaches what stands for the internet in
  * these tests, `test.network`, and with one of a sandbox, which reaches
  * its simulated web alone.
@@ -97,6 +112,11 @@ const upload = (
     body: file,
     headers: { "Content-Type": "image/jpeg", ...headers },
   } as Parameters<ApiClient["call"]>[1]);
+
+function imageId(asset: ApiAsset | undefined): string {
+  if (!asset || !("image" in asset)) throw new Error("Expected an image");
+  return asset.image.mediaId;
+}
 
 /** The images that the network of `environment` was sent, in order. */
 async function publishedImages(
@@ -254,7 +274,7 @@ describe.each(["live", "sandbox"] as const)(
       expect(moved?.assets).toMatchObject([{ image: { status: "ready" } }]);
       expect(mislabelled?.assets).toMatchObject([
         { image: { status: "ready", metadata: { altText: "" } } },
-        { image: { mediaId: first?.image.mediaId } },
+        { image: { mediaId: imageId(first) } },
       ]);
       expect(await api.post(post.id)).toEqual(post);
       if (environment === "live") {
@@ -571,6 +591,195 @@ describe("an address of a live workspace that leads to no image", () => {
   });
 });
 
+/** Attachments a script can name by ID, created in the editor. */
+async function editorFiles(status: "ready" | "uploading") {
+  const context = await ready("sandbox");
+  const { browser, workspace } = context;
+  const client = new SyncClient();
+  await client.connect(browser, workspace);
+  const fileId = async (file: Uint8Array) => {
+    if (status === "uploading") return createMedia(client, file);
+    const stored = await uploadInApp(browser, client, workspace, file);
+    expect(stored.status).toBe("ready");
+    return stored.id;
+  };
+  return { ...context, client, fileId };
+}
+
+it.each(["ready", "uploading"] as const)(
+  "round-trips an editor video (%s) on every part of a post and its channel override",
+  async (status) => {
+    const { api, client, fileId, workspace, channel } =
+      await editorFiles(status);
+    const mediaId = await fileId(videoFile());
+    const { postId, partIds } = await writeDraft(
+      client,
+      workspace,
+      "One",
+      "Two",
+    );
+    const parts = [
+      { id: newId(), text: "First" },
+      { id: newId(), text: "Last" },
+    ];
+    client.mutate("target.add", { id: newId(), postId, channelId: channel });
+    client.mutate("target.customize", { postId, channelId: channel, parts });
+    expect(await client.confirmed()).toEqual([]);
+    // Share a file between parts but give each attachment its own description.
+    for (const [index, id] of [
+      ...partIds,
+      ...parts.map((part) => part.id),
+    ].entries()) {
+      await attach(client, id, mediaId, `Clip ${index}`);
+    }
+    const asset = (altText: string) => [
+      { video: { mediaId, status, metadata: { altText } } },
+    ];
+    const read = await api.post(postId);
+    expect(read.assets).toEqual(asset("Clip 0"));
+    expect(read.metadata.thread).toEqual([
+      { text: "Two", assets: asset("Clip 1") },
+    ]);
+    const [target] = read.targets;
+    expect(target?.assets).toEqual(asset("Clip 2"));
+    expect(target?.thread).toEqual([{ text: "Last", assets: asset("Clip 3") }]);
+    const detail = await api.call(`/posts/${postId}/targets/${channel}`);
+    expect(detail.status).toBe(200);
+    expect(await detail.json()).toEqual(target);
+    expect(apiPostListSchema.parse(await api.ok("/posts")).posts).toEqual([
+      read,
+    ]);
+
+    const patch = (json: object) =>
+      api.ok(`/posts/${postId}`, { method: "PATCH", json });
+    await patch({
+      text: "Changed",
+      assets: read.assets,
+      metadata: {
+        thread: read.metadata.thread,
+        mastodon: {
+          text: target?.text,
+          assets: target?.assets,
+          thread: target?.thread,
+        },
+      },
+    });
+    expect(await api.post(postId)).toMatchObject({
+      text: "Changed",
+      assets: read.assets,
+      metadata: read.metadata,
+      targets: read.targets,
+    });
+
+    // A script can reuse the same file and can send back a stale status.
+    // Only the workspace can decide when it can be published.
+    const copy = await api.create({
+      text: "",
+      saveToDraft: true,
+      assets: [{ video: { mediaId, status: "ready" } }],
+      channelIds: [channel],
+      metadata: { mastodon: { text: "Also here" } },
+    });
+    expect(copy.assets).toEqual(asset(""));
+    expect(copy.targets[0]?.assets).toEqual(copy.assets);
+    if (status === "uploading") {
+      const refusal = await api.refused(
+        `/posts/${copy.id}`,
+        {
+          method: "PATCH",
+          json: { mode: "shareNow" },
+        },
+        400,
+      );
+      expect(refusal.message).toContain("still being uploaded");
+      expect((await api.post(copy.id)).status).toBe("draft");
+    }
+  },
+);
+
+it.each(["ready", "uploading"] as const)(
+  "checks the file kind and workspace (%s) even when a change would keep the same ID",
+  async (status) => {
+    const { test, api, browser, workspaces, fileId } =
+      await editorFiles(status);
+    const video = { mediaId: await fileId(videoFile()) };
+    const image = { mediaId: await fileId(await photo()) };
+    const draft = await api.create({
+      text: "One",
+      saveToDraft: true,
+      assets: [{ video }],
+      metadata: { thread: [{ text: "Two", assets: [{ image }] }] },
+    });
+    const refused = (json: object) =>
+      api.refused(
+        `/posts/${draft.id}`,
+        {
+          method: "PATCH",
+          json: { text: "Changed", ...json },
+        },
+        400,
+      );
+    expect(await refused({ assets: [{ image: video }] })).toMatchObject({
+      field: "assets.0.image.mediaId",
+    });
+    expect(
+      await refused({
+        metadata: { thread: [{ text: "Two", assets: [{ video: image }] }] },
+      }),
+    ).toMatchObject({
+      field: "metadata.thread.0.assets.0.video.mediaId",
+    });
+    await refused({ assets: [{ image }, { video }] });
+    await refused({ assets: [{ video }, { video }] });
+    expect(await api.post(draft.id)).toEqual(draft);
+    const live = apiClient(
+      test,
+      (await makeKey(browser, workspaces.live)).secret,
+    );
+    expect(
+      await live.refused(
+        "/posts",
+        {
+          method: "POST",
+          json: { text: "Elsewhere", saveToDraft: true, assets: [{ video }] },
+        },
+        400,
+      ),
+    ).toMatchObject({ field: "assets.0.video.mediaId" });
+  },
+);
+
+it("takes no new video by upload or by address even with an image name and type", async () => {
+  const file = videoFile();
+  const url = "https://images.example.com/photo.jpg";
+  const { test, api, browser, workspace } = await ready("live", {
+    interceptNetwork: answerAt(
+      "images.example.com",
+      () =>
+        new Response(file as Uint8Array<ArrayBuffer>, {
+          headers: { "Content-Type": "image/jpeg" },
+        }),
+    ),
+  });
+  expect((await upload(api, file)).status).toBe(400);
+  await refusedImage(api, url);
+  await api.refused(
+    "/posts",
+    {
+      method: "POST",
+      json: { text: "Movie", saveToDraft: true, assets: [{ video: { url } }] },
+    },
+    400,
+  );
+  await Promise.all(test.keptAlive);
+  expect(await rowsOf(browser, workspace)).toEqual({
+    media: [],
+    partMedia: [],
+  });
+  expect(await intakes(workspace)).toEqual([]);
+  expect(await kept(workspace)).toEqual([]);
+});
+
 it("names an image by its ID only in its own workspace, and refuses one that is not there", async () => {
   const { test, browser, workspaces, api } = await ready("live");
   const sandbox = apiClient(
@@ -648,10 +857,7 @@ it("changes the images of a post as a part of a draft is changed, and keeps thos
       ],
     },
   });
-  expect(swapped.assets.map(({ image }) => image.mediaId)).toEqual([
-    two.id,
-    one.id,
-  ]);
+  expect(swapped.assets.map(imageId)).toEqual([two.id, one.id]);
   expect(swapped.metadata.thread).toMatchObject([
     { text: "Changed", assets: [] },
     { text: "Third", assets: [{ image: { mediaId: one.id } }] },
@@ -859,6 +1065,41 @@ it("makes one image of a file that is sent twice under one Idempotency-Key, and 
   }, patience);
 });
 
+it("charges videos at their full size without using the image allowance of the API", async () => {
+  const { test, browser, workspace, api } = await ready("live");
+  const client = new SyncClient();
+  await client.connect(browser, workspace);
+  const identity = await identityOf(test, workspace);
+  const file = videoFile();
+  const video = await uploadInApp(browser, client, workspace, file);
+  const object = objectOf(workspace);
+  expect((await object.mediaUpload(identity, video.id))?.held).toBe(
+    file.length,
+  );
+
+  // Pending files reserve their declared size. Fill the remaining space
+  // with rows alone and check the first upload that would exceed it.
+  for (
+    let left = maxWorkspaceVideoBytes - file.length;
+    left > 0;
+    left -= maxVideoBytes
+  ) {
+    await createMedia(client, file, { size: Math.min(left, maxVideoBytes) });
+  }
+  expect((await upload(api, await photo())).status).toBe(201);
+  expect((await object.mediaUpload(identity, video.id))?.held).toBe(
+    maxWorkspaceVideoBytes,
+  );
+  const extra = await createMedia(client, file);
+  const response = await browser.fetch(mediaUploadPath(workspace, extra), {
+    method: "POST",
+  });
+  expect(response.status).toBe(413);
+  expect(await response.json()).toMatchObject({
+    message: expect.stringContaining("holds as many videos as it can"),
+  });
+});
+
 it("refuses an image that would take a workspace past the bytes of images that it holds", async () => {
   const { workspace, api } = await ready("live");
   // Rows that say that the workspace holds 2 GiB of images, without the
@@ -1002,7 +1243,7 @@ it("deletes what it fetched for a post that loses a race under the same key, and
   const slow = api.call("/posts", { method: "POST", json: body, headers });
   await vi.waitFor(() => expect(finish).toBeDefined(), patience);
   const first = await api.create(body, headers);
-  const made = first.assets[0]?.image.mediaId;
+  const made = imageId(first.assets[0]);
   finish?.();
   const again = await slow;
   expect(again.status).toBe(201);
@@ -1170,37 +1411,50 @@ describe("the uploads on their way in one workspace", () => {
     expect((await upload(api, await photo())).status).toBe(201);
   });
 
-  it("refuses a mutation of the app while the API holds the last place and frees it when the request fails", async () => {
-    const { test, workspace, secret, client } = await onePlaceLeft();
-    let end = () => {};
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        end = () => controller.close();
-      },
-    });
-    const sending = test.browser().send(
-      new Request("https://pigy.test/api/v1/media", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${secret}` },
-        body,
-        duplex: "half",
-      } as RequestInit),
-    );
-    await vi.waitFor(
-      async () => expect(await intakes(workspace)).toHaveLength(1),
-      patience,
-    );
-    const last = image();
-    client.mutate("media.create", last);
-    const rejected = await client.confirmed();
-    end();
-    expect((await sending).status).toBe(400);
-    await Promise.all(test.keptAlive);
-    expect(rejected).toMatchObject([{ code: "too_many_uploads" }]);
-    client.mutate("media.create", last);
-    expect(await client.confirmed()).toEqual([]);
-    expect(client.table("media")).toHaveLength(maxUploading);
-  });
+  it.each(["image", "video"] as const)(
+    "refuses an editor upload (%s) while the API holds the last place and frees it when the request fails",
+    async (kind) => {
+      const { test, workspace, secret, client, api } = await onePlaceLeft();
+      let end = () => {};
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          end = () => controller.close();
+        },
+      });
+      const sending = test.browser().send(
+        new Request("https://pigy.test/api/v1/media", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${secret}` },
+          body,
+          duplex: "half",
+        } as RequestInit),
+      );
+      await vi.waitFor(
+        async () => expect(await intakes(workspace)).toHaveLength(1),
+        patience,
+      );
+      const last =
+        kind === "image"
+          ? image()
+          : {
+              id: newId(),
+              kind,
+              name: "video",
+              ...(await scanVideo(memoryBytes(videoFile()))).facts,
+            };
+      client.mutate("media.create", last);
+      const rejected = await client.confirmed();
+      end();
+      expect((await sending).status).toBe(400);
+      await Promise.all(test.keptAlive);
+      expect(rejected).toMatchObject([{ code: "too_many_uploads" }]);
+      client.mutate("media.create", last);
+      expect(await client.confirmed()).toEqual([]);
+      expect(client.table("media")).toHaveLength(maxUploading);
+      // The app took the last place. The next API intake must wait too.
+      expect((await upload(api, await photo())).status).toBe(429);
+    },
+  );
 });
 
 it("takes a file of more than 5 MiB in, uploaded and at an address", async () => {
@@ -1225,7 +1479,7 @@ it("takes a file of more than 5 MiB in, uploaded and at an address", async () =>
     saveToDraft: true,
     assets: [{ image: { url: "https://images.example.com/large.png" } }],
   });
-  const fetched = post.assets[0]?.image.mediaId ?? "";
+  const fetched = imageId(post.assets[0]);
   const { media } = await rowsOf(browser, workspace);
   expect(media.map(({ id }) => id).sort()).toEqual(
     [uploaded.id, fetched].sort(),
@@ -1340,7 +1594,7 @@ it("counts the descriptions of the images of a post in the budget of an answer",
   }
   expect(
     maxParts *
-      (maxPartTextLength + maxImagesPerPart * (maxAltLength + apiImageWeight)),
+      (maxPartTextLength + maxImagesPerPart * (maxAltLength + apiAssetWeight)),
   ).toBe(maxApiAnswerTextLength);
 
   // No room is left for the text of the channel, which is said to be left

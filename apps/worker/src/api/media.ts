@@ -245,7 +245,9 @@ export function addressesOf(
 ): ImageAddress[] {
   const found = new Map<string, ImageAddress>();
   const look = (base: string, assets: AssetInput[] | undefined) => {
-    assets?.forEach(({ image }, index) => {
+    assets?.forEach((asset, index) => {
+      if (!("image" in asset)) return;
+      const { image } = asset;
       if (image.url === undefined || found.has(image.url)) return;
       const field = `${base}.${index}.image.url`;
       if (found.size === assetLimits.perRequest) {

@@ -42,16 +42,16 @@ export const apiBasePath = "/api/v1";
 export const maxApiBodyBytes = 256 * 1024;
 
 /**
- * What an image of a part counts for in the budget of an answer,
+ * What an attachment of a part counts for in the budget of an answer,
  * `maxApiAnswerTextLength`, besides its description: about as many
  * characters as the rest of its entry in `assets` takes.
  */
-export const apiImageWeight = 100;
+export const apiAssetWeight = 100;
 
 /**
  * How many characters of the texts of posts one answer carries at most,
- * with the descriptions of their images, each image counting
- * `apiImageWeight` more. It bounds an answer whatever is in the
+ * with the descriptions of their attachments, each one counting
+ * `apiAssetWeight` more. It bounds an answer whatever is in the
  * workspace: a post says its own text once, and the text of a channel
  * only where the channel has one of its own, but a post can have fifty
  * channels with a long text each.
@@ -72,7 +72,7 @@ export const apiImageWeight = 100;
  */
 export const maxApiAnswerTextLength =
   maxParts *
-  (maxPartTextLength + maxImagesPerPart * (maxAltLength + apiImageWeight));
+  (maxPartTextLength + maxImagesPerPart * (maxAltLength + apiAssetWeight));
 
 /**
  * The names of the schemas that the OpenAPI document lists by name. Each
@@ -176,46 +176,63 @@ export const assetLimits = {
  */
 export const fileArrivalMs = 30 * 60 * 1000;
 
-/**
- * An image of a part as a request names it: one that was uploaded with
- * `POST /media`, by its ID, or one at an address, which the server
- * fetches while it takes the request. The shape is Buffer's, with
- * `mediaId` as what Buffer does not have.
- */
+// A client may send back the status it read. The workspace always uses
+// the status of the row, including when a file is still on its way.
+const assetDetails = {
+  status: mediaStatusSchema.optional(),
+  metadata: z
+    .strictObject({ altText: z.string().max(maxAltLength).optional() })
+    .optional(),
+};
+
 const assetInputSchema = named(
   "AssetInput",
-  `An image of a part: \`image.mediaId\`, the \`id\` of an image uploaded with \`POST /media\`, or \`image.url\`, the address of one, never both. pigy fetches an address while it takes the request, and refuses the request if it cannot: the address has to be HTTPS, at a public host, and lead to the file itself, or send pigy on ${assetLimits.hops} times at most, and the file has to arrive within ${assetLimits.timeoutMs / 1000} seconds, be ${maxImageBytes / 1024 / 1024} MiB at most and be a JPEG, a PNG, a WebP or a GIF, by its bytes and whatever its address or its answer says. \`metadata.altText\` describes the image for whoever cannot see it. \`status\` is taken and not looked at, so that the assets of an answer can be sent back as they are.`,
-  z.strictObject({
-    image: z
-      .strictObject({
-        mediaId: idSchema.optional(),
-        url: z.string().min(1).max(maxAssetUrlLength).optional(),
-        // What an answer says of the image, which a request that sends
-        // the assets of an answer back has: the server reads it from the
-        // row.
-        status: mediaStatusSchema.optional(),
-        metadata: z
-          .strictObject({
-            altText: z.string().max(maxAltLength).optional(),
-          })
-          .optional(),
-      })
-      .refine(
-        (image) => (image.mediaId === undefined) !== (image.url === undefined),
-        "Name an image by mediaId or by url, and not by both",
-      ),
-  }),
+  `Name a file in this workspace by \`image.mediaId\` or \`video.mediaId\`. Only images can also be supplied by address, with \`image.url\` in place of the ID. The address must be HTTPS at a public host, with at most ${assetLimits.hops} redirects. The file must arrive within ${assetLimits.timeoutMs / 1000} seconds and be a JPEG, PNG, WebP or GIF of at most ${maxImageBytes / 1024 / 1024} MiB. pigy checks the format from the bytes and refuses the request if it cannot fetch or read the image. Describe the file in \`metadata.altText\`. You can send back the assets of an answer unchanged. The server ignores the supplied \`status\`.`,
+  z.union([
+    z.strictObject({
+      image: z
+        .strictObject({
+          ...assetDetails,
+          mediaId: idSchema.optional(),
+          url: z.string().min(1).max(maxAssetUrlLength).optional(),
+        })
+        .refine(
+          (image) =>
+            (image.mediaId === undefined) !== (image.url === undefined),
+          "Name an image by mediaId or by url, and not by both",
+        )
+        .meta({ oneOf: [{ required: ["mediaId"] }, { required: ["url"] }] }),
+    }),
+    z.strictObject({
+      video: z.strictObject({ ...assetDetails, mediaId: idSchema }),
+    }),
+  ]),
 );
 
 export type AssetInput = z.infer<typeof assetInputSchema>;
 
-/** The images of one part, as a request names them. */
-const assetsInputSchema = z.array(assetInputSchema).max(maxImagesPerPart);
+// Keep the same per-part rule in both directions. OpenAPI needs the
+// condition explicitly because a Zod refinement has no JSON equivalent
+// generated for it.
+function partAssets<Asset extends z.ZodType<AssetInput>>(asset: Asset) {
+  return z
+    .array(asset)
+    .max(maxImagesPerPart)
+    .refine(
+      (assets) => assets.length <= 1 || assets.every((item) => "image" in item),
+      "A part with a video can have no other attachment",
+    )
+    .meta({
+      not: { minItems: 2, contains: { required: ["video"] } },
+    });
+}
+
+const assetsInputSchema = partAssets(assetInputSchema);
 
 /** One further part of a thread, as a request says it. */
 const threadPartInputSchema = named(
   "ThreadPartInput",
-  "One part of a thread after the first. `assets` are its images: in a new part none when left out, and in a part that a change of a post keeps, the ones that it has.",
+  "One part of a thread after the first. Omit `assets` to keep the current attachments of an existing part or to give a new part none.",
   z.strictObject({
     text: partTextSchema,
     assets: assetsInputSchema.optional(),
@@ -229,7 +246,7 @@ const threadSchema = z.array(threadPartInputSchema).max(maxParts - 1);
  */
 const serviceTextSchema = named(
   "ServiceText",
-  "A text that the chosen channels of one service get in place of the post's own. `text` is its first part and is the post's `text` when left out, and `assets` are the images of that part, the post's own when left out. `thread` has its further parts, and none when left out: the thread of the post is not taken over.",
+  "The content for the chosen channels of one service. Omitting `text` or `assets` copies that field from the post's first part. Include any further parts in `thread`. Omitting `thread` gives these channels a single part.",
   z.strictObject({
     text: partTextSchema.optional(),
     assets: assetsInputSchema.optional(),
@@ -273,7 +290,7 @@ const channelIdsSchema = z
 const assetsSchema = assetsInputSchema
   .optional()
   .describe(
-    `The images of the text, or of the first part of a thread: ${maxImagesPerPart} at most.`,
+    `The first part can have up to ${maxImagesPerPart} images or one video.`,
   );
 
 export const createPostRequestSchema = named(
@@ -371,26 +388,30 @@ export const apiMetricsSchema = named(
 
 export type ApiMetrics = z.infer<typeof apiMetricsSchema>;
 
-/** An image of a part, as an answer says it. */
+const assetFileSchema = z.strictObject({
+  mediaId: idSchema,
+  status: mediaStatusSchema,
+  metadata: z.strictObject({ altText: z.string() }),
+});
+
 const apiAssetSchema = named(
   "Asset",
-  "An image of a part. `image.mediaId` names it, and can be passed as it is in a request that changes the post. `status` is `ready` once the server has the image, `uploading` while an image that was attached in the app is on its way, and `failed` for one that the server did not take: a post with an image that is not `ready` does not go out.",
-  z.strictObject({
-    image: z.strictObject({
-      mediaId: idSchema,
-      status: mediaStatusSchema,
-      metadata: z.strictObject({ altText: z.string() }),
-    }),
-  }),
+  "One image or video of a part. Use its `mediaId` under the same kind in a post or edit. The server reports `uploading` while a file from the app is on its way, `failed` if it was refused and `ready` once uploaded. Only ready files can be published.",
+  z.union([
+    z.strictObject({ image: assetFileSchema }),
+    z.strictObject({ video: assetFileSchema }),
+  ]),
 );
 
 export type ApiAsset = z.infer<typeof apiAssetSchema>;
 
+const apiAssetsSchema = partAssets(apiAssetSchema);
+
 /** One further part of a thread, as an answer says it. */
 const threadPartSchema = named(
   "ThreadPart",
-  "One part of a thread after the first, with its images.",
-  z.strictObject({ text: z.string(), assets: z.array(apiAssetSchema) }),
+  "One part of a thread after the first, with its attachments.",
+  z.strictObject({ text: z.string(), assets: apiAssetsSchema }),
 );
 
 export const apiTargetSchema = named(
@@ -410,11 +431,10 @@ export const apiTargetSchema = named(
       .describe(
         "The first part of the text that the channel has of its own. Null if it has none: it gets the text of the post, `text`, `assets` and `metadata.thread` of the post. Also null where `textOmitted` is true.",
       ),
-    assets: z
-      .array(apiAssetSchema)
+    assets: apiAssetsSchema
       .nullable()
       .describe(
-        "The images of the first part of the text that the channel has of its own. Null wherever `text` is.",
+        "The attachments of the first part of the text that the channel has of its own. Null wherever `text` is.",
       ),
     thread: z
       .array(threadPartSchema)
@@ -428,7 +448,7 @@ export const apiTargetSchema = named(
     textOmitted: z
       .boolean()
       .describe(
-        `True if the channel has a text of its own that this answer leaves out: \`text\`, \`assets\` and \`thread\` are null, and are not what the channel gets. An answer carries at most ${maxApiAnswerTextLength} characters of texts and descriptions of images, and a post says the texts of its channels for as long as there is room. Read the text that was left out with \`GET /posts/{id}/targets/{channelId}\`, which leaves nothing out.`,
+        `True if the channel has a text of its own that this answer leaves out: \`text\`, \`assets\` and \`thread\` are null, and are not what the channel gets. An answer carries at most ${maxApiAnswerTextLength} characters of texts and descriptions of attachments, and a post says the texts of its channels for as long as there is room. Read the text that was left out with \`GET /posts/{id}/targets/{channelId}\`, which leaves nothing out.`,
       ),
     link: z
       .string()
@@ -464,9 +484,9 @@ export const apiPostSchema = named(
       "`error` if the deliveries ended differently: `targets` says which arrived.",
     ),
     text: z.string(),
-    assets: z
-      .array(apiAssetSchema)
-      .describe("The images of the text, or of the first part of a thread."),
+    assets: apiAssetsSchema.describe(
+      "The attachments of the text, or of the first part of a thread.",
+    ),
     metadata: z.strictObject({ thread: z.array(threadPartSchema) }),
     channelIds: z.array(idSchema),
     mode: apiModeSchema
@@ -528,7 +548,7 @@ export type ListPostsQuery = z.infer<typeof listPostsQuerySchema>;
 
 export const apiPostListSchema = named(
   "PostList",
-  `A page of posts, the newest first. It can have fewer posts than \`first\` asked for, because an answer carries at most ${maxApiAnswerTextLength} characters of texts and descriptions of images: \`hasNextPage\` says whether more follow.`,
+  `A page of posts, the newest first. It can have fewer posts than \`first\` asked for, because an answer carries at most ${maxApiAnswerTextLength} characters of texts and descriptions of attachments: \`hasNextPage\` says whether more follow.`,
   z.strictObject({
     posts: z.array(apiPostSchema),
     pageInfo: z.strictObject({

@@ -819,6 +819,10 @@ it("serves a page that describes the API and loads nothing from anywhere", async
   ]) {
     expect(page).toContain(text);
   }
+  // Each alternative of an asset has its own fields in the reference.
+  expect(page).toContain("<td><code>image.url</code>");
+  expect(page).toContain("<td><code>video.mediaId</code>");
+  expect(page).not.toContain("<td><code>video.url</code>");
   // No script, and no address of another site in anything that a browser
   // would load or follow: only what is the app's own, and places in the page.
   expect(page).not.toMatch(/<script|<link|<img|<iframe|@import|url\(/i);

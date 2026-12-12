@@ -238,7 +238,64 @@ it("describes the images of a post as Buffer has them, by address or by the ID o
       })),
     }).success,
   ).toBe(false);
-  expect(document.components.schemas.AssetInput).toBeDefined();
+  expect(document.components.schemas.AssetInput?.anyOf).toContainEqual(
+    expect.objectContaining({
+      properties: {
+        image: expect.objectContaining({
+          oneOf: [{ required: ["mediaId"] }, { required: ["url"] }],
+        }),
+      },
+    }),
+  );
+});
+
+it("names an existing video and allows only one file in a part with a video", () => {
+  const mediaId = "01939c2e-0000-7000-8000-000000000000";
+  const video = {
+    video: { mediaId, status: "uploading", metadata: { altText: "A ferry" } },
+  };
+  const accepts = (...assets: object[]) =>
+    createPostRequestSchema.safeParse({ text: "", saveToDraft: true, assets })
+      .success;
+  expect(accepts(video)).toBe(true);
+  expect(accepts({ video: { mediaId } })).toBe(true);
+  expect(accepts({ video: { url: "https://example.com/a.mp4" } })).toBe(false);
+  expect(
+    accepts({ video: { mediaId, url: "https://example.com/a.mp4" } }),
+  ).toBe(false);
+  expect(accepts({ image: { mediaId }, ...video })).toBe(false);
+  expect(accepts(video, { image: { mediaId } })).toBe(false);
+  expect(accepts(video, video)).toBe(false);
+  // Generated clients must see the condition on a whole part, too.
+  for (const name of [
+    "CreatePostRequest",
+    "UpdatePostRequest",
+    "ThreadPartInput",
+    "ServiceText",
+    "Post",
+    "ThreadPart",
+  ]) {
+    expect(document.components.schemas[name]?.properties, name).toMatchObject({
+      assets: {
+        not: { minItems: 2, contains: { required: ["video"] } },
+      },
+    });
+  }
+  for (const schema of [
+    document.components.schemas.AssetInput,
+    document.components.schemas.Asset,
+  ]) {
+    expect(schema?.anyOf).toContainEqual(
+      expect.objectContaining({
+        required: ["video"],
+        properties: {
+          video: expect.objectContaining({
+            required: expect.arrayContaining(["mediaId"]),
+          }),
+        },
+      }),
+    );
+  }
 });
 
 it("leaves nothing in Zod's registry under a name that is not a shape of the API", () => {

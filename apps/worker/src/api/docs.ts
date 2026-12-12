@@ -97,12 +97,17 @@ function fieldRows(schema: JsonObject, prefix = ""): string[] {
   );
 }
 
-const fieldTable = (schema: JsonObject) => {
+function fieldTable(schema: JsonObject): string {
+  // The fields of each alternative belong together. Showing a single
+  // table would make both image and video look required.
+  if (Array.isArray(schema.anyOf)) {
+    return schema.anyOf.filter(isObject).map(fieldTable).join("<p>or</p>");
+  }
   const rows = fieldRows(schema);
   return rows.length === 0
     ? ""
     : `<table><thead><tr><th>Field</th><th>Type</th><th></th></tr></thead><tbody>\n${rows.join("\n")}\n</tbody></table>`;
-};
+}
 
 const jsonSchemaOf = (content: Json | undefined) =>
   objectAt(

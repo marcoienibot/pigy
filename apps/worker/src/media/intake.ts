@@ -81,9 +81,6 @@ export async function readIn(
   size: number,
 ): Promise<UploadOutcome<ImageFacts>> {
   const keys = mediaKeys(workspaceId, mediaId);
-  const refused = async (error: string): Promise<UploadOutcome> => ({
-    error,
-  });
   const whole = async () => {
     const file = await bucket.get(keys.upload);
     if (!file) throw new Error("The upload is not in the bucket");
@@ -94,11 +91,11 @@ export async function readIn(
   try {
     const file = await whole();
     if (file.size !== size) {
-      return refused("The file is not as long as the device said.");
+      return { error: "The file is not as long as the device said." };
     }
     facts = await scanImage(chunksOf(file.body));
   } catch (error) {
-    if (error instanceof ImageRefused) return refused(error.message);
+    if (error instanceof ImageRefused) return { error: error.message };
     throw error;
   }
 
@@ -142,9 +139,10 @@ export async function readIn(
   if (!thumbnail) {
     // That it is laid out as an image was all that was known of it until
     // here.
-    return refused(
-      "The file is laid out as an image, and pigy could make no picture of it: it is damaged. If it opens elsewhere, attach it again.",
-    );
+    return {
+      error:
+        "The file is laid out as an image, and pigy could make no picture of it: it is damaged. If it opens elsewhere, attach it again.",
+    };
   }
   await bucket.put(keys.thumbnail, thumbnail.bytes, {
     httpMetadata: { contentType: thumbnail.facts.type },
