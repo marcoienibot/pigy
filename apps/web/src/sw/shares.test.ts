@@ -133,6 +133,22 @@ describe("receiveShare", () => {
     expect(store.all().map(({ id }) => id)).toEqual(["share-3"]);
   });
 
+  it("keeps only one share when two arrive together", async () => {
+    const { store, shareTools } = tools();
+    // Two navigations can reach the same service worker before either
+    // has finished storing its files.
+    await Promise.all(
+      ["one.jpg", "two.jpg"].map((name) =>
+        receiveShare(
+          share({ [sharedFilesField]: image(name) }),
+          origin,
+          shareTools,
+        ),
+      ),
+    );
+    expect(store.all()).toHaveLength(1);
+  });
+
   it("keeps a share of files that are all too large, with their count, for the screen to say so", async () => {
     const { store, shareTools } = tools();
     const answer = await receiveShare(
@@ -234,10 +250,12 @@ describe("a kept share", () => {
   });
 
   it("goes when somebody else signs in, unless it is nobody's yet", async () => {
-    const store = memoryShares();
-    await store.put(kept("ada's", 5000, "ada"));
-    await store.put(kept("grace's", 5000, "grace"));
-    await store.put(kept("nobody's", 5000));
+    // An earlier version could leave several shares on the device.
+    const store = memoryShares([
+      kept("ada's", 5000, "ada"),
+      kept("grace's", 5000, "grace"),
+      kept("nobody's", 5000),
+    ]);
     await store.dropOthers("grace");
     expect(store.all().map(({ id }) => id)).toEqual(["grace's", "nobody's"]);
   });

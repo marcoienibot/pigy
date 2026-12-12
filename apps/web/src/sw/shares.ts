@@ -93,6 +93,7 @@ export type KeptShare = {
 
 /** Where the shares wait. */
 export type ShareStore = {
+  /** Replaces every previous share in one transaction. */
   put(share: KeptShare): Promise<void>;
   get(id: string): Promise<KeptShare | undefined>;
   delete(id: string): Promise<void>;
@@ -168,7 +169,12 @@ export function indexedDbShares(factory: IDBFactory): ShareStore {
   };
   return {
     put: async (share) => {
-      await done((await store("readwrite")).put(share));
+      // Separate transactions could clear the store twice before either
+      // share was written, leaving both sets of files on the device.
+      await inOne<never>((shares) => {
+        shares.clear();
+        shares.put(share);
+      });
     },
     get: async (id) => {
       const share: unknown = await done((await store("readonly")).get(id));
@@ -233,10 +239,13 @@ const forOwner = (share: KeptShare, owner: string, since: number) =>
   share.at >= since && (share.owner ?? owner) === owner;
 
 /** Shares in memory, for a test. */
-export function memoryShares(): ShareStore & { all(): KeptShare[] } {
-  const shares = new Map<string, KeptShare>();
+export function memoryShares(
+  initial: KeptShare[] = [],
+): ShareStore & { all(): KeptShare[] } {
+  const shares = new Map(initial.map((share) => [share.id, share]));
   return {
     put: async (share) => {
+      shares.clear();
       shares.set(share.id, share);
     },
     get: async (id) => shares.get(id),
@@ -386,9 +395,6 @@ async function keep(
   share: KeptShare,
 ): Promise<string | undefined> {
   try {
-    // One share at a time: what was left behind by a screen that was
-    // never shown, or by a tab that was closed on it, goes too.
-    await store.clear().catch(() => {});
     await store.put(share);
     return share.id;
   } catch {
