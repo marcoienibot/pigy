@@ -14,7 +14,7 @@ export const clientId =
   "https://pigy.example/connect/bluesky/client-metadata.json";
 export const redirectUri = "https://pigy.example/connect/bluesky/callback";
 export const scope =
-  "atproto repo:app.bsky.feed.post?action=create&action=delete blob:image/* blob:video/*";
+  "atproto repo:app.bsky.feed.post?action=create&action=delete blob:image/* blob:video/* rpc:com.atproto.repo.uploadBlob?aud=*";
 
 const assertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
@@ -278,8 +278,8 @@ export function agent(
     },
 
     /** Goes through a whole connection, as the account `did`. */
-    async connect(issuer: string, did: string) {
-      const pushed = await this.push(issuer);
+    async connect(issuer: string, did: string, requested = scope) {
+      const pushed = await this.push(issuer, { scope: requested });
       const callback = await answerConsent(fetch, pushed.url, { account: did });
       const { tokens } = await this.exchange(
         issuer,

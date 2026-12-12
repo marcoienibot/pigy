@@ -7,7 +7,12 @@ import {
   withFaults,
   xrpcError,
 } from "./http.ts";
-import { allowsRepo, authenticate, type Caller } from "./oauth.ts";
+import {
+  allowsRepo,
+  authenticate,
+  type Caller,
+  uploadPermission,
+} from "./oauth.ts";
 import { currentNonce } from "./proofs.ts";
 import {
   accountOf,
@@ -480,10 +485,9 @@ const maxServiceTokenMs = 60 * 60 * 1000;
  *
  * - GUESS, from the code of the reference PDS: a token lasts an hour at
  *   most, and one without `lxm` a minute.
- * - GUESS, PLAN.md section 19: that a session of OAuth gets one for
- *   `com.atproto.repo.uploadBlob` with a scope that lets it upload a
- *   video, `blob:video/*`, and for nothing else. The permissions of
- *   atproto have `rpc:` scopes for the rest, which pigy does not ask for.
+ * - The reference PDS checks an RPC permission for the audience and
+ *   method, even when the method is a blob upload. The simulated PDS
+ *   knows just the permission for uploadBlob at any audience.
  */
 function getServiceAuth(state: State, pds: Pds, request: Request, url: URL) {
   return forAccount(state, pds, request, "video", 0, (caller) => {
@@ -510,10 +514,7 @@ function getServiceAuth(state: State, pds: Pds, request: Request, url: URL) {
       );
     }
     const mayUploadVideo = caller.session.scopes.some(
-      (scope) =>
-        scope === "transition:generic" ||
-        scope === "blob:*/*" ||
-        scope === "blob:video/*",
+      (scope) => scope === "transition:generic" || scope === uploadPermission,
     );
     if (lxm !== "com.atproto.repo.uploadBlob" || !mayUploadVideo) {
       return xrpcError(

@@ -1532,7 +1532,19 @@ describe("the video service", () => {
       `${videoOrigin}/xrpc/app.bsky.video.getJobStatus?${new URLSearchParams({ jobId })}`,
     );
 
-  it("issues a service token for the upload of a blob to a session that may upload a video, and for nothing else", async () => {
+  it("does not grant a service token for a blob scope alone", async () => {
+    const sim = await setup();
+    const tokens = await sim.pigy.connect(
+      issuer,
+      sim.ada.id,
+      "atproto blob:video/*",
+    );
+    const refused = await serviceToken(sim, tokens.access_token);
+    expect(refused.status).toBe(403);
+    expect((await body(refused)).error).toBe("ScopeMissingError");
+  });
+
+  it("issues a service token for the method named in the RPC permission and for no other", async () => {
     const sim = await setup();
     const { access_token: accessToken } = await connected(sim);
     const issued = await serviceToken(sim, accessToken);

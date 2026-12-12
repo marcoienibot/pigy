@@ -89,19 +89,24 @@ export { parseHandle } from "./identity.ts";
 /** The collection that posts are records of. */
 const postCollection = "app.bsky.feed.post";
 
-/**
- * What pigy asks an account for: to write and delete its posts, and to
- * upload media, images now and video later. A session cannot gain a scope
- * later, so asking for both spared everybody a second connection when
- * pigy began to post images, and spares one for video. Reading a post
- * takes no scope: records are public.
- */
-export const blueskyScope = [
+/** Sessions from before video can still renew and post text and images. */
+const postScopes = [
   "atproto",
   `repo:${postCollection}?action=create&action=delete`,
   "blob:image/*",
   "blob:video/*",
-].join(" ");
+];
+
+/**
+ * getServiceAuth checks an RPC permission for the method of the token.
+ * The client metadata is the same for every PDS, so the permission names
+ * just the method. The token itself names the PDS of this account.
+ */
+const connectionScopes = [
+  ...postScopes,
+  "rpc:com.atproto.repo.uploadBlob?aud=*",
+];
+export const blueskyScope = connectionScopes.join(" ");
 
 /** A key that pigy signs its assertions with, as a client. */
 export type BlueskyClientKey = {
@@ -989,7 +994,7 @@ export function createBlueskyProvider({
    * What atproto has a client check: the type of the tokens, that they
    * are the account's, and that they have the scopes that pigy asked for.
    */
-  function tokensOf(answer: Answer, did: string) {
+  function tokensOf(answer: Answer, did: string, required: string[]) {
     if (answer.status !== 200) throw failure(answer);
     const tokens = understood(tokenSchema, answer.json, "Bluesky");
     const granted = tokens.scope.split(" ");
@@ -1006,7 +1011,7 @@ export function createBlueskyProvider({
       );
     }
     // GUESS: the server answers with the scopes as they were asked for.
-    if (!blueskyScope.split(" ").every((scope) => granted.includes(scope))) {
+    if (!required.every((scope) => granted.includes(scope))) {
       throw new ProviderError(
         "fail",
         "Bluesky did not give pigy the access it needs to post.",
@@ -1131,8 +1136,6 @@ export function createBlueskyProvider({
    * that the PDS of the account issues for the purpose: a service token
    * for the upload of a blob, `getServiceAuth`, whose audience is the
    * PDS. It is a secret, and the step forgets it with the request.
-   * GUESS: that a session of OAuth with the scope `blob:video/*` may ask
-   * for it, PLAN.md section 19.
    */
   async function uploadVideo(
     credentials: BlueskyCredentials,
@@ -1152,6 +1155,16 @@ export function createBlueskyProvider({
       new Map(),
       { accessToken },
     );
+    if (
+      authorization.status === 403 &&
+      errorOf(authorization) === "ScopeMissingError"
+    ) {
+      throw new ProviderError(
+        "reconnect",
+        "Connect this Bluesky account again to let pigy upload videos.",
+        { status: authorization.status },
+      );
+    }
     if (authorization.status !== 200) {
       throw failure(authorization, accessToken);
     }
@@ -1450,7 +1463,7 @@ export function createBlueskyProvider({
           secrets,
         );
         try {
-          const tokens = tokensOf(answer, flow.did);
+          const tokens = tokensOf(answer, flow.did, connectionScopes);
           // The account was resolved when the connection began, minutes
           // ago, which the specification allows as a cache: it has a
           // client keep what it resolved for an authorization for less
@@ -1533,7 +1546,7 @@ export function createBlueskyProvider({
           );
         }
       }
-      const tokens = tokensOf(answer, session.did);
+      const tokens = tokensOf(answer, session.did, postScopes);
       const { accessToken: _, refreshToken: __, ...rest } = session;
       return accessOf(rest, tokens);
     },

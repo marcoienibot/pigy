@@ -35,6 +35,8 @@ const origin = "https://pigy.example";
 const redirectUri = `${origin}/connect/bluesky/callback`;
 const clientId = `${origin}/connect/bluesky/client-metadata.json`;
 const pds = "pds.bsky.test";
+const previousScope =
+  "atproto repo:app.bsky.feed.post?action=create&action=delete blob:image/* blob:video/*";
 
 type Intercept = (request: Request, simulator: Fetch) => Promise<Response>;
 
@@ -602,6 +604,7 @@ describe("connecting", () => {
     const answers = [
       { sub: "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb" },
       { scope: "atproto" },
+      { scope: previousScope },
       { token_type: "Bearer" },
     ];
     for (const changed of answers) {
@@ -2004,6 +2007,46 @@ describe("publishing a video", () => {
         (state as { video?: { jobId: string; blob?: unknown } } | undefined)
           ?.video,
     );
+
+  it("renews an older session for text but asks for a new connection to upload a video", async () => {
+    const test = await setup();
+    const { credentials } = (await connected(test)).access;
+    test.intercept(
+      rewriting("/oauth/token", (tokens) => ({
+        ...tokens,
+        scope: previousScope,
+      })),
+    );
+    const renewed = await test.provider.refresh?.(credentials);
+    if (!renewed) throw new Error("The access was not renewed");
+    test.intercept(async (request, simulator) => {
+      if (!request.url.includes("/com.atproto.server.getServiceAuth")) {
+        return simulator(request);
+      }
+      return Response.json({ error: "ScopeMissingError" }, { status: 403 });
+    });
+    const text = await publishVideo(
+      test,
+      renewed.credentials,
+      [{ text: "Hello" }],
+      new Map(),
+    );
+    expect(text.at(-1)?.done).toBe(true);
+    const { video: clip, files } = await video("clip");
+    const refused = await failure(() =>
+      publishVideo(
+        test,
+        renewed.credentials,
+        [{ text: "x", video: clip }],
+        files,
+      ),
+    );
+    expect(refused.kind).toBe("reconnect");
+    expect(refused.message).toMatch(/video/);
+    expect(
+      test.requests.some((url) => url.includes("/app.bsky.video.uploadVideo")),
+    ).toBe(false);
+  });
 
   it("hands the video to the video service with a service token that the PDS issued for an upload, and embeds the blob that the service made", async () => {
     const test = await setup();

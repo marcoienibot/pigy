@@ -174,6 +174,9 @@ function parseUrl(value: unknown): URL | undefined {
   }
 }
 
+/** The one RPC permission that the simulated PDS understands. */
+export const uploadPermission = "rpc:com.atproto.repo.uploadBlob?aud=*";
+
 /**
  * What is wrong with one scope, or undefined: the forms of the
  * "Permissions" specification that are simulated.
@@ -185,6 +188,7 @@ function scopeProblem(scope: string): string | undefined {
       "transition:generic",
       "transition:chat.bsky",
       "transition:email",
+      uploadPermission,
     ].includes(scope)
   ) {
     return undefined;
