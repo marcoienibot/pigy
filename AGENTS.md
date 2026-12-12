@@ -521,7 +521,9 @@ A call to `mutateWorkspace` cannot be repeated safely as it is. If it fails on t
    - In a sandbox the form fills in what `sandboxIdentifiers` of `packages/core` has for the network, and says its hint under the field, as step 6 says.
    - Add a test to `e2e/tests/channels.spec.ts` that connects a simulated account of the network through its consent page.
 
-**Run the conformance suite against a real network.** This posts to a real account. Use an account that is there for the purpose.
+**Run the conformance suite against a real network.** This posts to a real account. Use an account that is there for the purpose. The suite checks that the text of each live post has no `@` before sending it. Mentions and email addresses in test posts belong to simulations alone. Try mentions by hand only with accounts you control.
+
+The live runs for Mastodon, Bluesky and LinkedIn include images. Threads needs a public address from which to fetch an image, so its live run skips images. Try those from a deployed pigy. All live runs skip video because the generated fixtures have no playable frames. Use a short recording for the checks in `PLAN.md` section 19.
 
 For Mastodon, sign in to the test account on its instance, open Preferences, Development, New application, and create one with the scopes `profile` (`read:accounts` before Mastodon 4.3), `read:statuses`, `write:statuses` and `write:media`. The page of the application shows a client key, a client secret and an access token.
 

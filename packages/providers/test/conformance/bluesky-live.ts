@@ -79,8 +79,6 @@ function blueskyLiveHarness(options: LiveOptions): Harness {
     redirectUri: new URL("/connect/bluesky/callback", clientId).href,
     identifier: handle,
     thread: "chain",
-    // Until the adapter publishes images.
-    noImages: true,
     // A live run has no video that a network plays: see `noVideos`.
     noVideos: true,
     counts: ["likes", "reposts", "replies", "quotes"],

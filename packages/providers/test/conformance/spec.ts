@@ -347,6 +347,12 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         videos?: (TestVideo | undefined)[];
       } = {},
     ) {
+      // A direct Mastodon post would notify a named account. The live
+      // harnesses also run against simulators, so a new mention fails here
+      // before anyone runs the same test against a real account.
+      if (!harness.simulation) {
+        for (const text of texts) expect(text).not.toContain("@");
+      }
       const { provider } = harness;
       const inner = options.runner ?? runnerOf(harness);
       const seen = new Set(options.from?.parts.map(({ id }) => id));
@@ -526,16 +532,17 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
 
     /**
      * A text that is `characters` long, as the network of `limits` counts.
-     * It holds what networks count in ways of their own: a link, a mention
-     * with a domain and an emoji made of several code points. The mention
-     * is of nobody: its domain cannot exist.
+     * It holds a link and an emoji made of several code points, which
+     * networks count in their own ways. In a simulation it also holds
+     * a mention with a domain.
      */
     function textOfLength(
       harness: Harness,
       limits: Limits,
       characters: number,
     ) {
-      const start = `${harness.tag} https://example.com/a/rather/long/path?with=a&query=string @nobody@pigy.invalid \u{1F469}\u200D\u{1F680}`;
+      const mention = harness.simulation ? " @nobody@pigy.invalid" : "";
+      const start = `${harness.tag} https://example.com/a/rather/long/path?with=a&query=string${mention} \u{1F469}\u200D\u{1F680}`;
       const text = `${start} ${"a".repeat(characters - countCharacters(limits, start) - 1)}`;
       // The padding is plain letters, which every network counts as one
       // each. This makes sure of it.
@@ -719,19 +726,22 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
       });
 
       /**
-       * A text with a link, a mention and two hashtags, and with what
-       * only looks like one of them. The page of the link is one of the
-       * simulated web, which the simulated networks read their cards
-       * from.
+       * Keep mentions and email addresses in simulated posts. A live
+       * server can turn a name into a notification even when the adapter
+       * sent only plain text.
        */
-      const markedText = (harness: Harness, mention: string) =>
-        `${harness.tag} ${mention} wrote https://example.test/?a=b, see #pigyConformance and #second (#1, a#b and mail@example.test are none)`;
+      const markedText = ({ tag, simulation }: Harness) => {
+        const author = simulation?.mention ?? "Someone";
+        const plain = simulation
+          ? "#1, a#b and mail@example.test"
+          : "#1 and a#b";
+        return `${tag} ${author} wrote https://example.test/?a=b, see #pigyConformance and #second (${plain} are none)`;
+      };
 
       it("publishes a text with a link, a mention and hashtags as it was written, and the network shows in it what pigy takes for them", async () => {
         const harness = await setup();
         const { simulation, provider } = harness;
-        // A live run mentions nobody: its posts are for nobody to see.
-        const text = markedText(harness, simulation?.mention ?? "@pigy");
+        const text = markedText(harness);
         const { progress } = await publishParts(harness, [text]);
         expect(progress.done).toBe(true);
         const [part] = progress.parts;
@@ -744,7 +754,9 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
           // shorter than what was sent. A tag reads as it was written,
           // and so does what is no markup at all.
           expect(post?.text).toContain("#pigyConformance");
-          expect(post?.text).toContain("mail@example.test are none)");
+          expect(post?.text).toContain(
+            simulation ? "mail@example.test are none)" : "#1 and a#b are none)",
+          );
         }
         if (!simulation) return;
         const [shown] = simulation.shown();
@@ -844,7 +856,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         if (!provider.repeatsSafely) {
           return skip("The steps of this provider are never run twice");
         }
-        const text = markedText(harness, simulation?.mention ?? "@pigy");
+        const text = markedText(harness);
         const card = {
           url: "https://example.test/?a=b",
           title: "A card",
