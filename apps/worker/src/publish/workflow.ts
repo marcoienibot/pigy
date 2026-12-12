@@ -54,6 +54,7 @@ import {
   recordProgress,
   renewChannelAccess,
   stepBegins,
+  stepRefused,
 } from "../workspace/workspaces.ts";
 import { type Deadline, readCardPicture, readCards } from "./cards.ts";
 import {
@@ -113,9 +114,8 @@ import { retryWaitSeconds } from "./retry.ts";
  *    come, so that clients see a thread go out part by part, and so that a
  *    later attempt goes on from there. Where the adapter cannot run a
  *    step again safely, `repeatsSafely` of the contract, as LinkedIn's,
- *    each of these steps first tells the workspace that it begins, and
- *    does not call the adapter if a run of the same step began before:
- *    see `sendingOnce` below.
+ *    the workspace keeps the run from posting again while the outcome
+ *    of a request to publish is unknown. See `sendingOnce` below.
  * 6. `end` tells the workspace how the delivery ended.
  *
  * What the platform stores of a run is to be taken for readable: what the
@@ -184,11 +184,9 @@ export const limitsLifetimeMs = 24 * 60 * 60 * 1000;
 export const renewalWaitsMs = [1000, 5000, 15_000];
 
 /**
- * How long a step waits before it tells a workspace again that it begins,
- * after a call that failed, in milliseconds: once per entry. The call may
- * have noted the step with only its answer lost, and a step that gave up
- * here would be run again by the platform as another run, which the note
- * then keeps from sending anything.
+ * How long a step waits before it repeats a call to take or clear a
+ * note, in milliseconds, once per entry. The workspace may have made
+ * the change and lost only its answer.
  */
 export const beginsWaitsMs = [1000, 5000, 15_000];
 
@@ -470,13 +468,6 @@ export async function deliver(
    */
   let connection: number | null = null;
 
-  /**
-   * The step that is running, by its name, and a mark that this run of it
-   * has made up for itself: what `sendingOnce` tells a second run of a
-   * step by.
-   */
-  let running = { name: "", mark: "" };
-
   /** Asks the workspace for what a step needs before it does anything. */
   const asked = async <Answer>(call: () => Promise<Answer>) => {
     try {
@@ -642,7 +633,6 @@ export async function deliver(
         // Of this try alone: what a step before it asked for is not what
         // this one was refused with.
         connection = null;
-        running = { name: stepName, mark: crypto.randomUUID() };
         try {
           return { value: await body() };
         } catch (error) {
@@ -675,39 +665,54 @@ export async function deliver(
   };
 
   /**
-   * `provider`, with a `publishStep` that is not called a second time for
-   * the same step of a run, where the adapter cannot run a step again
-   * safely: `repeatsSafely` of the contract, as LinkedIn's.
+   * A lost answer from the workspace need not cost the delivery. Repeat
+   * the call with the same mark, both when taking the note and when
+   * reporting a refusal. Neither call changes another request's note.
+   */
+  const note = async <Answer>(call: () => Promise<Answer>) => {
+    for (let tries = 0; ; tries++) {
+      try {
+        return await call();
+      } catch (error) {
+        const wait = beginsWaitsMs[tries];
+        if (wait === undefined) throw error;
+        await pause(wait);
+      }
+    }
+  };
+
+  const publishKey = `${runId}/begins/publish`;
+
+  /**
+   * Keep the adapter's progress or retry delay even if every answer
+   * is lost. If the note is still there it will block the next request.
+   */
+  const reportRefusal = async (mark: string) => {
+    try {
+      await note(() => stepRefused(env.WORKSPACE, workspace, mark, publishKey));
+    } catch (error) {
+      log.error(
+        "delivery",
+        "The workspace did not confirm the refusal of a post",
+        where,
+        error,
+      );
+    }
+  };
+
+  /**
+   * A run that is restarted begins at publish-1 with the progress that
+   * the workspace has kept. It can skip uploads and status checks, so
+   * the very same request to post can have a different step name. The
+   * note belongs to the run, independent of the step or adapter state.
+   * A person's Retry starts a different run.
    *
-   * A step of such an adapter that fails says so, with `uncertain` where
-   * it cannot tell what became of its request. A step that is cut off
-   * after its request went out says nothing: its time was up, or the
-   * Worker went away under it. The platform then runs the step again, or
-   * somebody restarts the run, and the adapter would send a second time
-   * without ever having failed. So before the adapter is called, the
-   * workspace notes that the step begins, with the mark of this run of
-   * it. A run that finds the mark of another is the second, and ends the
-   * delivery as `uncertain`: a person looks, and if they ask for another
-   * try, that is a new run with notes of its own.
-   *
-   * The note is taken last, when the credentials are read and opened and
-   * nothing but the adapter is left to call. It is keyed by the run and
-   * the name of the step, and by nothing of what the step says, unlike
-   * the other calls of a run: a run that is restarted must find what the
-   * run before it noted.
-   *
-   * The price is a delivery that ends as `uncertain` without need, where
-   * a step was cut off between the note and its request, where the
-   * workspace could not be told for longer than the step tries, and where
-   * the delivery is so old that the workspace no longer vouches for its
-   * notes: `stepNoteLifetimeMs` of the store. Nothing was posted then, and
-   * the person who looks finds that.
-   *
-   * A step that the adapter says can be run again all the same, because
-   * it posts nothing, `stepRepeatsSafely` of the contract, is not noted:
-   * LinkedIn can repeat an image or video upload and ask for video
-   * status again. A repeated upload can leave an unused file. Only a
-   * separate step can post, which needs the note.
+   * Take the note last, with the credentials open. An interruption from
+   * then on leaves the outcome uncertain, even if the request never
+   * went out. Only a definite refusal lets the run ask again. The
+   * adapter can report one as a wait or a fallback with no new published
+   * parts, or ask to retry or renew the credentials. Even the second
+   * call within withCredentials gets a fresh mark.
    */
   const sendingOnce = (provider: Provider): Provider =>
     provider.repeatsSafely
@@ -715,42 +720,39 @@ export async function deliver(
       : {
           ...provider,
           async publishStep(request) {
+            // Uploads and status checks may be repeated without a note.
             if (provider.stepRepeatsSafely?.(request)) {
               return provider.publishStep(request);
             }
-            const { name, mark } = running;
-            const begun = await asked(async () => {
-              // A call that fails may have noted the step all the same,
-              // with only its answer lost, as when a deploy takes the
-              // workspace away under it. So it is repeated with the same
-              // mark, which the workspace then hands back as this run's
-              // own. Only a step that gives up is run again by the
-              // platform, with a mark of its own.
-              for (let tries = 0; ; tries++) {
-                try {
-                  return await stepBegins(
-                    env.WORKSPACE,
-                    workspace,
-                    run,
-                    mark,
-                    `${runId}/begins/${name}`,
-                  );
-                } catch (error) {
-                  const wait = beginsWaitsMs[tries];
-                  if (wait === undefined) throw error;
-                  await pause(wait);
-                }
-              }
-            });
-            // Not under way any more: ended otherwise.
+            const mark = crypto.randomUUID();
+            const begun = await asked(() =>
+              note(() =>
+                stepBegins(env.WORKSPACE, workspace, run, mark, publishKey),
+              ),
+            );
             if (!begun.ok) throw superseded();
-            // The mark of another run of the step, or none: the delivery
-            // is so old that the note of a run before this one may be
-            // gone. Either way a request of this step may have gone out.
             if (begun.by !== mark) {
               throw new Ended({ kind: "uncertain", message: cutOffMessage });
             }
-            return provider.publishStep(request);
+            let progress: PublishProgress;
+            try {
+              progress = await provider.publishStep(request);
+            } catch (error) {
+              if (
+                error instanceof ProviderError &&
+                (error.kind === "retry" || error.kind === "refresh")
+              ) {
+                await reportRefusal(mark);
+              }
+              throw error;
+            }
+            if (
+              !progress.done &&
+              progress.parts.length === (request.progress?.parts.length ?? 0)
+            ) {
+              await reportRefusal(mark);
+            }
+            return progress;
           },
         };
 
@@ -1099,6 +1101,7 @@ export async function deliver(
         // What names the delivery to the network, the same in every
         // attempt.
         key: targetId,
+        attempt,
         // Whether an attempt before this one ended without anybody
         // knowing what became of what it sent, as the workspace has it.
         // Not every attempt before this one did: one that a network

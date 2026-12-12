@@ -128,11 +128,9 @@ export type Refusal = { code: RejectionCode; message: string };
 export type MutationOutcome = { ok: true } | ({ ok: false } & Refusal);
 
 /**
- * What `stepBegins` answers: `by` is the mark of the run of the step that
- * was noted first, which is the caller's own unless a run of the same
- * step came before it. It is null where nobody can tell any more whether
- * one did: the delivery is so old that a note of it may have been cleared
- * away. Refused if the delivery is not under way.
+ * The mark of the outstanding request to publish. A null mark means
+ * that a request may have gone out under an older key, or that its note
+ * may have expired. Refused if the delivery is not under way.
  */
 export type StepBegun =
   | { ok: true; by: string | null }
@@ -1276,8 +1274,7 @@ export class WorkspaceStore {
   }
 
   /**
-   * Takes note that a step of the delivery `run` is about to be run, and
-   * returns the mark of the run of that step that was noted first.
+   * Takes note that the delivery is about to ask a network to publish.
    *
    * Only for a channel of a network whose adapter cannot run a step again
    * safely, which is one that has `repeatsSafely` of the contract as
@@ -1287,15 +1284,10 @@ export class WorkspaceStore {
    * and nothing but a note that outlasts the step can tell: what a step
    * returns is recorded only when it has returned.
    *
-   * `key` names the step, the same for every run of it, and `mark` is a
-   * value that the run of the step has made up for itself. The first run
-   * to get here has its mark kept under the key, and every run is
-   * answered with the mark that is kept: a run that is handed another
-   * mark than its own is a second run of a step that began before, and
-   * does not send. A run whose call is repeated, because its answer was
-   * lost, is handed its own mark again: that is what `once` does for a
-   * key, and why the step of the workflow repeats a call that failed with
-   * the mark that it has.
+   * The workflow uses one key for the whole run, even across a restart.
+   * Each request makes up a mark. Only the first gets its own mark back,
+   * also when it repeats the call because its answer was lost. After a
+   * definite refusal, `stepRefused` lets the next request take its place.
    *
    * A note is kept for as long as every call with a key, `keyLifetimeMs`,
    * and a delivery can go on for longer: a run that is paused stays, and
@@ -1331,9 +1323,35 @@ export class WorkspaceStore {
           message: "This delivery is not under way",
         };
       }
-      const noteMayBeGone = now - target.startedAt >= stepNoteLifetimeMs;
-      return { ok: true, by: noteMayBeGone ? null : mark };
+      if (now - target.startedAt >= stepNoteLifetimeMs) {
+        return { ok: true, by: null };
+      }
+      // Older Workers noted each step under …/begins/publish-N, also
+      // with -try-M. They never cleared a note after a refusal, so none
+      // can be ruled out. The range ends at "." just after "-" in SQLite.
+      const previous = this.db
+        .select({ key: keyedCalls.key })
+        .from(keyedCalls)
+        .where(
+          and(gte(keyedCalls.key, `${key}-`), lt(keyedCalls.key, `${key}.`)),
+        )
+        .limit(1)
+        .get();
+      return { ok: true, by: previous ? null : mark };
     });
+  }
+
+  /** A late or repeated report cannot clear the note of a later request. */
+  stepRefused(mark: string, key: string): void {
+    this.db
+      .delete(keyedCalls)
+      .where(
+        and(
+          eq(keyedCalls.key, key),
+          sql`json_extract(${keyedCalls.outcome}, '$.by') = ${mark}`,
+        ),
+      )
+      .run();
   }
 
   /**

@@ -456,9 +456,8 @@ export function workspaceObject(
     }
 
     /**
-     * Takes note that a step of the delivery `run` is about to be run,
-     * under `key`, and returns the mark of the run of that step that was
-     * noted first: `stepBegins` of the store. Returns nothing if
+     * Takes note that the delivery is about to ask a network to publish,
+     * and returns the mark of the outstanding request. Returns nothing if
      * `workspace` is not the one that the object holds.
      */
     stepBegins(
@@ -476,6 +475,22 @@ export function workspaceObject(
         now().getTime(),
         callKeySchema.parse(key),
       );
+    }
+
+    /** Reports that the network definitely refused this request to post. */
+    stepRefused(
+      workspace: WorkspaceIdentity,
+      mark: string,
+      key: string,
+    ): boolean {
+      if (!this.#store.bind(workspaceIdentitySchema.parse(workspace))) {
+        return false;
+      }
+      this.#store.stepRefused(
+        callKeySchema.parse(mark),
+        callKeySchema.parse(key),
+      );
+      return true;
     }
 
     /**

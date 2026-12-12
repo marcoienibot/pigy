@@ -37,7 +37,7 @@ import type {
  * `disconnectChannel`, `channelAccess`, `callWorkspaceApi`,
  * `publishRecordOf` and `reviewFreezeOf`, and what the publishing
  * workflow asks and reports: `deliveryOf`, `aboutToSend`, `stepBegins`,
- * `recordProgress`, `endDelivery` and `renewChannelAccess`.
+ * `stepRefused`, `recordProgress`, `endDelivery` and `renewChannelAccess`.
  */
 
 /**
@@ -252,8 +252,8 @@ export async function aboutToSend(
 /**
  * Tells `workspace` that a step of the delivery `run` is about to be run,
  * for an adapter whose steps cannot be run again safely. `key` names the
- * step and `mark` this run of it. The answer has the mark of the run that
- * was noted first under the key: a run that is handed another than its
+ * run and `mark` the request. The answer has the mark of the outstanding
+ * request under the key: a caller that is handed another than its
  * own must not send. It is refused with `not_current` if the delivery is
  * not under way any more. See `stepBegins` of the store.
  */
@@ -269,6 +269,19 @@ export async function stepBegins(
     .stepBegins(workspace, run, mark, key);
   if (!begun) throw foreign(workspace);
   return begun;
+}
+
+/** Lets the run post again after the network definitely refused the request. */
+export async function stepRefused(
+  namespace: Bindings["WORKSPACE"],
+  workspace: WorkspaceIdentity,
+  mark: string,
+  key: string,
+): Promise<void> {
+  const noted = await namespace
+    .getByName(workspace.id)
+    .stepRefused(workspace, mark, key);
+  if (!noted) throw foreign(workspace);
 }
 
 /**

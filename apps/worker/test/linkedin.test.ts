@@ -2,10 +2,12 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { connectErrorSchema, type Fetch, sandboxFeedSchema } from "@pigy/core";
 import { videoFile } from "@pigy/core/test-images";
+import { ProviderError } from "@pigy/providers";
 import { slowProcessingMs } from "@pigy/simulators/linkedin";
 import { feed, type SimToken } from "@pigy/simulators/world";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { sandboxLinkedInClient } from "../src/network/linkedin-client.ts";
+import { providerOf } from "../src/network/providers.ts";
 import { cutOffMessage, lostTrackMessage } from "../src/publish/delivery.ts";
 import { beginsWaitsMs } from "../src/publish/workflow.ts";
 import { keyLifetimeMs, WorkspaceStore } from "../src/workspace/store.ts";
@@ -26,7 +28,7 @@ import {
   storedAccess,
   worldEntries,
 } from "./channels.ts";
-import { clock } from "./clock.ts";
+import { clock, deployment } from "./clock.ts";
 import { adminEmail, expectErrors, setup, signedIn, urlOf } from "./helpers.ts";
 import { attach, gpsText, holds, photo, upload } from "./media.ts";
 import {
@@ -37,6 +39,7 @@ import {
   publishedOf,
   publishTo,
   retry,
+  runIdOf,
   runOf,
   started,
   storedProgress,
@@ -1094,10 +1097,9 @@ describe("a LinkedIn video", () => {
 
 describe("a step that asks LinkedIn to publish and is cut off", () => {
   /**
-   * For `interceptNetwork`: lets a request to publish through to LinkedIn,
-   * which carries it out, and keeps its answer from coming back while
-   * `held.closed`. That is a step whose request went out and that then
-   * gets no further: its time runs out, or the Worker goes away under it.
+   * Holds the first successful post's answer while `held.closed`, as when
+   * the Worker goes away before recording it. Let later requests through
+   * so a second post fails the assertion on the count without timing out.
    *
    * The test and the request look at `held` on timers of their own, and
    * neither wakes the other: see `gate` of publishing.ts.
@@ -1108,8 +1110,11 @@ describe("a step that asks LinkedIn to publish and is cut off", () => {
       (network: Fetch): Fetch =>
       async (input, init) => {
         const response = await network(input, init);
-        if (`${init?.method ?? "GET"} ${urlOf(input)}` === postRequest) {
-          held.arrived++;
+        if (
+          `${init?.method ?? "GET"} ${urlOf(input)}` === postRequest &&
+          response.ok &&
+          ++held.arrived === 1
+        ) {
           while (held.closed) {
             await new Promise((resolve) => setTimeout(resolve, 5));
           }
@@ -1118,6 +1123,160 @@ describe("a step that asks LinkedIn to publish and is cut off", () => {
       };
     return { held, intercept };
   }
+
+  it.each([
+    ["video", "this Worker"],
+    ["image", "this Worker"],
+    ["image", "an older Worker"],
+  ])(
+    "does not post again when a restart skips the %s upload recorded by %s",
+    async (kind, version) => {
+      const { held, intercept } = answersHeld();
+      const context = await withChannel("live", {
+        interceptNetwork: intercept,
+      });
+      onTestFinished(() => {
+        held.closed = false;
+      });
+      const { client, workspace, browser, channel } = context;
+      const draft = await writeDraft(client, workspace, "A pier");
+      const file = await upload(
+        browser,
+        client,
+        workspace,
+        kind === "video"
+          ? videoFile({ frames: 90, frameBytes: 1024 })
+          : await photo(320, 240),
+      );
+      await attach(client, draft.partIds[0] ?? "", file.id);
+      const [targetId = ""] = await publishTo(client, draft.postId, channel);
+      await vi.waitFor(() => expect(held.arrived).toBe(1), patience);
+      expect(await context.posted()).toHaveLength(1);
+      if (version === "an older Worker") {
+        // The only note left by a run from before the deploy, when the
+        // second try at publishing after an upload was a key of its own.
+        const runId = await runIdOf(workspace, targetId);
+        await runInDurableObject(objectOf(workspace), (_, state) => {
+          state.storage.sql
+            .exec(
+              "update keyed_call set key = ? where key = ? returning key",
+              `${runId}/begins/publish-2-try-2`,
+              `${runId}/begins/publish`,
+            )
+            .one();
+        });
+      }
+
+      // LinkedIn would take a duplicate by now. The upload is recorded,
+      // so the step that posts is now publish-1 on the same run.
+      client.disconnect();
+      context.test.advance(60 * 60 * 1000);
+      await client.connect(browser, workspace);
+      using run = await runOf(workspace, targetId);
+      await run.restart();
+      await ended(client, draft.postId);
+      expect(context.asked()).toBe(1);
+      expect(await context.posted()).toHaveLength(1);
+      expect(targetOf(client, targetId)).toMatchObject({
+        status: "uncertain",
+        error: cutOffMessage,
+      });
+    },
+  );
+
+  it("keeps the note of the post without a thumbnail when a refusal of the thumbnail is reported again", async () => {
+    const { held, intercept } = answersHeld();
+    const context = await withChannel("live", {
+      interceptNetwork: (network) => {
+        const send = intercept(network);
+        return async (input, init) => {
+          if (
+            urlOf(input).endsWith("/rest/posts") &&
+            String(init?.body).includes('"thumbnail"')
+          ) {
+            return Response.json(
+              { message: "Invalid article" },
+              { status: 422 },
+            );
+          }
+          return send(input, init);
+        };
+      },
+    });
+    const reported = vi.spyOn(WorkspaceStore.prototype, "stepRefused");
+    onTestFinished(() => {
+      held.closed = false;
+      reported.mockRestore();
+    });
+    const { draft, targetId } = await publish(
+      context,
+      "https://blog.example.test/first-post",
+    );
+    await vi.waitFor(() => expect(held.arrived).toBe(1), patience);
+    // The fallback went through. A late copy of the first call must
+    // leave its note in place, or the restart would ask a third time.
+    expect(context.asked()).toBe(2);
+    const [first] = reported.mock.calls;
+    if (!first) throw new Error("LinkedIn was never asked with a thumbnail");
+    await objectOf(context.workspace).stepRefused(
+      await identityOf(context.test, context.workspace),
+      ...first,
+    );
+    using run = await runOf(context.workspace, targetId);
+    await run.restart();
+    await ended(context.client, draft.postId);
+    expect(context.asked()).toBe(2);
+    expect(targetOf(context.client, targetId).status).toBe("uncertain");
+  });
+
+  it("renews access and waits to retry even when every answer to the refusal reports is lost", async () => {
+    const context = await withChannel("live");
+    const errors = expectErrors();
+    // A provider that needs a refresh within a step and then a new try
+    // after a wait. Both refusals are definite.
+    let refreshed = false;
+    let waited = false;
+    deployment.providerOf = (...args) => {
+      const { reach, provider } = providerOf(...args);
+      return {
+        reach,
+        provider: {
+          ...provider,
+          async refresh(credentials) {
+            refreshed = true;
+            return { credentials, refreshAt: null, expiresAt: null };
+          },
+          async publishStep(request) {
+            if (!refreshed) throw new ProviderError("refresh", "Expired");
+            if (!waited) {
+              waited = true;
+              throw new ProviderError("retry", "Busy");
+            }
+            return provider.publishStep(request);
+          },
+        },
+      };
+    };
+    const original = WorkspaceStore.prototype.stepRefused;
+    const reported = vi
+      .spyOn(WorkspaceStore.prototype, "stepRefused")
+      .mockImplementation(function (this: WorkspaceStore, ...args) {
+        original.apply(this, args);
+        throw new Error("The answer was lost");
+      });
+    onTestFinished(() => reported.mockRestore());
+    const { target } = await delivered(context, "Again");
+    expect(target.status).toBe("sent");
+    expect(context.asked()).toBe(1);
+    expect(await waitsOf(context.workspace, target.id)).toEqual({
+      "publish-1-wait-1": 60,
+    });
+    // The report repeats with the same mark. The call with renewed
+    // credentials has its own, though it runs in the same step.
+    expect(errors).toHaveBeenCalledTimes(2);
+    expect(reported).toHaveBeenCalledTimes(2 * (beginsWaitsMs.length + 1));
+    expect(new Set(reported.mock.calls.map(([mark]) => mark)).size).toBe(2);
+  });
 
   it("does not shift the post past its note if a restarted run discovers a picture", async () => {
     const { held, intercept } = answersHeld();
