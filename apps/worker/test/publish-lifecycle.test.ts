@@ -439,16 +439,18 @@ it("refuses to delete a post while it is being sent, and deletes it afterwards",
 
   // Deleted now, the post would go out all the same, and nothing in pigy
   // would know of it.
-  expect((await client.patch()).rejected).toMatchObject([{ code: "sending" }]);
+  expect(await client.confirmed()).toMatchObject([{ code: "sending" }]);
   held.open();
   expect(await ended(client, draft.postId)).toMatchObject({ status: "sent" });
   expect(posts()).toHaveLength(1);
 
+  // The next patch may bring the first stats of the post. Wait for
+  // the server to confirm the deletion before checking the copy.
   client.mutate("post.delete", { id: draft.postId });
 
   // Gone from pigy with everything that belonged to it. What is on the
   // network stays there.
-  expect((await client.patch()).rejected).toEqual([]);
+  expect(await client.confirmed()).toEqual([]);
   expect(client.copy).toMatchObject({
     post: [],
     post_part: [],
