@@ -3,11 +3,14 @@ import { env } from "cloudflare:workers";
 import {
   type Environment,
   maxSlots,
+  maxWorldVideoBytes,
+  memoryBytes,
   requeues,
   type SandboxPost,
   sandboxFeedSchema,
   sandboxLink,
   sandboxMastodonDomain,
+  scanVideo,
 } from "@pigy/core";
 import {
   apiChannelListSchema,
@@ -21,10 +24,11 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
 import { describe, expect, it } from "vitest";
 import { postsPage } from "../src/workspace/api.ts";
 import { farthestLookMs } from "../src/workspace/object.ts";
+import { mutateWorkspace } from "../src/workspace/workspaces.ts";
 import { type ApiClient, apiClient, makeKey, startedApi } from "./api.ts";
 import { connectInSandbox, connectLinkedInInSandbox } from "./channels.ts";
 import { type Browser, realMastodonDomain, type TestSetup } from "./helpers.ts";
-import { attach, upload } from "./media.ts";
+import { attach, createMedia, upload } from "./media.ts";
 import { connectAccount, gate, postStatus, writeDraft } from "./publishing.ts";
 import { identityOf, newId, objectOf, SyncClient } from "./sync-client.ts";
 
@@ -338,6 +342,50 @@ it("shares an editor draft with a video and no text by changing only the mode", 
   expect(accounts.flatMap(({ posts }) => posts)).toMatchObject([
     { text: "", video: { alt: "A ferry" } },
   ]);
+});
+
+it("checks a scheduled video against the sandbox limit on a channel connected before video", async () => {
+  const { test, browser, workspace, channel, api } = await ready("sandbox");
+  const identity = await identityOf(test, workspace);
+  const client = new SyncClient();
+  await client.connect(browser, workspace);
+  const limits = client.table("channel")[0]?.limits;
+  if (!limits?.media) throw new Error("Missing limits");
+  const { video: _, ...media } = limits.media;
+  expect(
+    await mutateWorkspace(env.WORKSPACE, identity, "channel.setLimits", {
+      id: channel,
+      limits: { ...limits, media },
+    }),
+  ).toEqual({ ok: true });
+
+  const { postId, partIds } = await writeDraft(client, workspace, "A ferry");
+  const file = videoFile();
+  const { facts } = await scanVideo(memoryBytes(file));
+  const size = maxWorldVideoBytes + 1;
+  const id = await createMedia(client, file, { size });
+  expect(
+    await mutateWorkspace(env.WORKSPACE, identity, "media.ready", {
+      ...facts,
+      id,
+      size,
+    }),
+  ).toEqual({ ok: true });
+  await attach(client, partIds[0] ?? "", id);
+  const answer = await api.refused(
+    `/posts/${postId}`,
+    {
+      method: "PATCH",
+      json: {
+        channelIds: [channel],
+        mode: "customScheduled",
+        dueAt: new Date(test.clock.time.getTime() + hour).toISOString(),
+      },
+    },
+    400,
+  );
+  expect(answer.message).toContain("Mastodon takes 24 MB at most");
+  expect((await api.post(postId)).status).toBe("draft");
 });
 
 it("publishes a post of the API with the card of its link, as a post of the app", async () => {

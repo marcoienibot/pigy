@@ -5,6 +5,8 @@ import {
   chunksOf,
   type ImageFacts,
   ImageRefused,
+  imageHeaderBytes,
+  imageTypeOf,
   imageTypes,
   inReadingOrder,
   isVideoType,
@@ -315,9 +317,17 @@ const notAnImage =
 async function readImage(
   file: Blob,
 ): Promise<{ facts: ImageFacts } | { refused: string }> {
-  // Larger than any image: a video, if anything.
-  if (file.size > maxImageBytes) return { refused: notAnImage };
   try {
+    if (file.size > maxImageBytes) {
+      // A video can be much larger. Read just enough to recognise an
+      // image before giving its size limit, regardless of the file name.
+      const head = await file.slice(0, imageHeaderBytes).arrayBuffer();
+      return {
+        refused: imageTypeOf(new Uint8Array(head))
+          ? `is larger than ${maxImageBytes / 1024 / 1024} MB, which is the most that pigy takes of an image`
+          : notAnImage,
+      };
+    }
     return { facts: await scanImage(chunksOf(file.stream())) };
   } catch (error) {
     // The browser could not read it: the file was moved or changed on

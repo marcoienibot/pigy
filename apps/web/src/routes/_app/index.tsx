@@ -734,7 +734,15 @@ function Editor({
     () => contentImagesOf(partImages),
     [partImages],
   );
-  const composer = compose(draft.parts, channels, chosen, own, contentImages);
+  const { workspace } = Route.useRouteContext();
+  const composer = compose(
+    draft.parts,
+    channels,
+    chosen,
+    own,
+    contentImages,
+    workspace.environment,
+  );
 
   // The account whose own text is shown. One that has none, or no longer,
   // because the text was dropped or the account left out, here or on

@@ -15,6 +15,7 @@ import {
   partsFor,
   type RejectionCode,
   type Row,
+  sandboxLimits,
   settingsId,
   uuidv7,
   validateContent,
@@ -43,7 +44,7 @@ import {
 import { and, desc, eq, exists, isNull, ne, sql } from "drizzle-orm";
 import type { DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
 import { contentFor } from "./content.ts";
-import { media, posts, postTargets } from "./schema.ts";
+import { media, posts, postTargets, workspaceRecord } from "./schema.ts";
 import { findRows, readRow, readRows } from "./synced.ts";
 
 /**
@@ -657,6 +658,10 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
         "channelIds",
       );
     }
+    const workspace = db
+      .select({ environment: workspaceRecord.environment })
+      .from(workspaceRecord)
+      .get();
     const parts = findRows(db, "post_part", "postId", postId);
     for (const target of targets) {
       const channel = readRow(db, "channel", target.channelId);
@@ -683,6 +688,12 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
         ({ text, media, video }) =>
           text.trim() === "" && !media?.length && !video,
       );
+      // Older channels have no saved video limits. Use the same
+      // sandbox cap as the editor even before the next refresh.
+      const limits =
+        channel.limits && workspace?.environment === "sandbox"
+          ? sandboxLimits(channel.limits)
+          : channel.limits;
       const issue =
         empty >= 0
           ? {
@@ -692,7 +703,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
                   ? "The post has no text."
                   : `Part ${empty + 1} has no text.`,
             }
-          : channel.limits && validateContent(channel.limits, content)[0];
+          : limits && validateContent(limits, content)[0];
       if (issue) {
         const field = fieldOf(issue.part);
         throw new ApiRefusal(

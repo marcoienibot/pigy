@@ -1142,6 +1142,26 @@ async function walkWebp(
   return { type: "image/webp", ...canvas, animated };
 }
 
+/** The prefix that identifies any of the four image formats. */
+export const imageHeaderBytes = 12;
+
+/** Identifies the format only. Always scan the file before accepting it. */
+export function imageTypeOf(head: Uint8Array): ImageType | undefined {
+  if (head.length < imageHeaderBytes) return;
+  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff)
+    return "image/jpeg";
+  if (
+    head[0] === 0x89 &&
+    ascii(head, 1, 3) === "PNG" &&
+    u32be(head, 4) === 0x0d0a1a0a
+  )
+    return "image/png";
+  if (startsWith(head, "GIF87a") || startsWith(head, "GIF89a"))
+    return "image/gif";
+  if (startsWith(head, "RIFF") && ascii(head, 8, 4) === "WEBP")
+    return "image/webp";
+}
+
 async function walkImage(
   source: AsyncIterable<Uint8Array>,
   emit: Emit | undefined,
@@ -1151,7 +1171,7 @@ async function walkImage(
   try {
     let head: Uint8Array;
     try {
-      head = await walk.take(12);
+      head = await walk.take(imageHeaderBytes);
     } catch (error) {
       // Too short to be any of them.
       if (error instanceof ImageRefused && error.code === "damaged") {
@@ -1160,24 +1180,25 @@ async function walkImage(
       throw error;
     }
     let found: Found;
-    if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) {
-      // The start and the first marker. What was read beyond them is
-      // read again as the first segment.
-      walk.unread(head.subarray(4));
-      found = await walkJpeg(walk, head);
-    } else if (
-      head[0] === 0x89 &&
-      ascii(head, 1, 3) === "PNG" &&
-      u32be(head, 4) === 0x0d0a1a0a
-    ) {
-      walk.unread(head.subarray(8));
-      found = await walkPng(walk, head.slice(0, 8));
-    } else if (startsWith(head, "GIF87a") || startsWith(head, "GIF89a")) {
-      found = await walkGif(walk, head);
-    } else if (startsWith(head, "RIFF") && ascii(head, 8, 4) === "WEBP") {
-      found = await walkWebp(walk, head, copySize);
-    } else {
-      throw notAnImage();
+    switch (imageTypeOf(head)) {
+      case "image/jpeg":
+        // The start and the first marker. What was read beyond them is
+        // read again as the first segment.
+        walk.unread(head.subarray(4));
+        found = await walkJpeg(walk, head);
+        break;
+      case "image/png":
+        walk.unread(head.subarray(8));
+        found = await walkPng(walk, head.slice(0, 8));
+        break;
+      case "image/gif":
+        found = await walkGif(walk, head);
+        break;
+      case "image/webp":
+        found = await walkWebp(walk, head, copySize);
+        break;
+      default:
+        throw notAnImage();
     }
     await walk.flush();
     return { ...found, size: walk.written };

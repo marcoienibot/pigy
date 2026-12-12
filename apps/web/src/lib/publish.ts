@@ -2,10 +2,12 @@ import {
   type ContentImage,
   type ContentVideo,
   countCharacters,
+  type Environment,
   inReadingOrder,
   joinLinkedInParts,
   type Limits,
   type Row,
+  sandboxLimits,
   type Tables,
   utf8Length,
   validateContent,
@@ -187,12 +189,19 @@ export function compose(
   own: ReadonlyMap<string, readonly Text[]> = noOwnTexts,
   /** The images or the video of the parts that have some, by the ID of the part. */
   images: ContentImages = noImages,
+  environment: Environment = "live",
 ): Composer {
   const imagesOf = ({ id }: Text) => (id && images.get(id)) || [];
   // A part with an image needs no text.
   const isEmpty = (part: Text) =>
     part.text.trim() === "" && imagesOf(part).length === 0;
-  const choices = channels.map((channel): Choice => {
+  const choices = channels.map((stored): Choice => {
+    // A channel connected before video uploads has no saved video
+    // limits. The sandbox cap applies even before its next refresh.
+    const channel =
+      environment === "sandbox" && stored.limits
+        ? { ...stored, limits: sandboxLimits(stored.limits) }
+        : stored;
     const isChosen = chosen.has(channel.id);
     const written = isChosen ? own.get(channel.id) : undefined;
     const gets = written ?? parts;

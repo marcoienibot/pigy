@@ -2,7 +2,9 @@ import {
   defaultVideoLimits,
   limitsSchema,
   type MutatorName,
+  maxImageBytes,
   maxImagesPerPart,
+  maxWorldVideoBytes,
 } from "@pigy/core";
 import { jpegFile, pngFile, videoFile } from "@pigy/core/test-images";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -281,6 +283,15 @@ describe("attaching files", () => {
     });
   });
 
+  it("explains the image size limit even if the file is named like a video", async () => {
+    const png = file(await pngFile(40, 30), "large.mp4");
+    const large = new Blob([png, new Uint8Array(maxImageBytes)]);
+    expect(await readFile(large)).toEqual({
+      refused:
+        "is larger than 20 MB, which is the most that pigy takes of an image",
+    });
+  });
+
   it("makes the row of each image with what the device read, puts it into the part, and says which files it did not take", async () => {
     const made: [MutatorName, Record<string, unknown>][] = [];
     const refusals = await attachFiles(
@@ -514,6 +525,25 @@ describe("videos", () => {
     expect(refusals).toEqual([
       "clip.mp4 was not added: a part with images has no video. Put the video into a part of its own.",
     ]);
+  });
+
+  it("applies the sandbox video limit to a channel from before video uploads", () => {
+    const text = part(post().id);
+    const mastodon = channel({ limits: mastodonLimits });
+    const video = aVideo({ size: maxWorldVideoBytes + 1 });
+    const forWorkspace = (environment: "sandbox" | "live") =>
+      compose(
+        [text],
+        [mastodon],
+        new Set([mastodon.id]),
+        undefined,
+        contentImagesOf(new Map([[text.id, [video]]])),
+        environment,
+      );
+    expect(forWorkspace("live").blocked).toBeNull();
+    expect(forWorkspace("sandbox").choices[0]?.refuses[0]).toContain(
+      "Mastodon takes 24 MB at most",
+    );
   });
 
   it("judges the video of a part by what each account takes of a video, and by whether it is there", () => {
