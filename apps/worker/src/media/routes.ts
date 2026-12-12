@@ -17,7 +17,6 @@ import { requireUser } from "../auth/guards.ts";
 import type { AppDependencies, AppEnv } from "../env.ts";
 import { routeOf } from "../errors.ts";
 import { log } from "../log.ts";
-import { imagePolicy } from "../security-headers.ts";
 import type { MediaUpload, WorkspaceIdentity } from "../workspace/store.ts";
 import {
   beginUpload,
@@ -28,7 +27,8 @@ import {
 } from "../workspace/workspaces.ts";
 import { forgetUpload, takeIn } from "./intake.ts";
 import { mediaKeys } from "./keys.ts";
-import { linkedImage, mediaLinkPath, mediaLinksWith } from "./links.ts";
+import { linkedMedia, mediaLinkPath, mediaLinksWith } from "./links.ts";
+import { imageHeaders, mediaResponse } from "./serve.ts";
 import { imagesTransformer } from "./transform.ts";
 import { countUploads } from "./uses.ts";
 
@@ -47,58 +47,6 @@ import { countUploads } from "./uses.ts";
  * signed and that expires, to a network that fetches the images of a
  * post, links.ts. The bucket has no address of its own.
  */
-
-/**
- * The headers that every image and every video is served with. `name` is
- * what a browser that saves it calls the file.
- */
-function imageHeaders(file: R2Object, name: string): Headers {
-  const type = file.httpMetadata?.contentType ?? "application/octet-stream";
-  const extension =
-    type === "video/quicktime" ? "mov" : type.slice(type.indexOf("/") + 1);
-  return new Headers({
-    // What the server found in the bytes when it took the image in, and
-    // nothing that a browser may make something else of.
-    "Content-Type": type,
-    "X-Content-Type-Options": "nosniff",
-    // Shown where a page of pigy puts it, as a picture, and saved by a
-    // browser that is sent to the address itself: never a page.
-    "Content-Disposition": `attachment; filename="${name}.${extension}"`,
-    "Content-Security-Policy": imagePolicy,
-    "Cross-Origin-Resource-Policy": "same-origin",
-    "Content-Length": String(file.size),
-    "Cache-Control": "no-store",
-  });
-}
-
-/**
- * The bytes that a request asks for of a file of `size` bytes with its
- * `Range` header: one range of bytes, as a `<video>` asks, or null for
- * the whole file, which is also the answer to a header that this does not
- * read, as one of several ranges. "unsatisfiable" for a range that begins
- * beyond the end. RFC 9110, section 14.
- */
-export function rangeOf(
-  header: string | undefined,
-  size: number,
-): { offset: number; length: number } | "unsatisfiable" | null {
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? "");
-  if (!match) return null;
-  const [, first = "", last = ""] = match;
-  if (first === "" && last === "") return null;
-  if (first === "") {
-    // The last bytes of the file.
-    const suffix = Number(last);
-    if (suffix === 0) return "unsatisfiable";
-    const length = Math.min(suffix, size);
-    return { offset: size - length, length };
-  }
-  const offset = Number(first);
-  if (offset >= size) return "unsatisfiable";
-  const end = last === "" ? size - 1 : Math.min(Number(last), size - 1);
-  if (end < offset) return null;
-  return { offset, length: end - offset + 1 };
-}
 
 export function mediaRoutes(dependencies: AppDependencies): Hono<AppEnv> {
   const { now, developmentCredentialKeys } = dependencies;
@@ -379,43 +327,19 @@ export function mediaRoutes(dependencies: AppDependencies): Hono<AppEnv> {
           headers: imageHeaders(file, "image"),
         });
       }
-      // In ranges where it is asked for so, which is how a `<video>`
-      // plays a file that it does not fetch whole: the page plays a video
-      // from this address, with the cookie of the session, and holds no
-      // more of it than the browser asks for. An image is served the same
-      // way, and is fetched whole by the page.
-      const found = await c.env.MEDIA.head(keys.original);
-      if (!found) {
-        throw new HTTPException(404, { message: "There is no such image" });
-      }
-      const name = found.httpMetadata?.contentType?.startsWith("video/")
-        ? "video"
-        : "image";
-      const range = rangeOf(c.req.header("Range"), found.size);
-      if (range === "unsatisfiable") {
-        const headers = imageHeaders(found, name);
-        headers.delete("Content-Length");
-        headers.set("Content-Range", `bytes */${found.size}`);
-        return new Response(null, { status: 416, headers });
-      }
-      const file = await c.env.MEDIA.get(keys.original, range ? { range } : {});
-      if (!file) {
-        throw new HTTPException(404, { message: "There is no such image" });
-      }
-      const headers = imageHeaders(file, name);
-      headers.set("Accept-Ranges", "bytes");
-      if (!range) return new Response(file.body, { headers });
-      headers.set("Content-Length", String(range.length));
-      headers.set(
-        "Content-Range",
-        `bytes ${range.offset}-${range.offset + range.length - 1}/${file.size}`,
+      const response = await mediaResponse(
+        c.env.MEDIA,
+        keys.original,
+        c.req.header("Range"),
       );
-      return new Response(file.body, { status: 206, headers });
+      if (!response)
+        throw new HTTPException(404, { message: "There is no such image" });
+      return response;
     },
   );
 
-  // For a network that fetches an image of a post: no session, and the
-  // one image that the link was signed for. Whatever is wrong with a
+  // For a network that fetches a file of a post: no session, and the
+  // one file that the link was signed for. Whatever is wrong with a
   // link, the answer is the same.
   app.get(`${mediaLinkPath.slice("/api".length)}/*`, async (c) => {
     const url = new URL(c.req.url);
@@ -423,14 +347,13 @@ export function mediaRoutes(dependencies: AppDependencies): Hono<AppEnv> {
       c.env,
       isLocal(url.origin) ? developmentCredentialKeys : undefined,
     );
-    const file = await linkedImage(c.env.MEDIA, links, url, now());
-    if (!file) {
+    const response = await linkedMedia(c.env.MEDIA, links, url, now(), {
+      range: c.req.header("Range"),
+    });
+    if (!response) {
       throw new HTTPException(404, { message: "There is nothing here" });
     }
-    const headers = imageHeaders(file, "image");
-    // Fetched by a network, from another origin.
-    headers.delete("Cross-Origin-Resource-Policy");
-    return new Response(file.body, { headers });
+    return response;
   });
 
   return app;

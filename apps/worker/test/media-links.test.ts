@@ -1,10 +1,10 @@
 import { env } from "cloudflare:workers";
 import { fromBase64Url, toBase64Url } from "@pigy/core";
-import { pngFile } from "@pigy/core/test-images";
+import { pngFile, videoFile } from "@pigy/core/test-images";
 import { expect, test } from "vitest";
 import { contentImageId, mediaKeys } from "../src/media/keys.ts";
 import {
-  linkedImage,
+  linkedMedia,
   mediaLinkLifetimeMs,
   mediaLinkPath,
   mediaLinks,
@@ -173,7 +173,13 @@ test("the app serves an image at its link without a session, and nothing at a li
 test("the world of a sandbox reads a link only to an image of its own workspace", async () => {
   const { links, link, now, file } = await linked();
   const read = async (of?: string) => {
-    const found = await linkedImage(env.MEDIA, links, link, now, of);
+    const found = await linkedMedia(
+      env.MEDIA,
+      links,
+      link,
+      now,
+      of ? { workspaceId: of } : {},
+    );
     return found && new Uint8Array(await found.arrayBuffer());
   };
   // As the route reads it, for whoever has the link, and as the world of
@@ -183,4 +189,40 @@ test("the world of a sandbox reads a link only to an image of its own workspace"
   // The world of another workspace is handed no link of this one's by
   // pigy, and reads nothing at one if it were.
   expect(await read("7c2b1f9e-5d3a-4e8b-9a0c-1f2e3d4c5b6a")).toBeNull();
+});
+
+test("a signed video serves ranges of just its original, until expiry", async () => {
+  const app = setup();
+  const now = app.clock.time;
+  const id = newId();
+  const bytes = videoFile();
+  await env.MEDIA.put(mediaKeys(workspaceId, id).original, bytes, {
+    httpMetadata: { contentType: "video/mp4" },
+  });
+  const links = mediaLinks(credentialKeys);
+  const url = new URL(
+    await links.sign(origin, workspaceId, contentImageId(id, "original"), now),
+  );
+  const path = url.pathname + url.search;
+  const stranger = app.browser();
+  const get = (at = path, range = "bytes=4-11") =>
+    stranger.fetch(at, { headers: { Range: range } });
+  const part = await get();
+  expect(part.status).toBe(206);
+  expect(Object.fromEntries(part.headers)).toMatchObject({
+    "content-type": "video/mp4",
+    "content-range": `bytes 4-11/${bytes.length}`,
+    "accept-ranges": "bytes",
+    "content-length": "8",
+    "cache-control": "no-store",
+  });
+  expect(new Uint8Array(await part.arrayBuffer())).toEqual(bytes.slice(4, 12));
+  expect((await get(path, `bytes=${bytes.length}-`)).status).toBe(416);
+  expect((await get(path.replace(id, newId()))).status).toBe(404);
+  expect((await get(path.replace(workspaceId, newId()))).status).toBe(404);
+  expect(
+    await linkedMedia(env.MEDIA, links, url, now, { workspaceId: newId() }),
+  ).toBeNull();
+  app.advance(mediaLinkLifetimeMs);
+  expect((await get()).status).toBe(404);
 });

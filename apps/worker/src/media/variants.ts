@@ -233,7 +233,7 @@ export function mediaSource(
       if (!links || origin === undefined) {
         throw new ProviderError(
           "fail",
-          "This pigy cannot hand an image to this network: it does not know its own address. Whoever runs it sets APP_URL.",
+          "This pigy cannot hand a file to this network: it does not know its own address. Whoever runs it sets APP_URL.",
         );
       }
       return links.sign(origin, workspaceId, id, now());

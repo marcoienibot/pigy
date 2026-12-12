@@ -1,19 +1,20 @@
 import { fromBase64Url, toBase64Url } from "@pigy/core";
 import type { Bindings } from "../env.ts";
 import { contentImageKey } from "./keys.ts";
+import { mediaResponse } from "./serve.ts";
 
 /**
- * The links at which a network fetches an image of a post from pigy.
- * Threads takes no bytes: it is told an address and fetches the image
+ * The links at which a network fetches an image or video of a post from pigy.
+ * Threads takes no bytes: it is told an address and fetches the file
  * itself, without a session. So pigy serves it at a link that is signed
  * and expires. PLAN.md section 16 has it.
  *
- * A link is a capability: whoever has it gets the image until it
+ * A link is a capability: whoever has it gets the file until it
  * expires. So it is made when a step is about to hand it to the network,
  * and is kept nowhere: not in the progress of a delivery, not in the
- * result of a step, not in a log. It names one file of one image of one
+ * result of a step, not in a log. It names one file of one attachment of one
  * workspace and the time at which it ends, and is signed over exactly
- * those: another image, another file of the image or a later time is
+ * those: another attachment, another file of it or a later time is
  * another signature. Its query holds the time and the signature and
  * nothing else, each of which a provider takes out of a message by
  * itself, as `MediaSource.link` of `@pigy/providers` has it.
@@ -32,10 +33,10 @@ export const mediaLinkLifetimeMs = 15 * 60 * 1000;
 export const mediaLinkPath = "/api/media-links";
 
 /**
- * The address that the links to the images of a sandbox are made with.
+ * The address that the links to the files of a sandbox are made with.
  * No host answers at it: the simulated Threads of the sandbox fetches
  * them from its world, which reads them from the bucket inside the Worker
- * with `linkedImage`, and never from the internet. PLAN.md section 10.
+ * with `linkedMedia`, and never from the internet. PLAN.md section 10.
  */
 export const sandboxMediaOrigin = "https://pigy.invalid";
 
@@ -62,8 +63,8 @@ const signedText = (workspaceId: string, image: string, expires: number) =>
 /** What signs and checks the links of a deployment. */
 export type MediaLinks = {
   /**
-   * A link to the image that `image` names in `workspaceId`, the `id` of
-   * an image of a `PostContent`, at the app at `origin`, good from `now`
+   * A link to the file that `image` names in `workspaceId`, the `id` of
+   * an attachment of a `PostContent`, at the app at `origin`, good from `now`
    * for `mediaLinkLifetimeMs`.
    */
   sign(
@@ -131,19 +132,25 @@ export function mediaLinks(configured: string): MediaLinks {
  * not there, and with `workspaceId` for one of another workspace: all of
  * them alike, so that nothing tells which files exist.
  */
-export async function linkedImage(
+export async function linkedMedia(
   bucket: R2Bucket,
   links: MediaLinks | undefined,
   url: URL,
   now: Date,
-  workspaceId?: string,
-): Promise<R2ObjectBody | null> {
+  {
+    workspaceId,
+    range,
+  }: { workspaceId?: string; range?: string | undefined } = {},
+): Promise<Response | null> {
   const key = await links?.check(url, now);
   if (key === undefined) return null;
   if (workspaceId !== undefined && !key.startsWith(`${workspaceId}/`)) {
     return null;
   }
-  return bucket.get(key);
+  const response = await mediaResponse(bucket, key, range);
+  // A network fetches this file from another origin.
+  response?.headers.delete("Cross-Origin-Resource-Policy");
+  return response;
 }
 
 /**

@@ -38,11 +38,11 @@ import {
 } from "@pigy/simulators/world";
 import type { Bindings } from "../env.ts";
 import {
-  linkedImage,
+  linkedMedia,
   mediaLinksWith,
   sandboxMediaOrigin,
 } from "../media/links.ts";
-import { rangeOf } from "../media/routes.ts";
+import { rangeOf } from "../media/serve.ts";
 import {
   blueskyClientMetadataPath,
   blueskyKeysWithoutRequest,
@@ -411,35 +411,34 @@ export function simWorldObject({
         kv.put(seededLinkedInKey, true);
       }
       const threads = createThreadsSimulator(world, {
-        // What the simulated Threads fetches the image of a container
+        // What the simulated Threads fetches the file of a container
         // from. The only address that it is handed is a link of pigy's
-        // to an image of this sandbox, which the world reads from the
+        // to a file of this sandbox, which the world reads from the
         // bucket as the route that serves the links does, with the same
         // check. Nothing else is fetched, and nothing from the internet:
         // any other address is a host out of reach.
-        web: async (input) => {
-          const url = new URL(input instanceof Request ? input.url : input);
+        web: async (input, init) => {
+          const request = new Request(input, init);
+          const url = new URL(request.url);
           if (url.origin !== sandboxMediaOrigin) {
             throw new TypeError(`The web of a sandbox has no ${url.origin}`);
           }
           const bound = kv.get<{ id: string }>(workspaceKey);
-          const file = bound
-            ? await linkedImage(
+          const response = bound
+            ? await linkedMedia(
                 this.env.MEDIA,
                 mediaLinksWith(this.env, developmentCredentialKeys),
                 url,
                 now(),
-                bound.id,
+                {
+                  workspaceId: bound.id,
+                  range: request.headers.get("Range") ?? undefined,
+                },
               )
             : null;
-          if (!file)
-            return new Response("There is nothing here", { status: 404 });
-          return new Response(await file.arrayBuffer(), {
-            headers: {
-              "Content-Type":
-                file.httpMetadata?.contentType ?? "application/octet-stream",
-            },
-          });
+          return (
+            response ?? new Response("There is nothing here", { status: 404 })
+          );
         },
       });
       if (!kv.get(seededThreadsKey)) {
