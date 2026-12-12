@@ -25,6 +25,7 @@ import {
   type VideoFacts,
   VideoRefused,
   variantFor,
+  videosNotPublishedTo,
   videoTypes,
 } from "@pigy/core";
 import { fetchImage, uploadRequest } from "@/lib/api";
@@ -218,7 +219,9 @@ export function imageNotes(
   // A network that shows the card of a link only if it is sent one is
   // sent the images or the video in its place: a post has one or the
   // other. For LinkedIn the link may be in another part.
+  const video = images.find(isVideo);
   const noCard = limits
+    .filter(({ network }) => !video || !videosNotPublishedTo.includes(network))
     .map(({ network }) => network)
     .filter(
       (network) =>
@@ -226,7 +229,6 @@ export function imageNotes(
         (network === "linkedin" && (hasLink || post.joinedCard)),
     );
   const shows = new Set(noCard).size === 1 ? "shows" : "show";
-  const [video] = images.filter(isVideo);
   if (video) {
     // Nothing is made of a video for a network: what one takes, it takes
     // as it is, and what it does not, it refuses, which `compose` says.
@@ -235,7 +237,7 @@ export function imageNotes(
         "The video has no description. People who use a screen reader hear nothing of it.",
       );
     }
-    if (hasLink && noCard.length > 0) {
+    if (noCard.length > 0) {
       notes.push(
         `${names(noCard)} ${shows} the video and no card for the link: a post has one or the other there.`,
       );

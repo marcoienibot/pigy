@@ -561,6 +561,16 @@ describe("videos", () => {
     expect(alone).toMatchObject({ blocked: null, emptyParts: [] });
   });
 
+  it("does not promise a video in place of a link card on LinkedIn, where the video is refused", () => {
+    const linkedin = limitsSchema.parse({
+      network: "linkedin",
+      maxCharacters: 3000,
+    });
+    expect(imageNotes([aVideo()], [linkedin, blueskyLimits], true)).toEqual([
+      "Bluesky shows the video and no card for the link: a post has one or the other there.",
+    ]);
+  });
+
   it("reminds of a video without a description, and says where the card of a link gives way to it", () => {
     expect(imageNotes([aVideo()], [mastodonLimits], false)).toEqual([]);
     expect(

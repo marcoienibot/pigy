@@ -55,8 +55,9 @@ type Made = {
   forAccounts: readonly Part[];
   /** How many accounts the draft goes to. */
   targets: number;
-  /** How many images its parts have. */
+  /** Attachments across all the parts, including texts for single accounts. */
   images: number;
+  videos: number;
 };
 
 /**
@@ -92,14 +93,15 @@ function draftOf(
   parts: readonly Part[],
   forAccounts: readonly Part[],
   targets: number,
-  /** How many images its parts have, those of every text together. */
   images: number,
+  videos: number,
 ): Draft {
   const before = made.get(post);
   if (
     before &&
     before.targets === targets &&
     before.images === images &&
+    before.videos === videos &&
     same(before.draft.parts, parts) &&
     same(before.forAccounts, forAccounts)
   ) {
@@ -116,10 +118,18 @@ function draftOf(
       forAccounts.filter((part) => part.targetId === first?.targetId),
     );
   }
-  // A draft with an image is not empty, and is called by what it has.
-  const empty = lines.length === 0 && images === 0;
-  if (lines.length === 0 && images > 0) {
-    lines = [images === 1 ? "An image" : `${images} images`];
+  // A draft with only attachments is named by what it has.
+  const empty = lines.length === 0 && images === 0 && videos === 0;
+  if (lines.length === 0 && !empty) {
+    if (images && videos) {
+      lines = [
+        `${images} image${images === 1 ? "" : "s"} and ${videos} video${videos === 1 ? "" : "s"}`,
+      ];
+    } else if (videos) {
+      lines = [videos === 1 ? "A video" : `${videos} videos`];
+    } else {
+      lines = [images === 1 ? "An image" : `${images} images`];
+    }
   }
   const draft = {
     id: post.id,
@@ -130,7 +140,7 @@ function draftOf(
     snippet: lines.slice(1).join(" ").slice(0, snippetLength),
     updatedAt: post.updatedAt,
   };
-  made.set(post, { draft, forAccounts, targets, images });
+  made.set(post, { draft, forAccounts, targets, images, videos });
   return draft;
 }
 
@@ -152,11 +162,15 @@ export function selectDrafts(tables: Tables): Draft[] {
     targets.set(postId, (targets.get(postId) ?? 0) + 1);
   }
 
-  // The images of each post: of the parts of all its texts.
+  // The images and videos of each post: of the parts of all its texts.
   const images = new Map<string, number>();
-  for (const { partId } of tables.part_media.values()) {
+  const videos = new Map<string, number>();
+  for (const { partId, mediaId } of tables.part_media.values()) {
     const postId = tables.post_part.get(partId)?.postId;
-    if (postId) images.set(postId, (images.get(postId) ?? 0) + 1);
+    if (!postId) continue;
+    const counts =
+      tables.media.get(mediaId)?.kind === "video" ? videos : images;
+    counts.set(postId, (counts.get(postId) ?? 0) + 1);
   }
 
   const drafts: Draft[] = [];
@@ -176,6 +190,7 @@ export function selectDrafts(tables: Tables): Draft[] {
         ),
         targets.get(post.id) ?? 0,
         images.get(post.id) ?? 0,
+        videos.get(post.id) ?? 0,
       ),
     );
   }

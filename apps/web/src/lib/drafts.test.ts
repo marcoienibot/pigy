@@ -132,6 +132,33 @@ describe("selectDrafts", () => {
     });
   });
 
+  it("names a draft without text by the videos and images in its parts", () => {
+    const draft = post();
+    const first = part(draft.id, { text: "" });
+    const second = part(draft.id, { position: 1, text: "" });
+    const video = media({
+      kind: "video",
+      type: "video/mp4",
+      duration: 2000,
+      videoCodec: "h264",
+    });
+    const image = media();
+    const rows = {
+      post: [draft],
+      post_part: [first, second],
+      media: [image, video],
+    };
+    const title = (...attached: ReturnType<typeof partMedia>[]) =>
+      selectDrafts(tablesOf({ ...rows, part_media: attached }))[0]?.title;
+    // The draft list caches by post. The number of files alone cannot
+    // tell an image from the video that took its place.
+    expect(title(partMedia(first.id, image.id))).toBe("An image");
+    expect(title(partMedia(first.id, video.id))).toBe("A video");
+    expect(
+      title(partMedia(first.id, image.id), partMedia(second.id, video.id)),
+    ).toBe("1 image and 1 video");
+  });
+
   it("calls a draft untouched only when it has no text and goes nowhere", () => {
     const blank = post();
     const chosen = post();
