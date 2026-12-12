@@ -239,6 +239,22 @@ export class Uploads {
   }
 
   /**
+   * A share already has a durable copy. Before making a draft, keep
+   * all its files in the upload store. Once their rows appear, resume()
+   * takes them up just as it does on a reload.
+   */
+  keepShared(
+    workspaceId: string,
+    files: { mediaId: string; file: Blob }[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    return this.deps.files.put(
+      files.map(({ mediaId, file }) => [fileKey(workspaceId, mediaId), file]),
+      signal,
+    );
+  }
+
+  /**
    * Takes the file of an image whose row the app has just made, and
    * begins to upload it.
    */
@@ -247,7 +263,7 @@ export class Uploads {
     // tab takes the file for one whose upload has ended.
     this.start(workspaceId, mediaId, file, this.hold(mediaId));
     try {
-      await this.deps.files.put(fileKey(workspaceId, mediaId), file);
+      await this.deps.files.put([[fileKey(workspaceId, mediaId), file]]);
     } catch {
       // The device could not keep it: the upload goes on from the memory
       // of the tab, and does not outlast it.

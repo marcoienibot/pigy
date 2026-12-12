@@ -189,6 +189,24 @@ describe("receiveShare", () => {
     expect(store.all()).toMatchObject([{ id: "share-1", files: [], left: 2 }]);
   });
 
+  it("keeps text at a declared 81 MiB and refuses the entire form one byte above", async () => {
+    const { store, shareTools } = tools();
+    // Exercise the length check without allocating the full body.
+    const request = (length: number) => {
+      const form = share({ text: "Crossing" });
+      form.headers.set("Content-Length", String(length));
+      return form;
+    };
+    const limit = 81 * 1024 * 1024;
+    expect(
+      await whereTo(await receiveShare(request(limit), origin, shareTools)),
+    ).toBe("/share?text=Crossing");
+    expect(
+      await whereTo(await receiveShare(request(limit + 1), origin, shareTools)),
+    ).toBe("/share?files=share-1");
+    expect(store.all()).toMatchObject([{ files: [], tooLarge: true }]);
+  });
+
   it("reads no body that is far larger than a share can be, and keeps a share that says so", async () => {
     const { store, shareTools } = tools();
     await store.put({ id: "before", at: 9000, files: [], left: 0 });

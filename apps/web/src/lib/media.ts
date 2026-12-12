@@ -407,15 +407,13 @@ export async function checkFiles(
   return refusals;
 }
 
-/** Start the same local upload from an editor selection or a saved share. */
-export async function attachCheckedFile(
+/** Attach a file from the editor or the upload store of a saved share. */
+export function attachCheckedFile(
   { file, facts }: CheckedFile,
   partId: string,
-  workspaceId: string,
+  mediaId: string,
   mutate: Mutate,
-  uploads: Uploads,
-): Promise<void> {
-  const mediaId = uuidv7(new Date());
+): void {
   const name = file.name.slice(0, rowLimits.nameLength);
   if ("duration" in facts) {
     mutate("media.create", { id: mediaId, kind: "video", name, ...facts });
@@ -424,7 +422,6 @@ export async function attachCheckedFile(
     mutate("media.create", { id: mediaId, name, ...facts, size: file.size });
   }
   mutate("media.attach", { id: uuidv7(new Date()), partId, mediaId, alt: "" });
-  await uploads.add(workspaceId, mediaId, file);
 }
 
 export function attachFiles(
@@ -435,9 +432,11 @@ export function attachFiles(
   mutate: Mutate,
   uploads: Uploads,
 ): Promise<string[]> {
-  return checkFiles(files, has, (file) =>
-    attachCheckedFile(file, partId, workspaceId, mutate, uploads),
-  );
+  return checkFiles(files, has, (checked) => {
+    const mediaId = uuidv7(new Date());
+    attachCheckedFile(checked, partId, mediaId, mutate);
+    return uploads.add(workspaceId, mediaId, checked.file);
+  });
 }
 
 /**

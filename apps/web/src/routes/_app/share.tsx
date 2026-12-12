@@ -1,6 +1,6 @@
 import { formatDuration, uuidv7 } from "@pigy/core";
 import { createFileRoute, Navigate, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { keepOnDeviceOnce } from "@/lib/device-storage";
@@ -83,6 +83,8 @@ function Share() {
   );
   const [media, setMedia] = useState<SharedMedia | undefined>();
   const [saving, setSaving] = useState(false);
+  const [storageFailed, setStorageFailed] = useState(false);
+  const transfer = useRef<AbortController | null>(null);
   useEffect(() => {
     showingFiles(shared.files);
     let current = true;
@@ -91,6 +93,7 @@ function Share() {
     });
     return () => {
       current = false;
+      transfer.current?.abort();
     };
   }, [loaded, shared.files]);
 
@@ -106,19 +109,39 @@ function Share() {
     (text !== "" || files.length > 0);
 
   const save = async () => {
-    if (!canSave) return;
+    if (!canSave || transfer.current) return;
     setSaving(true);
+    setStorageFailed(false);
+    const pending = files.map((item) => ({
+      ...item,
+      mediaId: uuidv7(new Date()),
+    }));
+    if (pending.length) {
+      // Do not discard the only copy on the device if the upload
+      // store cannot accept it. A reload can then retry this share.
+      const controller = new AbortController();
+      transfer.current = controller;
+      try {
+        await uploadsFor(me.user.id).keepShared(
+          workspace.id,
+          pending,
+          controller.signal,
+        );
+      } catch {
+        if (!controller.signal.aborted) {
+          transfer.current = null;
+          setStorageFailed(true);
+          setSaving(false);
+        }
+        return;
+      }
+      if (controller.signal.aborted) return;
+    }
     const id = uuidv7(new Date());
     const partId = uuidv7(new Date());
     mutate("post.create", { id, partId, text });
-    for (const file of files) {
-      await attachCheckedFile(
-        file,
-        partId,
-        workspace.id,
-        mutate,
-        uploadsFor(me.user.id),
-      );
+    for (const file of pending) {
+      attachCheckedFile(file, partId, file.mediaId, mutate);
     }
     // The uploads keep the files that they need.
     if (shared.files !== undefined) await forgetFiles(shared.files);
@@ -146,6 +169,12 @@ function Share() {
         )}
         {shared.files === undefined ? null : (
           <SharedAttachments media={media} />
+        )}
+        {storageFailed && (
+          <p role="alert" className="text-sm text-destructive">
+            The files could not be saved. Free up space on this device and try
+            again.
+          </p>
         )}
         <div className="flex flex-wrap items-center gap-2">
           {/* Enter saves a text share immediately. */}

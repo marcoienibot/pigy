@@ -274,11 +274,11 @@ test("an upload whose file the device could not keep is counted until it ends: s
   const files = memoryFiles();
   const full = {
     ...files,
-    put: async (key: string, file: Blob) => {
-      if (key.endsWith("/unkept")) {
+    put: async (entries: [string, Blob][]) => {
+      if (entries.some(([key]) => key.endsWith("/unkept"))) {
         throw new DOMException("The disk is full", "QuotaExceededError");
       }
-      await files.put(key, file);
+      await files.put(entries);
     },
   };
   const { uploads } = uploadsOf(api, full);
@@ -299,7 +299,7 @@ test("an upload whose file the device could not keep is counted until it ends: s
 test("a tab that is loaded again goes on with the files that the device kept, and says which it does not have", async () => {
   const { api, completed } = server();
   const files = memoryFiles();
-  await files.put(`${workspaceId}/kept`, fileOf(10));
+  await files.put([[`${workspaceId}/kept`, fileOf(10)]]);
   const { uploads } = uploadsOf(api, files);
   await uploads.resume(workspaceId, ["kept", "elsewhere"]);
   await until(() => completed.length === 1);
@@ -399,9 +399,9 @@ test("the files of uploads that ended while no tab ran them are deleted, and the
   const gone = uuidv7(new Date("2026-11-20T12:00:00Z"));
   const unheard = uuidv7(new Date("2026-11-22T11:59:00Z"));
   for (const id of [ended, gone, unheard]) {
-    await files.put(`${workspaceId}/${id}`, fileOf(10));
+    await files.put([[`${workspaceId}/${id}`, fileOf(10)]]);
   }
-  await files.put(`other/${gone}`, fileOf(10));
+  await files.put([[`other/${gone}`, fileOf(10)]]);
   const { uploads } = uploadsOf(api, files, {
     locks: browserLocks().tab().locks,
     now: () => now.getTime(),

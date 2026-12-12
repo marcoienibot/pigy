@@ -26,7 +26,11 @@ export const isFilesName = (name: string) => name.endsWith("/files");
  * files of each workspace can be looked through by themselves.
  */
 export type FileStore = {
-  put(key: string, file: Blob): Promise<void>;
+  /** Keep all files together. A failed transfer leaves none behind. */
+  put(
+    entries: [key: string, file: Blob][],
+    signal?: AbortSignal,
+  ): Promise<void>;
   get(key: string): Promise<Blob | undefined>;
   delete(key: string): Promise<void>;
   keys(): Promise<string[]>;
@@ -63,8 +67,35 @@ export function indexedDbFiles(userId: string): FileStore {
   const store = async (mode: IDBTransactionMode) =>
     (await database()).transaction("files", mode).objectStore("files");
   return {
-    put: async (key, file) => {
-      await done((await store("readwrite")).put(file, key));
+    put: async (entries, signal) => {
+      const files = await store("readwrite");
+      signal?.throwIfAborted();
+      // The write request can succeed and the transaction still fail,
+      // for example when the device runs out of space at commit.
+      const tx = files.transaction;
+      const cancel = () => {
+        try {
+          tx.abort();
+        } catch {
+          // A commit already in progress cannot be cancelled. The
+          // share screen still checks the signal before making a draft.
+        }
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          tx.oncomplete = () => resolve();
+          tx.onabort = () => reject(tx.error);
+          try {
+            for (const [key, file] of entries) files.put(file, key);
+          } catch (error) {
+            cancel();
+            reject(error);
+          }
+        });
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+      }
     },
     get: async (key) => {
       const file: unknown = await done((await store("readonly")).get(key));
@@ -130,8 +161,9 @@ export async function waitingFiles(name: string): Promise<Map<string, number>> {
 export function memoryFiles(): FileStore {
   const files = new Map<string, Blob>();
   return {
-    put: async (key, file) => {
-      files.set(key, file);
+    put: async (entries, signal) => {
+      signal?.throwIfAborted();
+      for (const [key, file] of entries) files.set(key, file);
     },
     get: async (key) => files.get(key),
     delete: async (key) => {

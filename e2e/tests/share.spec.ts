@@ -490,6 +490,54 @@ test("a video share waits for a decision offline and uploads after saving and re
   await screen.close();
 });
 
+test("a failed transfer to upload storage leaves an offline share available after reload", async ({
+  ownPage: page,
+  context,
+}) => {
+  test.slow();
+  await serviceWorkerAnswersFor(page);
+  await context.setOffline(true);
+  const screen = await postShare(
+    context,
+    new URL(page.url()).origin,
+    { text: "Try the crossing again" },
+    [file("waves.mp4", mp4(640, 360, { seconds: 2 }), "video/mp4")],
+  );
+  // A put can succeed even when IndexedDB then aborts the transaction.
+  // Fail just the handoff, leaving the share and workspace stores intact.
+  await screen.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      const request = put.call(this, value, key);
+      if (this.name === "files") {
+        request.addEventListener("success", () => this.transaction.abort());
+      }
+      return request;
+    };
+  });
+  await save(screen).click();
+  await expect(screen.getByRole("alert")).toContainText(
+    "Free up space on this device",
+  );
+  expect(await waitingShares(screen)).toBe(1);
+  await expect(draftRows(page)).toHaveCount(0);
+
+  await screen.reload();
+  await expect(
+    screen.getByRole("group", { name: "Video that was shared" }),
+  ).toContainText("waves.mp4");
+  await save(screen).click();
+  await expect(editor(screen)).toHaveValue("Try the crossing again");
+  expect(await waitingShares(screen)).toBe(0);
+  await context.setOffline(false);
+  const video = screen.getByRole("list", { name: "Video of the post" });
+  await expect(video).toContainText("0:02");
+  await expect(video.getByRole("status")).toHaveCount(0, { timeout: 30_000 });
+  await expectSync(screen, "Synced");
+  await expect(draftRows(page)).toHaveCount(1);
+  await screen.close();
+});
+
 test("a video above the share limit leaves the text available on its own", async ({
   ownPage: page,
   context,
