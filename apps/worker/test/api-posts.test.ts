@@ -3,11 +3,14 @@ import { env } from "cloudflare:workers";
 import {
   type Environment,
   maxSlots,
+  maxWorldVideoBytes,
+  memoryBytes,
   requeues,
   type SandboxPost,
   sandboxFeedSchema,
   sandboxLink,
   sandboxMastodonDomain,
+  scanVideo,
 } from "@pigy/core";
 import {
   apiChannelListSchema,
@@ -21,10 +24,28 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
 import { describe, expect, it } from "vitest";
 import { postsPage } from "../src/workspace/api.ts";
 import { farthestLookMs } from "../src/workspace/object.ts";
+import { mutateWorkspace } from "../src/workspace/workspaces.ts";
 import { type ApiClient, apiClient, makeKey, startedApi } from "./api.ts";
-import { connectInSandbox, connectLinkedInInSandbox } from "./channels.ts";
-import { type Browser, realMastodonDomain, type TestSetup } from "./helpers.ts";
-import { attach, upload, videoOverOldChannelLimit } from "./media.ts";
+import {
+  connectInSandbox,
+  connectLinkedInInSandbox,
+  consentInSandbox,
+  consentUrl,
+  outcomeOf,
+  pathOf,
+} from "./channels.ts";
+import {
+  type Browser,
+  expectWarnings,
+  realMastodonDomain,
+  type TestSetup,
+} from "./helpers.ts";
+import {
+  attach,
+  createMedia,
+  upload,
+  videoOverOldChannelLimit,
+} from "./media.ts";
 import { connectAccount, gate, postStatus, writeDraft } from "./publishing.ts";
 import { identityOf, newId, objectOf, SyncClient } from "./sync-client.ts";
 
@@ -317,10 +338,52 @@ describe.each(["live", "sandbox"] as const)(
   },
 );
 
-it("shares an editor draft with a video and no text by changing only the mode", async () => {
-  const { browser, workspace, channel, api } = await ready("sandbox");
+/** The instance fails after consent, so the account connects without limits. */
+async function withoutLimits() {
+  const { test, browser, workspaces } = await startedApi();
+  const workspace = workspaces.sandbox;
+  const url = await consentUrl(browser, workspace, sandboxMastodonDomain);
+  const callback = await consentInSandbox(browser, url, {
+    handle: `@ada@${sandboxMastodonDomain}`,
+  });
+  const armed = await browser.fetch("/api/sandbox/faults", {
+    method: "POST",
+    json: { network: "mastodon", kind: "server-error", operation: "instance" },
+  });
+  expect(armed.status).toBe(200);
+  expectWarnings();
+  const { channel } = outcomeOf(await browser.fetch(pathOf(callback)));
+  if (!channel) throw new Error("The connection names no channel");
+  const api = apiClient(test, (await makeKey(browser, workspace)).secret);
+  expect(await channelsOf(api)).toMatchObject([
+    { id: channel, status: "connected", limits: null },
+  ]);
   const client = new SyncClient();
   await client.connect(browser, workspace);
+  // With only a mode in the PATCH, the API must check the attachments
+  // already on the draft. A refusal must leave it a draft.
+  const refusedMode = async (id: string, mode: "shareNow" | "addToQueue") => {
+    const refusal = await api.refused(
+      `/posts/${id}`,
+      { method: "PATCH", json: { mode } },
+      400,
+    );
+    expect((await api.post(id)).status).toBe("draft");
+    return refusal;
+  };
+  return {
+    api,
+    browser,
+    channel,
+    client,
+    refusedMode,
+    workspace,
+    identity: await identityOf(test, workspace),
+  };
+}
+
+it("shares an editor draft with a ready video and no text by changing only the mode, even without limits", async () => {
+  const { browser, workspace, channel, api, client } = await withoutLimits();
   const { postId, partIds } = await writeDraft(client, workspace, "");
   const video = await upload(browser, client, workspace, videoFile());
   expect(video.status).toBe("ready");
@@ -338,6 +401,73 @@ it("shares an editor draft with a video and no text by changing only the mode", 
   expect(accounts.flatMap(({ posts }) => posts)).toMatchObject([
     { text: "", video: { alt: "A ferry" } },
   ]);
+});
+
+it("refuses to publish a pending or failed video even without limits", async () => {
+  const { api, channel, client, identity, refusedMode } = await withoutLimits();
+  const mediaId = await createMedia(client, videoFile());
+  const draft = await api.create({
+    text: "",
+    saveToDraft: true,
+    channelIds: [channel],
+    assets: [{ video: { mediaId } }],
+  });
+  const pending = await refusedMode(draft.id, "shareNow");
+  expect(pending.message).toContain("still being uploaded");
+  expect(
+    await mutateWorkspace(env.WORKSPACE, identity, "media.fail", {
+      id: mediaId,
+      error: "Upload failed",
+    }),
+  ).toEqual({ ok: true });
+  const failed = await refusedMode(draft.id, "shareNow");
+  expect(failed.message).toContain("was not uploaded");
+});
+
+it("refuses to queue an expired video even without limits", async () => {
+  const { api, channel, browser, client, workspace, identity, refusedMode } =
+    await withoutLimits();
+  const video = await upload(browser, client, workspace, videoFile());
+  const draft = await api.create({
+    text: "A ferry",
+    saveToDraft: true,
+    channelIds: [channel],
+    assets: [{ video: { mediaId: video.id } }],
+  });
+  expect(
+    await mutateWorkspace(env.WORKSPACE, identity, "media.expire", {
+      ids: [video.id],
+    }),
+  ).toEqual({ ok: true });
+  const refusal = await refusedMode(draft.id, "addToQueue");
+  expect(refusal.message).toContain("no longer kept");
+});
+
+it("checks the sandbox cap on an override even without limits", async () => {
+  const { api, channel, client, identity, refusedMode } = await withoutLimits();
+  // The size in the ready row is enough. Validation needs no bytes from the bucket.
+  const file = videoFile();
+  const size = maxWorldVideoBytes + 1;
+  const mediaId = await createMedia(client, file, { size });
+  const { facts } = await scanVideo(memoryBytes(file));
+  expect(
+    await mutateWorkspace(env.WORKSPACE, identity, "media.ready", {
+      ...facts,
+      id: mediaId,
+      size,
+    }),
+  ).toEqual({ ok: true });
+  const draft = await api.create({
+    text: "No video",
+    saveToDraft: true,
+    channelIds: [channel],
+    metadata: { mastodon: { text: "", assets: [{ video: { mediaId } }] } },
+  });
+  const refusal = await refusedMode(draft.id, "addToQueue");
+  expect(refusal).toMatchObject({
+    field: "metadata.mastodon.text",
+    message: expect.stringContaining("24 MB at most"),
+  });
 });
 
 it("checks a scheduled video against the sandbox limit on a channel connected before video", async () => {

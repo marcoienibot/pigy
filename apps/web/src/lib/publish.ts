@@ -7,7 +7,6 @@ import {
   joinLinkedInParts,
   type Limits,
   type Row,
-  sandboxLimits,
   type Tables,
   utf8Length,
   validateContent,
@@ -129,10 +128,10 @@ export type Choice = {
   needsReconnect: boolean;
   /**
    * What the account would refuse in the text that it gets, for people,
-   * part by part. Empty when it takes it, and when pigy does not know its
-   * limits yet: the server checks before it sends, and the editor does
-   * not refuse what it cannot check. A part of the post's own text that is
-   * empty is not said here but once, for the draft: `emptyParts`.
+   * part by part. Until the account's limits are known, pigy can still
+   * check the attachments and the sandbox cap. The server checks again
+   * before it sends. An empty part of the post's own text is reported
+   * once for the draft in `emptyParts`.
    */
   refuses: string[];
   /**
@@ -192,16 +191,10 @@ export function compose(
   environment: Environment = "live",
 ): Composer {
   const imagesOf = ({ id }: Text) => (id && images.get(id)) || [];
-  // A part with an image needs no text.
+  // A part with an image or a video needs no text.
   const isEmpty = (part: Text) =>
     part.text.trim() === "" && imagesOf(part).length === 0;
-  const choices = channels.map((stored): Choice => {
-    // A channel connected before video uploads has no saved video
-    // limits. The sandbox cap applies even before its next refresh.
-    const channel =
-      environment === "sandbox" && stored.limits
-        ? { ...stored, limits: sandboxLimits(stored.limits) }
-        : stored;
+  const choices = channels.map((channel): Choice => {
     const isChosen = chosen.has(channel.id);
     const written = isChosen ? own.get(channel.id) : undefined;
     const gets = written ?? parts;
@@ -219,25 +212,24 @@ export function compose(
         );
       });
     }
-    if (channel.limits !== null) {
-      for (const issue of validateContent(channel.limits, {
-        parts: gets.map((part) => {
-          const attached = imagesOf(part);
-          const media = attached.filter(
-            (item): item is ContentImage => !("duration" in item),
-          );
-          const video = attached.find(
-            (item): item is ContentVideo => "duration" in item,
-          );
-          return {
-            text: part.text,
-            ...(media.length > 0 && { media }),
-            ...(video && { video }),
-          };
-        }),
-      })) {
-        if (issue.code !== "empty") refuses.push(issue.message);
-      }
+    const content = {
+      parts: gets.map((part) => {
+        const attached = imagesOf(part);
+        const media = attached.filter(
+          (item): item is ContentImage => !("duration" in item),
+        );
+        const video = attached.find(
+          (item): item is ContentVideo => "duration" in item,
+        );
+        return {
+          text: part.text,
+          ...(media.length > 0 && { media }),
+          ...(video && { video }),
+        };
+      }),
+    };
+    for (const issue of validateContent(channel, content, environment)) {
+      if (issue.code !== "empty") refuses.push(issue.message);
     }
     const needsReconnect = channel.status === "needs_reconnect";
     return {

@@ -1,4 +1,10 @@
+import {
+  type ContentVideo,
+  type Environment,
+  maxWorldVideoBytes,
+} from "@pigy/core";
 import { describe, expect, it } from "vitest";
+import { contentImage } from "@/lib/media";
 import {
   audienceOf,
   blockedReason,
@@ -159,6 +165,67 @@ describe("compose", () => {
     expect(
       compose("a".repeat(600), [broken], new Set([broken.id])).blocked,
     ).toBe("needs-reconnect");
+  });
+});
+
+describe("compose before the instance has answered with its limits", () => {
+  const account = channel({ limits: null, limitsCheckedAt: null });
+  const chosen = new Set([account.id]);
+  const parts = [{ id: "part", text: "" }];
+  const video: ContentVideo = {
+    id: "video",
+    type: "video/mp4",
+    size: maxWorldVideoBytes,
+    width: 1280,
+    height: 720,
+    duration: 1000,
+    frameRate: 30,
+    videoCodec: "h264",
+    audioCodec: null,
+    alt: "",
+  };
+  const withVideo = (file: ContentVideo, environment: Environment = "live") =>
+    composeParts(
+      parts,
+      [account],
+      chosen,
+      undefined,
+      new Map([["part", [file]]]),
+      environment,
+    );
+
+  it.each([
+    ["uploading", "is still being uploaded"],
+    ["failed", "was not uploaded"],
+    ["gone", "is no longer kept"],
+  ] as const)("holds a video that is %s", (missing, reason) => {
+    expect(withVideo({ ...video, missing })).toMatchObject({
+      blocked: "refused",
+      choices: [{ refuses: [expect.stringContaining(reason)] }],
+    });
+  });
+
+  it("checks the sandbox cap without guessing the instance's video limits", () => {
+    expect(withVideo(video, "sandbox").blocked).toBeNull();
+    const larger = { ...video, size: maxWorldVideoBytes + 1 };
+    expect(withVideo(larger, "sandbox")).toMatchObject({
+      blocked: "refused",
+      choices: [{ refuses: [expect.stringContaining("24 MB at most")] }],
+    });
+    // An instance can take more than Mastodon's default 120 frames a second.
+    expect(withVideo({ ...larger, frameRate: 240 }).blocked).toBeNull();
+  });
+
+  it("checks only the attachments that the account gets", () => {
+    const gone = contentImage({ id: "image", alt: "", media: undefined });
+    const images = new Map([["part", [gone]]]);
+    expect(
+      composeParts(parts, [account], chosen, undefined, images).blocked,
+    ).toBe("refused");
+    const own = new Map([[account.id, [{ text: "No attachment here" }]]]);
+    expect(
+      composeParts(parts, [account], chosen, own, images).blocked,
+    ).toBeNull();
   });
 });
 

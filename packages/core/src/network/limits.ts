@@ -8,6 +8,7 @@ import {
   videoCodecs,
   videoTypes,
 } from "../media/video.ts";
+import type { Environment } from "../workspace.ts";
 import { countBlueskyCharacters, utf8Length } from "./bluesky.ts";
 import type { ContentVideo, PostContent } from "./content.ts";
 import { countLinkedInCharacters, joinLinkedInParts } from "./linkedin.ts";
@@ -347,6 +348,12 @@ export function videoLimitsOf(limits: Limits): VideoLimits {
  */
 export const maxWorldVideoBytes = 24 * 1024 * 1024;
 
+function sandboxVideoBytes(limits: VideoLimits | null): number {
+  return limits
+    ? Math.min(limits.maxBytes, maxWorldVideoBytes)
+    : maxWorldVideoBytes;
+}
+
 /** The limits of an account in a sandbox: those of its network, with a video of `maxWorldVideoBytes` at most. */
 export function sandboxLimits(limits: Limits): Limits {
   const video = videoLimitsOf(limits);
@@ -356,7 +363,7 @@ export function sandboxLimits(limits: Limits): Limits {
       ...mediaLimitsOf(limits),
       video: {
         ...video,
-        maxBytes: Math.min(video.maxBytes, maxWorldVideoBytes),
+        maxBytes: sandboxVideoBytes(video),
       },
     },
   };
@@ -369,7 +376,7 @@ export function sandboxLimits(limits: Limits): Limits {
  * from the account.
  */
 export function videoRefusals(
-  limits: VideoLimits,
+  limits: VideoLimits | null,
   network: string,
   video: Pick<
     ContentVideo,
@@ -382,11 +389,12 @@ export function videoRefusals(
     | "videoCodec"
     | "audioCodec"
   >,
+  environment: Environment = "live",
 ): { rule: VideoRule; message: string }[] {
   const refusals: { rule: VideoRule; message: string }[] = [];
   const megabytes = (bytes: number) =>
     `${Math.round((bytes / megabyte) * 10) / 10} MB`;
-  if (limits.types.length === 0) {
+  if (limits?.types.length === 0) {
     return [
       {
         rule: "type",
@@ -394,17 +402,20 @@ export function videoRefusals(
       },
     ];
   }
-  if (!limits.types.includes(video.type)) {
+  if (limits && !limits.types.includes(video.type)) {
     refusals.push({
       rule: "type",
       message: `is ${videoTypeNames[video.type]}, and ${network} takes ${limits.types.map((type) => videoTypeNames[type]).join(" and ")}`,
     });
   }
-  if (video.size > limits.maxBytes) {
+  // The sandbox has a limit of its own even if the instance did not answer.
+  const maxBytes =
+    environment === "sandbox" ? sandboxVideoBytes(limits) : limits?.maxBytes;
+  if (maxBytes !== undefined && video.size > maxBytes) {
     const size = megabytes(video.size);
-    const limit = megabytes(limits.maxBytes);
+    const limit = megabytes(maxBytes);
     // Rounding can make the two sizes look equal.
-    const extra = video.size - limits.maxBytes;
+    const extra = video.size - maxBytes;
     const howMuch =
       size === limit
         ? `${extra} ${extra === 1 ? "byte" : "bytes"} over the limit`
@@ -414,6 +425,7 @@ export function videoRefusals(
       message: `is ${howMuch}, and ${network} takes ${limit} at most`,
     });
   }
+  if (!limits) return refusals;
   if (video.duration > limits.maxDuration) {
     refusals.push({
       rule: "duration",
@@ -667,37 +679,41 @@ const missingVideoMessages = {
 } as const;
 
 /**
- * What is wrong with `content` for an account with `limits`: nothing, if
- * the list is empty. It asks nobody and changes nothing, so it runs as well
- * in the browser while somebody types as on the server before a post is
- * sent.
+ * What keeps `content` from going out to an account. It asks nobody and
+ * changes nothing, so it runs as well in the browser while somebody
+ * types as on the server before a post is sent.
+ *
+ * A delivery has the account's limits. The editor and the API have a
+ * channel whose limits may still be unknown. They can already check that
+ * each file is available and that a video fits in the sandbox.
  */
 export function validateContent(
-  limits: Limits,
+  account: Limits | { network: Limits["network"]; limits: Limits | null },
   content: PostContent,
+  environment: Environment = "live",
 ): ContentIssue[] {
   const issues: ContentIssue[] = [];
+  const limits = "limits" in account ? account.limits : account;
   // Whether a part is over the limit by itself, which is said of the part.
   let fits = true;
-  const media = mediaLimitsOf(limits);
-  const network = networkNames[limits.network];
+  const media = limits && mediaLimitsOf(limits);
+  const service = limits?.network ?? account.network;
+  const network = networkNames[service];
+  const publishesVideo = !videosNotPublishedTo.includes(service);
   // LinkedIn makes one post of a thread, with the images of every part.
-  const together = limits.network === "linkedin";
+  const together = service === "linkedin";
   const images = content.parts.reduce(
     (count, part) => count + (part.media?.length ?? 0),
     0,
   );
-  if (
-    content.parts.some(({ video }) => video) &&
-    videosNotPublishedTo.includes(limits.network)
-  ) {
+  if (!publishesVideo && content.parts.some(({ video }) => video)) {
     issues.push({
       part: null,
       code: "videos_not_published",
       message: `pigy does not publish videos to ${network} yet. Leave this account out, or give it a text of its own without the video.`,
     });
   }
-  if (together && images > media.maxImages) {
+  if (together && media && images > media.maxImages) {
     issues.push({
       part: null,
       code: "too_many_images",
@@ -709,7 +725,7 @@ export function validateContent(
   content.parts.forEach(({ text, media: attached = [], video }, part) => {
     const subject =
       content.parts.length === 1 ? "The post" : `Part ${part + 1}`;
-    if (!together && attached.length > media.maxImages) {
+    if (!together && media && attached.length > media.maxImages) {
       issues.push({
         part,
         code: "too_many_images",
@@ -733,6 +749,7 @@ export function validateContent(
         });
         return;
       }
+      if (!media) return;
       const characters = countAltCharacters(image.alt);
       if (characters > media.maxAltLength) {
         issues.push({
@@ -772,12 +789,13 @@ export function validateContent(
           missing: video.missing,
           message: `${which} ${missingVideoMessages[video.missing]}.`,
         });
-      } else if (!videosNotPublishedTo.includes(limits.network)) {
-        const limitsOfVideo = videoLimitsOf(limits);
+      } else if (publishesVideo) {
+        const limitsOfVideo = limits && videoLimitsOf(limits);
         for (const { rule, message } of videoRefusals(
           limitsOfVideo,
           network,
           video,
+          environment,
         )) {
           issues.push({
             part,
@@ -787,7 +805,7 @@ export function validateContent(
           });
         }
         const characters = countAltCharacters(video.alt);
-        const maxCharacters = limitsOfVideo.maxAltLength;
+        const maxCharacters = limitsOfVideo?.maxAltLength ?? null;
         if (maxCharacters !== null && characters > maxCharacters) {
           issues.push({
             part,
@@ -811,6 +829,7 @@ export function validateContent(
       }
       return;
     }
+    if (!limits) return;
     const characters = countCharacters(limits, text);
     const { maxCharacters } = limits;
     if (characters > maxCharacters) {
@@ -839,6 +858,7 @@ export function validateContent(
       });
     }
   });
+  if (!limits) return issues;
   // LinkedIn has no threads of an author's own: the parts are one post
   // there, and the limit is that of the post. Said only where each part
   // fits by itself: a part that does not is the one to shorten first.

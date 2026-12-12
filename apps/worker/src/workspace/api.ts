@@ -15,7 +15,6 @@ import {
   partsFor,
   type RejectionCode,
   type Row,
-  sandboxLimits,
   settingsId,
   uuidv7,
   validateContent,
@@ -682,27 +681,9 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
             : "text"
           : `${base}.thread.${part - 1}.text`;
       const content = contentFor(db, postId, target.id);
-      // A part with an image or a video needs no text.
-      const empty = content.parts.findIndex(
-        ({ text, media, video }) =>
-          text.trim() === "" && !media?.length && !video,
-      );
-      // Older channels have no saved video limits. Use the same
-      // sandbox cap as the editor even before the next refresh.
-      const limits =
-        channel.limits && workspace?.environment === "sandbox"
-          ? sandboxLimits(channel.limits)
-          : channel.limits;
-      const issue =
-        empty >= 0
-          ? {
-              part: empty,
-              message:
-                content.parts.length === 1
-                  ? "The post has no text."
-                  : `Part ${empty + 1} has no text.`,
-            }
-          : limits && validateContent(limits, content)[0];
+      const issues = validateContent(channel, content, workspace?.environment);
+      // As in the editor, tell of an empty part first.
+      const issue = issues.find(({ code }) => code === "empty") ?? issues[0];
       if (issue) {
         const field = fieldOf(issue.part);
         throw new ApiRefusal(
