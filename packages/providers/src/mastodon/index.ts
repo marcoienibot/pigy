@@ -978,46 +978,47 @@ export function createMastodonProvider({
       const { statuses, media_attachments: media } = (
         await readInstance(domain, accessToken)
       ).configuration;
-      const types = imageTypes.filter((type) =>
-        media?.supported_mime_types.includes(type),
-      );
-      const shipped = defaultMediaLimits.mastodon;
-      const video = defaultVideoLimits.mastodon;
-      const playable = videoTypes.filter((type) =>
-        media?.supported_mime_types.includes(type),
-      );
-      return {
+      const limits = {
         network: "mastodon",
         maxCharacters: statuses.max_characters,
         charactersPerUrl: statuses.characters_reserved_per_url,
-        // Only where the instance says what it takes, and takes a JPEG,
-        // which is what pigy makes of an image that it does not take.
-        ...(media &&
-          types.includes("image/jpeg") && {
-            media: {
-              maxImages: statuses.max_media_attachments ?? shipped.maxImages,
-              maxImageBytes: media.image_size_limit,
-              maxImagePixels: media.image_matrix_limit,
-              imageTypes: types,
-              // A GIF that moves is a video there, which moves.
-              animated: types.includes("image/gif"),
-              maxAltLength: media.description_limit ?? shipped.maxAltLength,
-              maxAspectRatio: null,
-              // Where it takes a video at all: what it says of one, and
-              // what Mastodon ships with where it says nothing.
-              ...(playable.length > 0 && {
-                video: {
-                  ...video,
-                  maxBytes: media.video_size_limit ?? video.maxBytes,
-                  maxPixels: media.video_matrix_limit ?? video.maxPixels,
-                  maxFrameRate:
-                    media.video_frame_rate_limit ?? video.maxFrameRate,
-                  types: playable,
-                  maxAltLength: media.description_limit ?? video.maxAltLength,
-                },
-              }),
-            },
-          }),
+      } as const;
+      if (!media) return limits;
+
+      const types = imageTypes.filter((type) =>
+        media.supported_mime_types.includes(type),
+      );
+      const shipped = defaultMediaLimits.mastodon;
+      // The image fallback needs JPEG for the images pigy makes smaller.
+      // It has no bearing on the video types the instance lists.
+      const images = types.includes("image/jpeg")
+        ? {
+            maxImages: statuses.max_media_attachments ?? shipped.maxImages,
+            maxImageBytes: media.image_size_limit,
+            maxImagePixels: media.image_matrix_limit,
+            imageTypes: types,
+            // A GIF that moves is a video there, which moves.
+            animated: types.includes("image/gif"),
+            maxAltLength: media.description_limit ?? shipped.maxAltLength,
+            maxAspectRatio: null,
+          }
+        : shipped;
+      const video = defaultVideoLimits.mastodon;
+      return {
+        ...limits,
+        media: {
+          ...images,
+          video: {
+            ...video,
+            maxBytes: media.video_size_limit ?? video.maxBytes,
+            maxPixels: media.video_matrix_limit ?? video.maxPixels,
+            maxFrameRate: media.video_frame_rate_limit ?? video.maxFrameRate,
+            types: videoTypes.filter((type) =>
+              media.supported_mime_types.includes(type),
+            ),
+            maxAltLength: media.description_limit ?? video.maxAltLength,
+          },
+        },
       };
     },
 

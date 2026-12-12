@@ -1,10 +1,13 @@
 import {
   type ContentVideo,
+  defaultMediaLimits,
   defaultVideoLimits,
   type Fetch,
+  limitsSchema,
   memoryBytes,
   type PostContent,
   scanVideo,
+  validateContent,
 } from "@pigy/core";
 import { gifFile, pngFile, videoFile } from "@pigy/core/test-images";
 import {
@@ -650,7 +653,7 @@ describe("limits", () => {
     });
   });
 
-  it("say nothing of media for an instance that says nothing of it, or that takes no JPEG", async () => {
+  it("use the default image limits when an instance says nothing of media or takes no JPEG", async () => {
     const sim = setup();
     const { credentials } = await connect(sim);
     type Configuration = {
@@ -681,9 +684,17 @@ describe("limits", () => {
     expect(
       await without((configuration) => {
         if (!configuration.media_attachments) throw new Error("No media");
-        configuration.media_attachments.supported_mime_types = ["image/png"];
+        configuration.media_attachments.supported_mime_types = [
+          "image/png",
+          "video/mp4",
+        ];
       }),
-    ).not.toHaveProperty("media");
+    ).toMatchObject({
+      media: {
+        ...defaultMediaLimits.mastodon,
+        video: { types: ["video/mp4"] },
+      },
+    });
     // An older instance has no limit for a description: Mastodon's own.
     expect(
       await without((configuration) => {
@@ -693,7 +704,7 @@ describe("limits", () => {
     ).toMatchObject({ media: { maxAltLength: 1500, maxImages: 2 } });
   });
 
-  it("say what an instance takes of a video, as much of it as the instance says, and nothing of a video where it plays none", async () => {
+  it("keep the video types the instance lists, even when it takes none", async () => {
     const sim = setup();
     const { credentials } = await connect(sim);
     const changed = async (
@@ -738,8 +749,19 @@ describe("limits", () => {
         (type) => !type.startsWith("video/"),
       );
     });
-    expect(none.media).toBeDefined();
-    expect(none.media).not.toHaveProperty("video");
+    // Omitting video limits would bring back the defaults of a channel
+    // from before pigy asked the instance about videos.
+    const { facts } = await scanVideo(memoryBytes(videoFile()));
+    const video = { id: "clip", ...facts, alt: "The pier" };
+    const content = { parts: [{ text: "", video }] };
+    expect(validateContent(limitsSchema.parse(larger), content)).toEqual([]);
+    expect(validateContent(limitsSchema.parse(none), content)).toMatchObject([
+      {
+        code: "video_refused",
+        rule: "type",
+        message: expect.stringContaining("takes no video"),
+      },
+    ]);
   });
 });
 

@@ -45,8 +45,8 @@ export const videoLimitsSchema = z.strictObject({
   maxFrameRate: z.number().positive().nullable(),
   /** The fewest frames a second, or null for no limit. */
   minFrameRate: z.number().positive().nullable(),
-  /** The containers that the network takes. */
-  types: z.array(z.enum(videoTypes)).min(1),
+  /** Empty when the instance lists no video type that pigy supports. */
+  types: z.array(z.enum(videoTypes)),
   /** How the picture may be coded. */
   videoCodecs: z.array(z.enum(videoCodecs)).min(1),
   /** How the sound may be coded. A video without sound is taken by all. */
@@ -359,6 +359,14 @@ export function videoRefusals(
   const refusals: { rule: VideoRule; message: string }[] = [];
   const megabytes = (bytes: number) =>
     `${Math.round((bytes / megabyte) * 10) / 10} MB`;
+  if (limits.types.length === 0) {
+    return [
+      {
+        rule: "type",
+        message: `cannot be sent because ${network} takes no video in a format that pigy supports`,
+      },
+    ];
+  }
   if (!limits.types.includes(video.type)) {
     refusals.push({
       rule: "type",
