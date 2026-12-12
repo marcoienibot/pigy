@@ -12,6 +12,7 @@ import type { Bindings } from "../env.ts";
 import { log } from "../log.ts";
 import type { ApiAnswer, ApiCall } from "./api.ts";
 import type {
+  ApiRepeat,
   ChannelAccess,
   ConnectChannelCall,
   ConnectChannelOutcome,
@@ -19,6 +20,7 @@ import type {
   DeliveryRun,
   DisconnectChannelOutcome,
   FinishedUpload,
+  IntakeDecision,
   MediaUpload,
   MutationOutcome,
   RenewedChannelAccess,
@@ -353,7 +355,7 @@ export async function callWorkspaceApi(
   workspace: WorkspaceIdentity,
   call: ApiCall,
   apiKeyId: string,
-  repeat?: { key: string; fingerprint: string },
+  repeat?: ApiRepeat,
 ): Promise<ApiAnswer> {
   const answer = await namespace
     .getByName(workspace.id)
@@ -366,19 +368,33 @@ export async function callWorkspaceApi(
  * Tells `workspace` that a request of the public API begins to take in
  * the images `ids`, before a byte of them goes into the bucket: what the
  * request leaves there without a row is deleted by the alarm of the
- * workspace then, whatever becomes of the request. False if the workspace
- * is frozen, which takes no image in: nothing is noted then.
+ * workspace then, whatever becomes of the request. A completed call can
+ * be answered here, before the Worker fetches anything.
  */
 export async function beginIntake(
   namespace: Bindings["WORKSPACE"],
   workspace: WorkspaceIdentity,
   ids: string[],
-): Promise<boolean> {
+  repeat?: ApiRepeat,
+): Promise<IntakeDecision> {
   const begun = await namespace
     .getByName(workspace.id)
-    .beginIntake(workspace, ids);
+    .beginIntake(workspace, ids, repeat);
   if (begun === undefined) throw foreign(workspace);
   return begun;
+}
+
+/** Releases reservations and leaves any uncertain cleanup to the alarm. */
+export async function abandonIntake(
+  namespace: Bindings["WORKSPACE"],
+  workspace: WorkspaceIdentity,
+  cleaned: string[],
+  retry: string[],
+): Promise<void> {
+  const released = await namespace
+    .getByName(workspace.id)
+    .abandonIntake(workspace, cleaned, retry);
+  if (!released) throw foreign(workspace);
 }
 
 /**

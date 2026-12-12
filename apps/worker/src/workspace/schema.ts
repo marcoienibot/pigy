@@ -483,10 +483,9 @@ export const apiIntakes = sqliteTable("api_intake", {
    */
   uploadId: text("upload_id"),
   /**
-   * When the alarm took the image from its request, which can no longer
-   * make its row then, or null before. The record stays until the bucket
-   * has done what the alarm asked of it, which it asks again an hour after
-   * a failure.
+   * Null while the request holds a place. When the request abandons the
+   * image with cleanup outstanding or the alarm claims it, the place is
+   * free. The alarm retries cleanup an hour after this time.
    */
   sweptAt: integer("swept_at"),
 });

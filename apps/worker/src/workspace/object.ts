@@ -7,6 +7,7 @@ import {
   idSchema,
   type MutateMessage,
   type MutatorArgs,
+  maxUploading,
   type PatchMessage,
   type PublishRecordResponse,
   pingMessageText,
@@ -41,6 +42,8 @@ import {
 } from "./renewal.ts";
 import { metricsBrokenMs, readMetrics } from "./stats.ts";
 import {
+  type ApiRepeat,
+  apiRepeatSchema,
   type ChannelAccess,
   type ConnectChannelCall,
   type ConnectChannelOutcome,
@@ -51,6 +54,7 @@ import {
   type DueMedia,
   dropUploadForMs,
   type FinishedUpload,
+  type IntakeDecision,
   type MediaUpload,
   type MutationOutcome,
   type Patch,
@@ -543,7 +547,7 @@ export function workspaceObject(
       workspace: WorkspaceIdentity,
       call: ApiCall,
       apiKeyId: string,
-      repeat?: { key: string; fingerprint: string },
+      repeat?: ApiRepeat,
     ): Promise<ApiAnswer | undefined> {
       if (!this.#store.bind(workspaceIdentitySchema.parse(workspace))) {
         return undefined;
@@ -558,10 +562,7 @@ export function workspaceObject(
           call,
           now().getTime(),
           apiKeyId,
-          repeat && {
-            key: callKeySchema.parse(repeat.key),
-            fingerprint: callKeySchema.parse(repeat.fingerprint),
-          },
+          repeat && apiRepeatSchema.parse(repeat),
         );
       } finally {
         // A read changes nothing, and neither does a write that was
@@ -578,13 +579,14 @@ export function workspaceObject(
      * `ids`, before it writes a byte of them into the bucket: `beginIntake`
      * of the store. The alarm deletes what the bucket has of one whose row
      * is not made within `intakeLifetimeMs`, so it is set for that.
-     * Returns false, and notes nothing, if the workspace is frozen, and
-     * nothing if `workspace` is not the one that the object holds.
+     * A frozen workspace takes nothing, even for a repeat. An answer to
+     * a repeat takes no place and needs no alarm.
      */
     async beginIntake(
       workspace: WorkspaceIdentity,
       ids: string[],
-    ): Promise<boolean | undefined> {
+      repeat?: ApiRepeat,
+    ): Promise<IntakeDecision | undefined> {
       if (!this.#store.bind(workspaceIdentitySchema.parse(workspace))) {
         return undefined;
       }
@@ -595,8 +597,13 @@ export function workspaceObject(
       // a moment before the freeze. One that is frozen after this, while
       // its files come, makes its rows as any call of the API that writes
       // in a frozen workspace does, which takes up no post: `api`.
-      if (await this.#frozen()) return false;
-      this.#store.beginIntake(z.array(idSchema).parse(ids), now().getTime());
+      if (await this.#frozen()) return "frozen";
+      const decision = this.#store.beginIntake(
+        z.array(idSchema).min(1).max(maxUploading).parse(ids),
+        now().getTime(),
+        repeat && apiRepeatSchema.parse(repeat),
+      );
+      if (decision !== "reserved") return decision;
       // If this fails, the next change or the next alarm sets it.
       await this.#setNextAlarm().catch((error: unknown) =>
         log.error(
@@ -605,6 +612,24 @@ export function workspaceObject(
           this.#store.where,
           error,
         ),
+      );
+      return decision;
+    }
+
+    /** Releases a request's reservations, even after a freeze. */
+    abandonIntake(
+      workspace: WorkspaceIdentity,
+      cleaned: string[],
+      retry: string[],
+    ): boolean {
+      if (!this.#store.bind(workspaceIdentitySchema.parse(workspace))) {
+        return false;
+      }
+      const ids = z.array(idSchema).max(maxUploading);
+      this.#store.abandonIntake(
+        ids.parse(cleaned),
+        ids.parse(retry),
+        now().getTime(),
       );
       return true;
     }
@@ -947,6 +972,7 @@ export function workspaceObject(
         // because a delivery was ready to begin: the next alarm takes
         // the rest, and comes at once.
         let unfinished = false;
+        let intakesAdvanced = false;
         // True if the alarm stopped waiting for the push messages to be
         // sent, because a delivery asked to begin: it comes back at once.
         let stoodAside = false;
@@ -1016,7 +1042,9 @@ export function workspaceObject(
             // After the deliveries, and bounded: so many images in a
             // look, each a request or two to the bucket. Before the stats
             // are begun, so that the images wait for none of them.
-            () => this.#keepMedia(),
+            async () => {
+              intakesAdvanced = await this.#keepMedia();
+            },
             "media",
             "The images of a workspace were not looked after",
           ],
@@ -1071,6 +1099,7 @@ export function workspaceObject(
         // nothing else has set the alarm while this one ran, `#looking`,
         // so none is set, and the runtime does not have to be asked.
         const wait = this.#nextLookIn("alarm", {
+          intakesAdvanced,
           unfinished,
           renewed,
           stoodAside,
@@ -1159,7 +1188,7 @@ export function workspaceObject(
      * Each image is tried by itself, so one that fails does not keep the
      * others.
      */
-    async #keepMedia(): Promise<void> {
+    async #keepMedia(): Promise<boolean> {
       const { id: workspaceId } = this.#store.identity;
       const bucket = this.env.MEDIA;
       const due = this.#store.mediaDue(now().getTime());
@@ -1279,26 +1308,27 @@ export function workspaceObject(
         await bucket.delete([keys.original, keys.upload]);
         await deleteUnder(bucket, keys.variants);
       });
-      await this.#sweepIntakes(workspaceId, bucket);
+      return this.#sweepIntakes(workspaceId, bucket);
     }
 
     /**
-     * Deletes what the bucket has of the images that requests of the
-     * public API were taking in and made no rows of within
-     * `intakeLifetimeMs`, `intakesDue` of the store, and has the bucket
-     * drop the parts of their uploads: of a request that was refused, or
-     * answered as a repeat, which deleted what it wrote itself unless its
-     * client had gone and the runtime ended it first, and of one that
-     * stopped on its way. Each image is taken from its request first,
-     * `claimIntake`, which can make no row of it from then on. A bucket
-     * that fails is asked again an hour later, for `dropUploadForMs`.
+     * Claims expired reservations before deleting any files, so that a
+     * request cannot commit an image the alarm has started to delete.
+     * Also checks interrupted multipart uploads and retries failed cleanup
+     * after an hour, for `dropUploadForMs`. Returns whether the pass
+     * advanced, so the next one can take the rest promptly.
      */
-    async #sweepIntakes(workspaceId: string, bucket: R2Bucket): Promise<void> {
+    async #sweepIntakes(
+      workspaceId: string,
+      bucket: R2Bucket,
+    ): Promise<boolean> {
+      let advanced = false;
       for (const id of this.#store.intakesDue(now().getTime())) {
         const where = { ...this.#store.where, mediaId: id };
         let claimed: { uploadId: string | null; beganAt: number } | null = null;
         try {
           claimed = this.#store.claimIntake(id, now().getTime());
+          advanced = true;
           if (!claimed) continue;
           const keys = mediaKeys(workspaceId, id);
           if (claimed.uploadId !== null) {
@@ -1334,6 +1364,7 @@ export function workspaceObject(
           );
         }
       }
+      return advanced;
     }
 
     /**
@@ -1476,8 +1507,9 @@ export function workspaceObject(
      *   to let go of. At that time, and in `deliveryWatchMs` at the
      *   earliest, which is when the rest is taken where a look has done
      *   as many as it does, and when it is tried again if it did not
-     *   work. The same for what a request of the public API was taking
-     *   in and made no row of, `nextIntakeAt`.
+     *   work. For unfinished API requests, `nextIntakeAt`, continue a
+     *   backlog in a second after a pass that made progress. A failed
+     *   claim alone must not put the alarm into a loop.
      * - The bucket is to be looked through for bytes that no row names,
      *   `mediaSweep` of the store: at that time, and in
      *   `deliveryWatchMs` at the earliest, for the same reasons. A look
@@ -1502,11 +1534,13 @@ export function workspaceObject(
       after: "change" | "alarm",
       {
         unfinished = false,
+        intakesAdvanced = false,
         renewed,
         stoodAside = false,
         pushQueued = false,
       }: {
         unfinished?: boolean;
+        intakesAdvanced?: boolean;
         renewed?: ReadonlySet<string> | undefined;
         stoodAside?: boolean;
         pushQueued?: boolean;
@@ -1561,7 +1595,9 @@ export function workspaceObject(
       }
       const intake = this.#store.nextIntakeAt;
       if (intake !== null) {
-        waits.push(Math.max(deliveryWatchMs, intake - time));
+        waits.push(
+          Math.max(intakesAdvanced ? 1000 : deliveryWatchMs, intake - time),
+        );
       }
       const sweep = this.#store.mediaSweep;
       if (sweep.after !== null) {

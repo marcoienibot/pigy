@@ -3,6 +3,7 @@ import {
   idSchema,
   maxImageBytes,
   maxUploadChunks,
+  maxUploading,
   uploadChunks,
   uuidv7,
 } from "@pigy/core";
@@ -39,7 +40,9 @@ import { imagesTransformer } from "../media/transform.ts";
 import { countUploads } from "../media/uses.ts";
 import { reachOf } from "../network/reach.ts";
 import type { ApiAnswer, ApiCall, TakenImages } from "../workspace/api.ts";
+import type { ApiRepeat } from "../workspace/store.ts";
 import {
+  abandonIntake,
   beginIntake,
   callWorkspaceApi,
   noteIntakeUpload,
@@ -68,9 +71,9 @@ import {
  *   another site cannot send the header that carries a key.
  * - A key reaches the one workspace that it belongs to. Every route takes
  *   the workspace from the key, and nothing in a request names one.
- * - What a route does in the workspace is one call into its Durable
- *   Object, `callWorkspaceApi`, which carries a write out as a whole or
- *   not at all, and once for an `Idempotency-Key`.
+ * - `callWorkspaceApi` commits a write as a whole and once for an
+ *   `Idempotency-Key`. A request with files reserves their places first
+ *   through `beginIntake`, which can answer a repeat straight away.
  */
 
 /** The Hono environment of the routes of the API. */
@@ -96,20 +99,13 @@ async function bodyText(c: ApiContext): Promise<string> {
   if (Number(c.req.header("Content-Length") ?? 0) > maxApiBodyBytes) {
     throw tooLarge();
   }
-  const reader = c.req.raw.body?.getReader();
-  if (!reader) return "";
   const chunks: Uint8Array[] = [];
   let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
+  await readBody(c.req.raw, (value) => {
     length += value.byteLength;
-    if (length > maxApiBodyBytes) {
-      await reader.cancel();
-      throw tooLarge();
-    }
+    if (length > maxApiBodyBytes) throw tooLarge();
     chunks.push(value);
-  }
+  });
   const bytes = new Uint8Array(length);
   let offset = 0;
   for (const chunk of chunks) {
@@ -163,7 +159,7 @@ function idempotencyKeyOf(c: ApiContext): string | undefined {
 async function repeatOf(
   c: ApiContext,
   body: string,
-): Promise<{ key: string; fingerprint: string } | undefined> {
+): Promise<ApiRepeat | undefined> {
   const header = idempotencyKeyOf(c);
   if (header === undefined) return undefined;
   return {
@@ -236,6 +232,16 @@ function postsQuery(c: ApiContext) {
   );
 }
 
+/** Reserve all the IDs before taking any of their files into the bucket. */
+type ImageIntake = {
+  ids: string[];
+  take(intake: Intake): Promise<{
+    call: ApiCall;
+    /** For a raw file the fingerprint is only available after intake. */
+    repeat?: ApiRepeat | undefined;
+  }>;
+};
+
 /**
  * What a route makes of a request: the call into the workspace, or the
  * way to it for a request that names images by their addresses, which are
@@ -245,12 +251,12 @@ type CallOf = (
   c: ApiContext,
   body: string,
   dependencies: AppDependencies,
-) => ApiCall | { take: () => Promise<{ call: ApiCall; images: TakenImages }> };
+) => ApiCall | ImageIntake;
 
 /**
  * The call of a post, with the images that its assets name by their
- * addresses fetched and taken in before, by `take`: the workspace is not
- * asked while the files are on their way. The `fetch` is that of the
+ * addresses fetched and taken in before, by `take`. The workspace
+ * reserves their places first. The `fetch` is that of the
  * workspace, `reachOf`: a sandbox fetches from its simulated web, and
  * from nowhere else.
  */
@@ -260,55 +266,23 @@ function withImages(
   body: CreatePostRequest | UpdatePostRequest,
   call: (images: TakenImages | undefined) => ApiCall,
 ): ReturnType<CallOf> {
-  const named = new Set(addressesOf(body).map(({ url }) => url));
-  if (named.size === 0) return call(undefined);
+  const addresses = addressesOf(body, now());
+  if (addresses.length === 0) return call(undefined);
   return {
-    take: async () => {
-      const at = now();
-      // Counted before anything is fetched, each as the largest file that
-      // the app would upload: what a file has is known when it is there.
-      await countedUploads(
-        c,
-        at,
-        Math.min(named.size, assetLimits.perRequest + 1) *
-          (maxUploadChunks + 2),
-      );
+    ids: addresses.map(({ id }) => id),
+    take: async (intake) => {
+      // Only a new call fetches images. Each address counts as the
+      // largest file that the app would upload.
+      await countedUploads(c, now(), addresses.length * (maxUploadChunks + 2));
       const images = await takeAddresses(
-        intakeOf(c, at),
+        intake,
         reachOf(c.var.api.workspace, c.env, fetch).fetch,
-        body,
-        { ...assetLimits, timeoutMs: assetTimeoutMs },
+        addresses,
+        assetTimeoutMs,
         [new URL(c.req.url).host],
       );
-      return { call: call(images), images };
+      return { call: call(images) };
     },
-  };
-}
-
-/**
- * What the routes take an image in with, for the workspace of the key:
- * the workspace is told of every image before its bytes go into the
- * bucket, and nothing new is begun once the client has gone. A workspace
- * that is frozen takes nothing in, and the request is refused as a key of
- * a frozen workspace is: its owner has lost their access, and its keys
- * were revoked with the freeze, after this one was found good.
- */
-function intakeOf(c: ApiContext, now: Date): Intake {
-  const { workspace } = c.var.api;
-  return {
-    bucket: c.env.MEDIA,
-    transformer: imagesTransformer(c.env.IMAGES),
-    workspaceId: workspace.id,
-    now,
-    begin: async (ids) => {
-      if (!(await beginIntake(c.env.WORKSPACE, workspace, ids))) {
-        c.header("WWW-Authenticate", "Bearer");
-        throw new HTTPException(401, { message: ownerWithoutAccess });
-      }
-    },
-    noteUpload: (id, uploadId) =>
-      noteIntakeUpload(c.env.WORKSPACE, workspace, id, uploadId),
-    signal: c.req.raw.signal,
   };
 }
 
@@ -506,47 +480,78 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
   const withIntake = async (
     c: ApiContext,
     operation: ApiOperation,
-    take: () => Promise<{
-      call: ApiCall;
-      images: readonly string[];
-      repeat: { key: string; fingerprint: string } | undefined;
-    }>,
+    { ids, take }: ImageIntake,
+    repeat?: ApiRepeat,
   ) => {
     const { workspace, key } = c.var.api;
-    // For the log, read while the request is at its route.
     const where = { route: routeOf(c), workspaceId: workspace.id };
+    const intake: Intake = {
+      bucket: c.env.MEDIA,
+      transformer: imagesTransformer(c.env.IMAGES),
+      workspaceId: workspace.id,
+      started: new Set(),
+      unfinished: new Set(),
+      noteUpload: (id, uploadId) =>
+        noteIntakeUpload(c.env.WORKSPACE, workspace, id, uploadId),
+      signal: c.req.raw.signal,
+    };
+    const abandon = async () => {
+      const { cleaned, retry } = await dropImages(intake, ids);
+      try {
+        await abandonIntake(c.env.WORKSPACE, workspace, cleaned, retry);
+      } catch (error) {
+        // The alarm still has the reservations if the call did not arrive.
+        log.error(
+          "media",
+          "The reservations of an API request were not released",
+          where,
+          error,
+        );
+      }
+    };
     const work = (async () => {
-      const { call, images, repeat } = await take();
+      const decision = await beginIntake(
+        c.env.WORKSPACE,
+        workspace,
+        ids,
+        repeat,
+      );
+      if (decision === "frozen") {
+        c.header("WWW-Authenticate", "Bearer");
+        throw new HTTPException(401, { message: ownerWithoutAccess });
+      }
+      if (decision === "full") {
+        c.header("Retry-After", String(apiRateLimit.periodSeconds));
+        throw new HTTPException(429, {
+          message: `At most ${maxUploading} images can be on their way to this workspace at a time. Wait for uploads to finish.`,
+        });
+      }
+      if (decision !== "reserved") return decision;
+      const taken = await take(intake).catch(async (error: unknown) => {
+        await abandon();
+        throw error;
+      });
+      // Once dispatched the call may have committed even if it throws.
+      // Only an explicit refusal or repeat lets us delete these files.
       const answer = await callWorkspaceApi(
         c.env.WORKSPACE,
         workspace,
-        call,
+        taken.call,
         key.id,
-        repeat,
+        repeat ?? taken.repeat,
       );
-      return { answer, images };
+      if (!answer.ok || answer.replayed) await abandon();
+      return answer;
     })();
-    // A promise that never rejects: the route answers for what failed,
-    // and the runtime would report it a second time, without `loggable`.
-    const cleaned = work.then(
-      async ({ answer, images }) => {
-        if (answer.ok && !answer.replayed) return;
-        try {
-          await dropImages(c.env.MEDIA, workspace.id, images);
-        } catch (error) {
-          log.error(
-            "media",
-            "What the bucket had of an image of the API was not deleted",
-            where,
-            error,
-          );
-        }
-      },
-      () => {},
+    // The route reports errors. Do not have the runtime report them
+    // again without passing them through `loggable`.
+    c.executionCtx.waitUntil(
+      work.then(
+        () => {},
+        () => {},
+      ),
     );
-    c.executionCtx.waitUntil(cleaned);
-    const { answer } = await work;
-    return respond(c, operation, answer);
+    return respond(c, operation, await work);
   };
 
   const inWorkspace =
@@ -570,10 +575,7 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
           ),
         );
       }
-      return withIntake(c, operation, async () => {
-        const { call, images } = await prepared.take();
-        return { call, images: images.taken.map(({ id }) => id), repeat };
-      });
+      return withIntake(c, operation, prepared, repeat);
     };
 
   /**
@@ -603,39 +605,40 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
       at,
       (declared === undefined ? maxUploadChunks : uploadChunks(declared)) + 2,
     );
-    const body = c.req.raw.body;
-    return withIntake(c, apiOperations.uploadMedia, async () => {
-      const intake = intakeOf(c, at);
-      const id = uuidv7(at);
-      await intake.begin([id]);
-      // The request is told by the digest of its file, for its repeats.
-      const digest = new crypto.DigestStream("SHA-256");
-      const hashing = digest.getWriter();
-      let image: Awaited<ReturnType<typeof takeFile>>;
-      try {
-        image = await takeFile(intake, id, (write) =>
-          readBody(
-            body,
-            dependencies.fileArrivalMs ?? fileArrivalMs,
-            async (piece) => {
-              await hashing.write(piece);
-              await write(piece);
-            },
-          ),
-        );
-      } catch (error) {
-        if (!(error instanceof FileRefused)) throw error;
-        throw new HTTPException(error.status, { message: error.message });
-      }
-      await hashing.close();
-      const hex = [...new Uint8Array(await digest.digest)]
-        .map((byte) => byte.toString(16).padStart(2, "0"))
-        .join("");
-      return {
-        call: { op: "createMedia", image },
-        images: [image.id],
-        repeat: await repeatOf(c, `SHA-256 ${hex}`),
-      };
+    const id = uuidv7(at);
+    // Unlike a JSON post, this request has no fingerprint until the
+    // whole file has arrived.
+    return withIntake(c, apiOperations.uploadMedia, {
+      ids: [id],
+      async take(intake) {
+        // The request is told by the digest of its file, for its repeats.
+        const digest = new crypto.DigestStream("SHA-256");
+        const hashing = digest.getWriter();
+        let image: Awaited<ReturnType<typeof takeFile>>;
+        try {
+          image = await takeFile(intake, id, (write) =>
+            readBody(
+              c.req.raw,
+              async (piece) => {
+                await hashing.write(piece);
+                await write(piece);
+              },
+              dependencies.fileArrivalMs ?? fileArrivalMs,
+            ),
+          );
+        } catch (error) {
+          if (!(error instanceof FileRefused)) throw error;
+          throw new HTTPException(error.status, { message: error.message });
+        }
+        await hashing.close();
+        const hex = [...new Uint8Array(await digest.digest)]
+          .map((byte) => byte.toString(16).padStart(2, "0"))
+          .join("");
+        return {
+          call: { op: "createMedia", image },
+          repeat: await repeatOf(c, `SHA-256 ${hex}`),
+        };
+      },
     });
   };
 

@@ -5,17 +5,19 @@ import {
   sandboxImage,
   uuidv7,
 } from "@pigy/core";
-import type {
-  AssetInput,
+import {
+  type AssetInput,
   assetLimits,
-  CreatePostRequest,
-  UpdatePostRequest,
+  type CreatePostRequest,
+  type UpdatePostRequest,
 } from "@pigy/core/api";
 import { askableUrl } from "@pigy/providers";
 import { AssetRefused, fetchAsset } from "@pigy/providers/asset";
+import { HTTPException } from "hono/http-exception";
 import { InvalidField } from "../errors.ts";
+import { log } from "../log.ts";
 import { fileWriter, readIn } from "../media/intake.ts";
-import { deleteUnder, mediaKeys } from "../media/keys.ts";
+import { deleteUnder, mediaKeys, noSuchUpload } from "../media/keys.ts";
 import type { ImageTransformer } from "../media/transform.ts";
 import { WorldHostMissing } from "../sim/world.ts";
 import type { TakenImage, TakenImages } from "../workspace/api.ts";
@@ -34,7 +36,7 @@ import type { TakenImage, TakenImages } from "../workspace/api.ts";
  * If the reply is lost they stay, since the change may have been made.
  *
  * Before a byte of an image goes into the bucket the workspace is told
- * that the request is taking it in, `begin` of the `Intake`, and so is it
+ * that the request is taking it in, `beginIntake`, and so is it
  * of the upload in several parts that its bytes go through: the alarm of
  * the workspace deletes what a request leaves in the bucket without a
  * row, whatever became of the request, `apiIntakes` of
@@ -62,14 +64,10 @@ export type Intake = {
   bucket: R2Bucket;
   transformer: ImageTransformer;
   workspaceId: string;
-  now: Date;
-  /**
-   * Tells the workspace that the request begins to take in the images
-   * `ids`, before a byte of them goes into the bucket and before anything
-   * is fetched. Throws where the workspace takes no image in, because it
-   * is frozen: nothing is begun then.
-   */
-  begin(ids: string[]): Promise<void>;
+  /** Only these images can have objects in the bucket. */
+  started: Set<string>;
+  /** Incomplete multipart uploads cannot be found by listing objects. */
+  unfinished: Set<string>;
   /**
    * Tells the workspace the upload in several parts that the bytes of the
    * image `id` go through, before its first part goes into the bucket.
@@ -81,46 +79,59 @@ export type Intake = {
    * Aborted when the client of the request has gone: nothing is begun
    * after that, and the files on their way are given up.
    */
-  signal?: AbortSignal | undefined;
+  signal: AbortSignal;
 };
 
+const interrupted = () =>
+  new HTTPException(408, {
+    message: "The request was interrupted. Send it again.",
+  });
+
 /**
- * Hands the pieces of `body` to `write` as they come, and refuses the file
- * with a 408 when it has not arrived within `timeoutMs`: `fileArrivalMs`
- * of @pigy/core/api for the file of `POST /media`.
+ * Reads a request a piece at a time. Only a broken read or the client's
+ * own signal means the request was interrupted. A failure of the writer
+ * must reach the route as it is, even if the client has gone meanwhile.
  */
 export async function readBody(
-  body: ReadableStream<Uint8Array> | null,
-  timeoutMs: number,
-  write: (piece: Uint8Array) => Promise<void>,
+  request: Request,
+  write: (piece: Uint8Array) => Promise<void> | void,
+  timeoutMs?: number,
 ): Promise<void> {
+  const { body, signal } = request;
+  if (signal.aborted) throw interrupted();
   if (!body) return;
   const reader = body.getReader();
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          new FileRefused(
-            `The file did not arrive within ${timeoutMs / 60_000} minutes: send it again.`,
-            408,
-          ),
-        ),
-      timeoutMs,
-    );
-  });
-  // Refused also while a piece is being written: the next read says so.
-  late.catch(() => {});
+  const cancel = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  let late = false;
+  const timer =
+    timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          late = true;
+          cancel();
+        }, timeoutMs);
   try {
     for (;;) {
-      const { done, value } = await Promise.race([reader.read(), late]);
+      const { done, value } = await reader.read().catch(() => {
+        throw interrupted();
+      });
+      if (signal.aborted) throw interrupted();
+      if (late && timeoutMs !== undefined) {
+        throw new FileRefused(
+          `The file did not arrive within ${timeoutMs / 60_000} minutes: send it again.`,
+          408,
+        );
+      }
       if (done) return;
       await write(value);
     }
   } finally {
-    if (timer !== null) clearTimeout(timer);
-    // Whoever stops reading early lets go of the body.
-    await reader.cancel().catch(() => {});
+    if (timer !== undefined) clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+    cancel();
   }
 }
 
@@ -133,10 +144,8 @@ const tooLarge = () =>
 /**
  * Takes in the file that `feed` hands over, a piece at a time, as the
  * image `id` of the workspace, which the workspace has been told of with
- * `begin`: stores it and reads it. Returns the image, for the workspace to
- * make its row, or throws a `FileRefused` and keeps nothing of it. What
- * `feed` throws comes out as it is, and nothing of the file is kept then
- * either.
+ * `beginIntake`. The caller cleans up the whole request on failure,
+ * including the other files it was fetching at the same time.
  */
 export async function takeFile(
   intake: Intake,
@@ -150,6 +159,7 @@ export async function takeFile(
     id,
     maxImageBytes,
     async (uploadId) => {
+      intake.unfinished.add(id);
       if (!(await intake.noteUpload(id, uploadId))) {
         throw new FileRefused(
           "The file took longer to arrive than pigy waits for one: send it again.",
@@ -163,39 +173,67 @@ export async function takeFile(
     await feed(async (piece) => {
       if (!(await writer.write(piece))) throw tooLarge();
     });
+    // Before close the only bytes in the bucket are multipart parts.
+    intake.started.add(id);
     size = await writer.close();
+    intake.unfinished.delete(id);
   } catch (error) {
-    await writer.abort();
-    await dropImages(bucket, workspaceId, [id]);
+    // Drop the parts promptly. Leave an interrupted multipart upload
+    // for the alarm to check as well, even if abort appeared to work:
+    // an empty listing says nothing about parts still being billed.
+    try {
+      await writer.abort();
+    } catch (cause) {
+      if (noSuchUpload(cause)) {
+        intake.unfinished.delete(id);
+      } else {
+        log.error(
+          "media",
+          "An interrupted upload could not be aborted",
+          { workspaceId, mediaId: id },
+          cause,
+        );
+      }
+    }
     throw error;
   }
   if (size === 0) {
-    await dropImages(bucket, workspaceId, [id]);
     throw new FileRefused("The body is empty: send the file of an image.");
   }
-  try {
-    const outcome = await readIn(bucket, transformer, workspaceId, id, size);
-    if ("error" in outcome) throw new FileRefused(outcome.error);
-    // No row needs the raw file. Remove it while the intake record
-    // still covers a failed deletion, even if the workspace never replies.
-    await bucket.delete(mediaKeys(workspaceId, id).upload);
-    return { id, facts: outcome.facts };
-  } catch (error) {
-    await dropImages(bucket, workspaceId, [id]);
-    throw error;
-  }
+  const outcome = await readIn(bucket, transformer, workspaceId, id, size);
+  if ("error" in outcome) throw new FileRefused(outcome.error);
+  // No row needs the raw file. Remove it while the intake record
+  // still covers a failed deletion, even if the workspace never replies.
+  await bucket.delete(mediaKeys(workspaceId, id).upload);
+  return { id, facts: outcome.facts };
 }
 
-/** Deletes everything that the bucket has of the images `ids`. */
-export async function dropImages(
-  bucket: R2Bucket,
-  workspaceId: string,
-  ids: readonly string[],
-): Promise<void> {
+/** Which reservations can be forgotten, and which need the alarm. */
+export async function dropImages(intake: Intake, ids: string[]) {
+  const { bucket, workspaceId, started, unfinished } = intake;
+  const cleaned: string[] = [];
+  const retry: string[] = [];
   for (const id of ids) {
-    await deleteUnder(bucket, mediaKeys(workspaceId, id).prefix);
+    try {
+      if (started.has(id)) {
+        await deleteUnder(bucket, mediaKeys(workspaceId, id).prefix);
+      }
+      if (unfinished.has(id)) retry.push(id);
+      else cleaned.push(id);
+    } catch (error) {
+      retry.push(id);
+      log.error(
+        "media",
+        "What the bucket had of an image of the API was not deleted",
+        { workspaceId, mediaId: id },
+        error,
+      );
+    }
   }
+  return { cleaned, retry };
 }
+
+type ImageAddress = { field: string; url: string; id: string };
 
 /**
  * Every image that `body` names by its address, with the field of the
@@ -203,13 +241,20 @@ export async function dropImages(
  */
 export function addressesOf(
   body: CreatePostRequest | UpdatePostRequest,
-): { field: string; url: string }[] {
-  const found: { field: string; url: string }[] = [];
+  now: Date,
+): ImageAddress[] {
+  const found = new Map<string, ImageAddress>();
   const look = (base: string, assets: AssetInput[] | undefined) => {
     assets?.forEach(({ image }, index) => {
-      if (image.url !== undefined) {
-        found.push({ field: `${base}.${index}.image.url`, url: image.url });
+      if (image.url === undefined || found.has(image.url)) return;
+      const field = `${base}.${index}.image.url`;
+      if (found.size === assetLimits.perRequest) {
+        throw new InvalidField(
+          field,
+          `${field}: A request names ${assetLimits.perRequest} addresses of images at most. Upload the others with POST /media.`,
+        );
       }
+      found.set(image.url, { field, url: image.url, id: uuidv7(now) });
     });
   };
   look("assets", body.assets);
@@ -224,11 +269,11 @@ export function addressesOf(
       look(`metadata.${service}.thread.${index}.assets`, part.assets);
     });
   }
-  return found;
+  return [...found.values()];
 }
 
 /**
- * Fetches the images that `body` names by their addresses, with `fetch`,
+ * Fetches the images of a post by their addresses, with `fetch`,
  * and takes each in. An address that is named twice is fetched once, and
  * the two name one image. Throws an `InvalidField` for the first that
  * could not be fetched or is no image, and keeps nothing then: a request
@@ -237,27 +282,14 @@ export function addressesOf(
 export async function takeAddresses(
   intake: Intake,
   fetch: Fetch,
-  body: CreatePostRequest | UpdatePostRequest,
-  limits: { readonly [Name in keyof typeof assetLimits]: number },
+  addresses: ImageAddress[],
+  timeoutMs: number,
   ownHosts: readonly string[],
 ): Promise<TakenImages> {
-  const named = addressesOf(body);
   const images: TakenImages = { taken: [], at: {} };
-  if (named.length === 0) return images;
-  const fields = new Map<string, string>();
-  for (const { field, url } of named) {
-    if (!fields.has(url)) fields.set(url, field);
-  }
-  if (fields.size > limits.perRequest) {
-    const beyond = [...fields.values()][limits.perRequest] ?? "assets";
-    throw new InvalidField(
-      beyond,
-      `${beyond}: A request names ${limits.perRequest} addresses of images at most. Upload the others with POST /media.`,
-    );
-  }
   // What no request is sent for is refused before any is: an address
   // that pigy would not ask, as `fetchAsset` would refuse it.
-  for (const [url, field] of fields) {
+  for (const { url, field } of addresses) {
     if (askableUrl(url, ownHosts) === null) {
       throw new InvalidField(
         field,
@@ -266,27 +298,27 @@ export async function takeAddresses(
     }
   }
 
-  // Each image has its ID before anything is fetched, and the workspace
-  // is told of all of them at once.
-  const ids = new Map(
-    [...fields.keys()].map((url) => [url, uuidv7(intake.now)]),
-  );
-  await intake.begin([...ids.values()]);
-
-  const waiting = [...fields];
+  const waiting = addresses.values();
   let refusal: InvalidField | undefined;
   let failure: { error: unknown } | undefined;
-  const fetchOne = async ([url, field]: [string, string]) => {
+  const fetchOne = async ({ url, field, id }: ImageAddress) => {
     try {
-      const image = await takeFile(intake, ids.get(url) ?? "", (write) =>
-        fetchAsset(fetch, url, { ...limits, maxBytes: maxImageBytes }, write, {
-          ownHosts,
-          signal: intake.signal,
-        }).then(() => {}),
+      const image = await takeFile(intake, id, (write) =>
+        fetchAsset(
+          fetch,
+          url,
+          { ...assetLimits, timeoutMs, maxBytes: maxImageBytes },
+          write,
+          {
+            ownHosts,
+            signal: intake.signal,
+          },
+        ).then(() => {}),
       );
       images.taken.push(image);
       images.at[url] = image.id;
     } catch (error) {
+      if (intake.signal.aborted && error === intake.signal.reason) return;
       if (
         error instanceof AssetRefused &&
         error.cause instanceof WorldHostMissing
@@ -309,25 +341,17 @@ export async function takeAddresses(
   // A few at a time, and none begins after one has failed, or once the
   // client of the request has gone.
   await Promise.all(
-    Array.from({ length: limits.atOnce }, async () => {
-      for (;;) {
-        const next = waiting.shift();
-        if (!next || refusal || failure || intake.signal?.aborted) return;
-        await fetchOne(next);
+    Array.from({ length: assetLimits.atOnce }, async () => {
+      while (!refusal && !failure && !intake.signal.aborted) {
+        const next = waiting.next();
+        if (next.done) return;
+        await fetchOne(next.value);
       }
     }),
   );
-  if (!refusal && !failure && intake.signal?.aborted) {
-    failure = { error: intake.signal.reason };
-  }
-  if (refusal || failure) {
-    await dropImages(
-      intake.bucket,
-      intake.workspaceId,
-      images.taken.map(({ id }) => id),
-    );
-    if (refusal) throw refusal;
-    throw failure?.error;
-  }
+  // A real failure of a concurrent fetch or write takes precedence.
+  if (failure) throw failure.error;
+  if (intake.signal.aborted) throw interrupted();
+  if (refusal) throw refusal;
   return images;
 }

@@ -8,9 +8,11 @@ import {
   maxImagesPerPart,
   maxParts,
   maxPartTextLength,
+  maxUploading,
   maxWorkspaceMediaBytes,
   sandboxFeedSchema,
   sandboxImage,
+  syncCloseCodes,
   uploadRequestsPerMinute,
 } from "@pigy/core";
 import {
@@ -19,6 +21,7 @@ import {
   apiMediaSchema,
   apiPostListSchema,
   apiPostSchema,
+  assetLimits,
   maxApiAnswerTextLength,
 } from "@pigy/core/api";
 import { pngFile } from "@pigy/core/test-images";
@@ -28,7 +31,12 @@ import { drizzle } from "drizzle-orm/d1";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { uploadUses } from "../src/db/schema.ts";
 import { dataPolicy } from "../src/security-headers.ts";
-import { intakeLifetimeMs, WorkspaceStore } from "../src/workspace/store.ts";
+import {
+  intakeLifetimeMs,
+  keyLifetimeMs,
+  mediaPerPass,
+  WorkspaceStore,
+} from "../src/workspace/store.ts";
 import { type ApiClient, apiClient, makeKey, startedApi } from "./api.ts";
 import {
   connectInSandbox,
@@ -45,7 +53,7 @@ import {
 } from "./helpers.ts";
 import { gpsText, holds, kept, look, photo, served } from "./media.ts";
 import { connectAccount, patience } from "./publishing.ts";
-import { newId, objectOf, SyncClient } from "./sync-client.ts";
+import { identityOf, newId, objectOf, SyncClient } from "./sync-client.ts";
 
 /**
  * Images through the public API: a file that a script uploads with
@@ -136,6 +144,14 @@ async function rowsOf(browser: Browser, workspace: string) {
     partMedia: [...client.copy.part_media.values()],
   };
 }
+
+/** The reservations a request still holds and the cleanup left to the alarm. */
+const intakes = (workspace: string) =>
+  runInDurableObject(objectOf(workspace), (_, state) =>
+    state.storage.sql
+      .exec("select media_id, upload_id, swept_at from api_intake")
+      .toArray(),
+  );
 
 /** The requests that went to what stands for the internet, by address. */
 const asked = (test: TestSetup, host: string) =>
@@ -819,7 +835,7 @@ it("counts what a person uploads with their keys and in the app together, and sa
 });
 
 it("makes one image of a file that is sent twice under one Idempotency-Key, and refuses another file under it", async () => {
-  const { workspace, api } = await ready("live");
+  const { test, workspace, api } = await ready("live");
   const file = await photo();
   const first = await upload(api, file, { "Idempotency-Key": "photo-1" });
   expect(first.status).toBe(201);
@@ -833,6 +849,8 @@ it("makes one image of a file that is sent twice under one Idempotency-Key, and 
   });
   expect(other.status).toBe(422);
   // What the repeat and the refused request stored is gone again.
+  await Promise.all(test.keptAlive);
+  expect(await intakes(workspace)).toEqual([]);
   await vi.waitFor(async () => {
     expect(await kept(workspace)).toEqual([
       `${made.id}/original`,
@@ -885,23 +903,111 @@ it("refuses an Idempotency-Key that is no key before it fetches an image", async
   expect(test.network.requests.slice(before)).toEqual([]);
 });
 
-it("deletes what it fetched for a post that the workspace refuses, and for one that repeats a post", async () => {
-  const { workspace, api } = await ready("live");
-  const body = {
-    text: "x",
+it("answers a repeated post even when the image address no longer works", async () => {
+  const file = await photo();
+  let requests = 0;
+  const { api } = await ready("live", {
+    interceptNetwork: answerAt("images.example.com", () =>
+      ++requests === 1
+        ? new Response(file as Uint8Array<ArrayBuffer>)
+        : new Response(null, { status: 403 }),
+    ),
+  });
+  const headers = { "Idempotency-Key": "expiring-image" };
+  const json = {
+    text: "A pier",
+    saveToDraft: true,
+    assets: [{ image: { url: "https://images.example.com/one.jpg" } }],
+  };
+  const first = await api.create(json, headers);
+  const again = await api.call("/posts", { method: "POST", json, headers });
+  expect(again.status).toBe(201);
+  expect(again.headers.get("Idempotent-Replayed")).toBe("true");
+  expect(await again.json()).toEqual(first);
+  const changed = await api.call("/posts", {
+    method: "POST",
+    json: { ...json, text: "A different post" },
+    headers,
+  });
+  expect(changed.status).toBe(422);
+  expect(requests).toBe(1);
+});
+
+it("keeps a post key for its API key alone and takes the images afresh after 30 days", async () => {
+  const { api, browser, test, workspace } = await ready("live");
+  const other = apiClient(test, (await makeKey(browser, workspace)).secret);
+  const json = {
+    text: "One",
     saveToDraft: true,
     assets: [{ image: { url: sandboxImage } }],
   };
-  const first = await api.create(body, { "Idempotency-Key": "post-1" });
-  const made = first.assets[0]?.image.mediaId;
-  // Fetched again, and answered with the post of the first request.
-  const again = await api.call("/posts", {
-    method: "POST",
-    json: body,
-    headers: { "Idempotency-Key": "post-1" },
+  const headers = { "Idempotency-Key": "old-image" };
+  const first = await api.create(json, headers);
+  expect((await other.create(json, headers)).id).not.toBe(first.id);
+  // No intervening write prunes expired keys in an idle workspace.
+  test.advance(keyLifetimeMs + 1);
+  const later = await api.create(json, headers);
+  expect(later.id).not.toBe(first.id);
+  expect(asked(test, "example.test")).toHaveLength(3);
+});
+
+it("answers a repeated edit from the post as it is now, without fetching the image again", async () => {
+  const { api, test } = await ready("live");
+  const post = await api.create({ text: "First", saveToDraft: true });
+  const path = `/posts/${post.id}`;
+  const edit = {
+    method: "PATCH",
+    json: { assets: [{ image: { url: sandboxImage } }] },
+    headers: { "Idempotency-Key": "edit-1" },
+  };
+  await api.ok(path, edit);
+  const current = await api.ok(path, {
+    method: "PATCH",
+    json: { text: "Last" },
   });
+  const again = await api.call(path, edit);
+  expect(again.status).toBe(200);
+  expect(again.headers.get("Idempotent-Replayed")).toBe("true");
+  expect(await again.json()).toEqual(current);
+  await Promise.all(test.keptAlive);
+  expect(asked(test, "example.test")).toHaveLength(1);
+});
+
+it("deletes what it fetched for a post that loses a race under the same key, and for one the workspace refuses", async () => {
+  const file = await photo();
+  let finish: (() => void) | undefined;
+  const { test, workspace, api } = await ready("live", {
+    interceptNetwork: answerAt("images.example.com", () => {
+      if (finish) return new Response(file as Uint8Array<ArrayBuffer>);
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            finish = () => {
+              controller.enqueue(file);
+              controller.close();
+            };
+          },
+        }),
+      );
+    }),
+  });
+  const body = {
+    text: "x",
+    saveToDraft: true,
+    assets: [{ image: { url: "https://images.example.com/one.jpg" } }],
+  };
+  // Both requests start before either has a result. The first finishes
+  // last, so it must check the key again when it tries to commit.
+  const headers = { "Idempotency-Key": "post-1" };
+  const slow = api.call("/posts", { method: "POST", json: body, headers });
+  await vi.waitFor(() => expect(finish).toBeDefined(), patience);
+  const first = await api.create(body, headers);
+  const made = first.assets[0]?.image.mediaId;
+  finish?.();
+  const again = await slow;
   expect(again.status).toBe(201);
   expect(again.headers.get("Idempotent-Replayed")).toBe("true");
+  expect(await again.json()).toEqual(first);
   // Fetched, and refused by the workspace, which has no such channel.
   expect(
     await api.refused(
@@ -916,12 +1022,185 @@ it("deletes what it fetched for a post that the workspace refuses, and for one t
       400,
     ),
   ).toMatchObject({ field: "channelIds" });
+  await Promise.all(test.keptAlive);
+  expect(await intakes(workspace)).toEqual([]);
   await vi.waitFor(async () => {
     expect(await kept(workspace)).toEqual([
       `${made}/original`,
       `${made}/thumbnail`,
     ]);
   }, patience);
+});
+
+it("releases every reservation after a bad file, including addresses the request never reached", async () => {
+  let requests = 0;
+  const { test, api, workspace } = await ready("live", {
+    interceptNetwork: answerAt("images.example.com", () => {
+      requests++;
+      return new Response(null, { status: 404 });
+    }),
+  });
+  await api.refused(
+    "/posts",
+    {
+      method: "POST",
+      json: {
+        text: "First",
+        saveToDraft: true,
+        metadata: {
+          thread: Array.from(
+            { length: assetLimits.atOnce + 1 },
+            (_, index) => ({
+              text: "Another",
+              assets: [
+                { image: { url: `https://images.example.com/${index}` } },
+              ],
+            }),
+          ),
+        },
+      },
+    },
+    400,
+  );
+  expect(requests).toBe(assetLimits.atOnce);
+  expect((await upload(api, new Uint8Array([0]))).status).toBe(400);
+  await Promise.all(test.keptAlive);
+  expect(await intakes(workspace)).toEqual([]);
+});
+
+describe("the uploads on their way in one workspace", () => {
+  const image = () => ({
+    id: newId(),
+    name: "image",
+    type: "image/png" as const,
+    width: 10,
+    height: 10,
+    animated: false,
+    size: 100,
+  });
+
+  async function onePlaceLeft() {
+    const context = await ready("live");
+    const client = new SyncClient();
+    await client.connect(context.browser, context.workspace);
+    client.send({
+      type: "mutate",
+      mutations: Array.from({ length: maxUploading - 1 }, () =>
+        client.mutation("media.create", image()),
+      ),
+    });
+    expect(await client.confirmed()).toEqual([]);
+    return { ...context, client };
+  }
+
+  it("lets a client retry if the database cannot count the reservations", async () => {
+    const { workspace, client, browser } = await onePlaceLeft();
+    const errors = expectErrors();
+    const full = await runInDurableObject(objectOf(workspace), (_, state) => {
+      const { sql } = state.storage;
+      const exec = sql.exec.bind(sql);
+      return vi.spyOn(sql, "exec").mockImplementation((query, ...values) => {
+        if (query.includes('"api_intake"') && query.includes("count(")) {
+          throw new Error("database or disk is full: SQLITE_FULL");
+        }
+        return exec(query, ...values);
+      });
+    });
+    onTestFinished(() => full.mockRestore());
+    const mutation = client.mutate("media.create", image());
+    // A rejection is final. A failed storage read should leave the
+    // mutation unconfirmed and close the socket for a retry.
+    expect(await client.closed).toMatchObject({ code: syncCloseCodes.failure });
+    expect(saidBy(errors)).not.toEqual([]);
+    full.mockRestore();
+    await client.connect(browser, workspace);
+    client.send({ type: "mutate", mutations: [mutation] });
+    expect(await client.confirmed()).toEqual([]);
+  });
+
+  it("reserves the whole request before fetching and counts the uploads of the app", async () => {
+    const { api, test, workspace } = await onePlaceLeft();
+    const response = await api.call("/posts", {
+      method: "POST",
+      json: {
+        text: "Two",
+        saveToDraft: true,
+        assets: [
+          { image: { url: sandboxImage } },
+          { image: { url: webImages.moved } },
+        ],
+      },
+    });
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Retry-After")).toBe("60");
+    expect(asked(test, "example.test")).toEqual([]);
+    expect(await intakes(workspace)).toEqual([]);
+    // A repeated address needs only the one place. The transaction that
+    // turns a reservation into a ready image must not count it twice.
+    const post = await api.create({
+      text: "One",
+      saveToDraft: true,
+      assets: [{ image: { url: sandboxImage } }],
+      metadata: {
+        thread: [{ text: "Again", assets: [{ image: { url: sandboxImage } }] }],
+      },
+    });
+    expect(post.assets).toEqual(post.metadata.thread[0]?.assets);
+    expect((await upload(api, await photo())).status).toBe(201);
+  });
+
+  it("admits only one of two competing requests before any writes to the bucket", async () => {
+    const { test, workspace, api } = await onePlaceLeft();
+    const identity = await identityOf(test, workspace);
+    const object = objectOf(workspace);
+    const begin = () => object.beginIntake(identity, [newId()]);
+    expect((await Promise.all([begin(), begin()])).sort()).toEqual([
+      "full",
+      "reserved",
+    ]);
+    expect(await intakes(workspace)).toHaveLength(1);
+    const bucket = Object.getPrototypeOf(env.MEDIA) as R2Bucket;
+    const writes = vi.spyOn(bucket, "put");
+    onTestFinished(() => writes.mockRestore());
+    expect((await upload(api, await photo())).status).toBe(429);
+    expect(writes).not.toHaveBeenCalled();
+    // The request that took the last place never returned.
+    test.advance(intakeLifetimeMs);
+    await look(workspace);
+    expect((await upload(api, await photo())).status).toBe(201);
+  });
+
+  it("refuses a mutation of the app while the API holds the last place and frees it when the request fails", async () => {
+    const { test, workspace, secret, client } = await onePlaceLeft();
+    let end = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        end = () => controller.close();
+      },
+    });
+    const sending = test.browser().send(
+      new Request("https://pigy.test/api/v1/media", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${secret}` },
+        body,
+        duplex: "half",
+      } as RequestInit),
+    );
+    await vi.waitFor(
+      async () => expect(await intakes(workspace)).toHaveLength(1),
+      patience,
+    );
+    const last = image();
+    client.mutate("media.create", last);
+    const rejected = await client.confirmed();
+    end();
+    expect((await sending).status).toBe(400);
+    await Promise.all(test.keptAlive);
+    expect(rejected).toMatchObject([{ code: "too_many_uploads" }]);
+    client.mutate("media.create", last);
+    expect(await client.confirmed()).toEqual([]);
+    expect(client.table("media")).toHaveLength(maxUploading);
+  });
 });
 
 it("takes a file of more than 5 MiB in, uploaded and at an address", async () => {
@@ -1089,7 +1368,7 @@ describe("what a request leaves in the bucket", () => {
    * request cannot drop the parts itself, as one that the runtime ended
    * before it got to that.
    */
-  function watchUploads({ aborts = true } = {}) {
+  function watchUploads({ aborts = true }: { aborts?: boolean | Error } = {}) {
     const bucket = Object.getPrototypeOf(env.MEDIA) as R2Bucket;
     const create = bucket.createMultipartUpload;
     const begun: R2MultipartUpload[] = [];
@@ -1104,6 +1383,7 @@ describe("what a request leaves in the bucket", () => {
           uploadPart: (...args) => upload.uploadPart(...args),
           complete: (...args) => upload.complete(...args),
           abort: async () => {
+            if (aborts instanceof Error) throw aborts;
             if (aborts) await upload.abort();
           },
         };
@@ -1162,7 +1442,7 @@ describe("what a request leaves in the bucket", () => {
     const { begun, billed } = watchUploads();
     const { body, go } = leavingBody();
     const before = test.keptAlive.length;
-    expectErrors();
+    const errors = expectErrors();
     const answer = test.browser().send(uploadRequest(secret, body));
     // The first part is in the bucket.
     await vi.waitFor(() => expect(begun).toHaveLength(1), patience);
@@ -1171,7 +1451,8 @@ describe("what a request leaves in the bucket", () => {
     // ends nothing of it then.
     expect(test.keptAlive.length).toBeGreaterThan(before);
     go();
-    expect((await answer).status).toBe(500);
+    expect((await answer).status).toBe(408);
+    expect(saidBy(errors)).toEqual([]);
     await Promise.all(test.keptAlive.slice(before));
     expect(await billed()).toBe(false);
     expect(await kept(workspace)).toEqual([]);
@@ -1181,17 +1462,196 @@ describe("what a request leaves in the bucket", () => {
     const { test, workspace, secret } = await ready("live");
     const { begun, billed } = watchUploads({ aborts: false });
     const { body, go } = leavingBody();
-    expectErrors();
+    const errors = expectErrors();
     const answer = test.browser().send(uploadRequest(secret, body));
     await vi.waitFor(() => expect(begun).toHaveLength(1), patience);
     go();
-    expect((await answer).status).toBe(500);
+    expect((await answer).status).toBe(408);
+    expect(saidBy(errors)).toEqual([]);
     await Promise.all(test.keptAlive);
     expect(await billed()).toBe(true);
 
     test.advance(intakeLifetimeMs);
     await look(workspace);
     expect(await billed()).toBe(false);
+  });
+
+  it("logs an abort failure and leaves the multipart upload to the alarm without holding a place", async () => {
+    const { test, workspace, secret } = await ready("live");
+    const { begun, billed } = watchUploads({
+      aborts: new Error("Cannot abort"),
+    });
+    const { body, go } = leavingBody();
+    const errors = expectErrors();
+    const answer = test.browser().send(uploadRequest(secret, body));
+    await vi.waitFor(() => expect(begun).toHaveLength(1), patience);
+    go();
+    expect((await answer).status).toBe(408);
+    await Promise.all(test.keptAlive);
+    expect(await billed()).toBe(true);
+    expect(await intakes(workspace)).toMatchObject([
+      { upload_id: begun[0]?.uploadId, swept_at: expect.any(Number) },
+    ]);
+    expect(saidBy(errors)).toEqual([expect.stringContaining("upload")]);
+    test.advance(intakeLifetimeMs);
+    await look(workspace);
+    expect(await billed()).toBe(false);
+    expect(await intakes(workspace)).toEqual([]);
+  });
+
+  it("answers an aborted post with a request error and leaves nothing for the alarm", async () => {
+    const gone = new AbortController();
+    const { test, workspace, secret } = await ready("live", {
+      interceptNetwork: answerAt("images.example.com", () => {
+        gone.abort(new Error("The client left"));
+        return new Response(new Uint8Array([0]));
+      }),
+    });
+    const errors = expectErrors();
+    const response = await test.browser().send(
+      new Request("https://pigy.test/api/v1/posts", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${secret}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          text: "First",
+          saveToDraft: true,
+          assets: [{ image: { url: "https://images.example.com/a" } }],
+        }),
+        signal: gone.signal,
+      }),
+    );
+    expect(response.status).toBe(408);
+    await Promise.all(test.keptAlive);
+    expect(saidBy(errors)).toEqual([]);
+    expect(await intakes(workspace)).toEqual([]);
+  });
+
+  it("treats a broken JSON body as a request error without logging what its reader said", async () => {
+    const { test, secret } = await ready("live");
+    const errors = expectErrors();
+    const response = await test.browser().send(
+      new Request("https://pigy.test/api/v1/posts", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${secret}`,
+          "Content-Type": "application/json",
+        },
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new Error("private reader failure"));
+          },
+        }),
+        duplex: "half",
+      } as RequestInit),
+    );
+    expect(response.status).toBe(408);
+    expect(saidBy(errors)).toEqual([]);
+  });
+
+  it("stops waiting for an upload when the client goes even if the body stays open", async () => {
+    const { test, workspace, secret } = await ready("live", {
+      fileArrivalMs: 2000,
+    });
+    const gone = new AbortController();
+    const errors = expectErrors();
+    const request = uploadRequest(secret, new ReadableStream<Uint8Array>());
+    const sending = test
+      .browser()
+      .send(new Request(request, { signal: gone.signal }));
+    await vi.waitFor(
+      async () => expect(await intakes(workspace)).toHaveLength(1),
+      patience,
+    );
+    gone.abort();
+    const response = await sending;
+    expect(response.status).toBe(408);
+    // The timeout has a different explanation.
+    expect(await response.json()).toMatchObject({
+      message: expect.stringContaining("interrupted"),
+    });
+    expect(saidBy(errors)).toEqual([]);
+    await Promise.all(test.keptAlive);
+    expect(await intakes(workspace)).toEqual([]);
+  });
+
+  it("still reports a bucket failure if the client goes while the file is stored", async () => {
+    const { test, workspace, secret } = await ready("live");
+    const gone = new AbortController();
+    const errors = expectErrors();
+    const bucket = Object.getPrototypeOf(env.MEDIA) as R2Bucket;
+    const broken = vi.spyOn(bucket, "put").mockImplementationOnce(async () => {
+      gone.abort();
+      throw new Error("Failed to write the file");
+    });
+    onTestFinished(() => broken.mockRestore());
+    const response = await test.browser().send(
+      new Request("https://pigy.test/api/v1/media", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${secret}` },
+        body: new Uint8Array([1]),
+        signal: gone.signal,
+      }),
+    );
+    expect(response.status).toBe(500);
+    await Promise.all(test.keptAlive);
+    expect(saidBy(errors)).toEqual(["A request failed"]);
+    expect(await intakes(workspace)).toEqual([]);
+  });
+
+  it("keeps a failed deletion for the alarm and logs the storage error", async () => {
+    const { test, api, workspace } = await ready("live");
+    const bucket = Object.getPrototypeOf(env.MEDIA) as R2Bucket;
+    const deletion = vi
+      .spyOn(bucket, "delete")
+      .mockRejectedValueOnce(new Error("Bucket unavailable"));
+    onTestFinished(() => deletion.mockRestore());
+    const errors = expectErrors();
+    await upload(api, new Uint8Array([1]));
+    await Promise.all(test.keptAlive);
+    expect(saidBy(errors)).toHaveLength(1);
+    expect(await kept(workspace)).toHaveLength(1);
+    expect(await intakes(workspace)).toMatchObject([
+      { swept_at: expect.any(Number) },
+    ]);
+    const warnings = expectWarnings();
+    test.advance(intakeLifetimeMs);
+    await look(workspace);
+    expect(saidBy(warnings)).toHaveLength(1);
+    expect(await kept(workspace)).toEqual([]);
+    expect(await intakes(workspace)).toEqual([]);
+  });
+
+  it("continues an overdue backlog promptly, one bounded pass at a time", async () => {
+    const { test, workspace } = await ready("live");
+    // Requests whose cleanup previously failed can outnumber the active
+    // uploads. All are due again when the next alarm runs.
+    const now = test.clock.time.getTime();
+    // One new reservation sets the alarm, as a request does.
+    await objectOf(workspace).beginIntake(await identityOf(test, workspace), [
+      newId(),
+    ]);
+    await runInDurableObject(objectOf(workspace), (_, state) => {
+      for (let index = 0; index < mediaPerPass; index++) {
+        state.storage.sql.exec(
+          "insert into api_intake (media_id, began_at, swept_at) values (?, ?, ?)",
+          newId(),
+          now,
+          now,
+        );
+      }
+    });
+    test.advance(intakeLifetimeMs);
+    await look(workspace);
+    expect(await intakes(workspace)).toHaveLength(1);
+    const alarm = await runInDurableObject(objectOf(workspace), (_, state) =>
+      state.storage.getAlarm(),
+    );
+    expect((alarm ?? Number.POSITIVE_INFINITY) - Date.now()).toBeLessThan(5000);
+    await look(workspace);
+    expect(await intakes(workspace)).toEqual([]);
   });
 
   it("keeps only the cleaned image and its thumbnail if the reply is lost after commit", async () => {

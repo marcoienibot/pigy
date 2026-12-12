@@ -225,7 +225,7 @@ export function fileWriter(
     },
     /** Lets go of what was written of a file that is not taken. */
     async abort(): Promise<void> {
-      await upload?.abort().catch(() => {});
+      await upload?.abort();
     },
   };
 }

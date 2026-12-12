@@ -12,6 +12,7 @@ import {
   type MutationSource,
   type MutatorArgs,
   maxPublishRecordDeliveries,
+  maxUploading,
   mediaRowLimits,
   type Network,
   originalLifetimeMs,
@@ -138,6 +139,16 @@ export type StepBegun =
 
 /** What names a call of the Worker that is carried out once. */
 export const callKeySchema = z.string().min(1).max(200);
+
+/** The same key and fingerprint at reservation and at commit. */
+export const apiRepeatSchema = z.object({
+  key: callKeySchema,
+  fingerprint: callKeySchema,
+});
+export type ApiRepeat = z.infer<typeof apiRepeatSchema>;
+
+/** A completed call can answer a request before any image is fetched. */
+export type IntakeDecision = "reserved" | "frozen" | "full" | ApiAnswer;
 
 /**
  * How long the object remembers a call that came with a key, in
@@ -705,23 +716,27 @@ export class WorkspaceStore {
       // Before the key is looked up: a repeat that comes late is not
       // handed an access that should be gone.
       this.forgetHandedBack(now);
-      const handled = this.db
-        .select({ outcome: keyedCalls.outcome })
-        .from(keyedCalls)
-        .where(eq(keyedCalls.key, key))
-        .get();
-      // The caller answers for the key: it names this call, so what is
-      // kept under it is an outcome of this call.
-      if (handled) return handled.outcome as Outcome;
+      const handled = this.outcomeOf(key, now);
+      // The caller answers for the key: it names this call.
+      if (handled) return handled as Outcome;
       const outcome = call();
       this.db.insert(keyedCalls).values({ key, outcome, handledAt: now }).run();
-      // Nobody repeats a call after this long.
-      this.db
-        .delete(keyedCalls)
-        .where(lt(keyedCalls.handledAt, now - keyLifetimeMs))
-        .run();
       return outcome;
     });
+  }
+
+  private outcomeOf(key: string, now: number) {
+    // Prune before looking up the key. After a long idle period the
+    // request itself can be the first call since its old record expired.
+    this.db
+      .delete(keyedCalls)
+      .where(lt(keyedCalls.handledAt, now - keyLifetimeMs))
+      .run();
+    return this.db
+      .select({ outcome: keyedCalls.outcome })
+      .from(keyedCalls)
+      .where(eq(keyedCalls.key, key))
+      .get()?.outcome;
   }
 
   /**
@@ -1955,18 +1970,88 @@ export class WorkspaceStore {
     return true;
   }
 
+  /** Count reservations together with the uploads that clients can see. */
+  private get uploading(): number {
+    const app = this.db
+      .select({ total: count() })
+      .from(media)
+      .where(eq(media.status, "uploading"))
+      .get();
+    const api = this.db
+      .select({ total: count() })
+      .from(apiIntakes)
+      .where(isNull(apiIntakes.sweptAt))
+      .get();
+    return (app?.total ?? 0) + (api?.total ?? 0);
+  }
+
   /**
-   * Notes that a request of the public API begins at `now` to take in the
-   * images `ids`, before it writes a byte of them into the bucket: see
-   * `apiIntakes` of schema.ts.
+   * Reserve all the images before the request fetches or writes any.
+   * For a post the fingerprint is already known. A completed call needs
+   * no reservation, even if its image addresses have since expired.
+   * A concurrent call can still win the race to commit, so `api` checks
+   * the key again in the transaction that makes the rows.
    */
-  beginIntake(ids: readonly string[], now: number): void {
-    if (ids.length === 0) return;
-    this.db
-      .insert(apiIntakes)
-      .values(ids.map((mediaId) => ({ mediaId, beganAt: now })))
-      .onConflictDoNothing()
-      .run();
+  beginIntake(
+    ids: readonly string[],
+    now: number,
+    repeat?: ApiRepeat,
+  ): IntakeDecision {
+    return this.storage.transactionSync(() => {
+      if (repeat) {
+        const kept = this.outcomeOf(repeat.key, now);
+        if (kept) return this.replay(kept, repeat, now);
+      }
+      if (this.uploading + ids.length > maxUploading) return "full";
+      this.db
+        .insert(apiIntakes)
+        .values(ids.map((mediaId) => ({ mediaId, beganAt: now })))
+        .run();
+      return "reserved";
+    });
+  }
+
+  /** Consume the reservations in the transaction that creates the rows. */
+  private consumeIntake(call: ApiCall): void {
+    const ids =
+      call.op === "createMedia"
+        ? [call.image.id]
+        : call.op === "createPost" || call.op === "updatePost"
+          ? (call.images?.taken.map(({ id }) => id) ?? [])
+          : [];
+    if (!ids.length) return;
+    const reserved = this.db
+      .delete(apiIntakes)
+      .where(and(inArray(apiIntakes.mediaId, ids), isNull(apiIntakes.sweptAt)))
+      .returning({ id: apiIntakes.mediaId })
+      .all();
+    // The alarm claimed at least one of the files.
+    if (reserved.length !== ids.length) throw new IntakeGone();
+  }
+
+  /**
+   * The request made no rows. Release every place, keeping a record for
+   * the alarm only where the bucket may still hold bytes or parts.
+   * A request that stopped before reporting this stays covered too.
+   */
+  abandonIntake(cleaned: string[], retry: string[], now: number): void {
+    this.storage.transactionSync(() => {
+      if (cleaned.length) {
+        this.db
+          .delete(apiIntakes)
+          .where(inArray(apiIntakes.mediaId, cleaned))
+          .run();
+      }
+      if (retry.length) {
+        this.db
+          .update(apiIntakes)
+          .set({ sweptAt: now })
+          .where(
+            and(inArray(apiIntakes.mediaId, retry), isNull(apiIntakes.sweptAt)),
+          )
+          .run();
+      }
+    });
   }
 
   /**
@@ -2172,72 +2257,20 @@ export class WorkspaceStore {
     call: ApiCall,
     now: number,
     apiKeyId: string,
-    repeat?: { key: string; fingerprint: string },
+    repeat?: ApiRepeat,
   ): ApiAnswer {
-    const bench: ApiBench = {
-      db: this.db,
-      now,
-      mutate: (name, args) =>
-        this.run([{ name, args }], now, "server", {
-          requester: { source: "api", apiKeyId },
-        })[0] ?? null,
-      pushMark: () =>
-        this.db
-          .select({ last: max(pushOutbox.id) })
-          .from(pushOutbox)
-          .get()?.last ?? 0,
-      dropPushesSince: (mark, notificationId) => {
-        this.db
-          .delete(pushOutbox)
-          .where(
-            and(
-              gt(pushOutbox.id, mark),
-              eq(pushOutbox.notificationId, notificationId),
-            ),
-          )
-          .run();
-      },
-    };
+    const bench = this.apiBench(now, apiKeyId);
     const carried: { out?: ApiAnswer } = {};
-    // The images that the Worker has taken in for the call, whose rows it
-    // makes: their records go with the rows, `apiIntakes` of schema.ts.
-    const taken =
-      call.op === "createMedia"
-        ? [call.image.id]
-        : call.op === "createPost" || call.op === "updatePost"
-          ? (call.images?.taken.map(({ id }) => id) ?? [])
-          : [];
     const run = () =>
       this.once(repeat?.key, now, () => {
-        if (taken.length > 0) {
-          const open = this.db
-            .select({ id: apiIntakes.mediaId })
-            .from(apiIntakes)
-            .where(
-              and(
-                inArray(apiIntakes.mediaId, taken),
-                isNull(apiIntakes.sweptAt),
-              ),
-            )
-            .all();
-          // The alarm has begun to delete the bytes of one of them.
-          if (open.length !== new Set(taken).size) throw new IntakeGone();
-        }
         let answer: ApiAnswer;
         try {
-          // A transaction within the transaction, for what a refusal
-          // undoes: the refusal is kept under the key all the same, and
-          // the records of the images stay, for the alarm to delete what
-          // the bucket has of them where the Worker does not.
+          // A refusal undoes the rows and restores the reservations for
+          // cleanup. Consuming them first avoids counting the same image
+          // again when media.create checks the limit.
           answer = this.storage.transactionSync(() => {
-            const made = carryOut(call, bench);
-            if (taken.length > 0) {
-              this.db
-                .delete(apiIntakes)
-                .where(inArray(apiIntakes.mediaId, taken))
-                .run();
-            }
-            return made;
+            this.consumeIntake(call);
+            return carryOut(call, bench);
           });
         } catch (error) {
           if (!(error instanceof ApiRefusal)) throw error;
@@ -2266,7 +2299,22 @@ export class WorkspaceStore {
     }
     // Carried out now, and answered with what it did.
     if (carried.out) return carried.out;
-    if (repeat && kept.fingerprint !== repeat.fingerprint) {
+    if (!repeat) throw new Error("No answer to a call without a key");
+    return this.replay(kept, repeat, now);
+  }
+
+  /** Only a call of the public API can have a key in its namespace. */
+  private replay(
+    outcome: KeyedOutcome,
+    repeat: ApiRepeat,
+    now: number,
+  ): ApiAnswer {
+    const kept = outcome as {
+      ok: true;
+      fingerprint: string;
+      answer: KeptApiAnswer;
+    };
+    if (kept.fingerprint !== repeat.fingerprint) {
       return {
         ok: false,
         status: 422,
@@ -2274,7 +2322,38 @@ export class WorkspaceStore {
           "This Idempotency-Key was used for another request. A new request takes a new key.",
       };
     }
-    return replayOf(kept.answer as KeptApiAnswer, bench);
+    return replayOf(kept.answer, this.apiBench(now));
+  }
+
+  private apiBench(now: number, apiKeyId?: string): ApiBench {
+    return {
+      db: this.db,
+      now,
+      mutate: (name, args) => {
+        if (apiKeyId === undefined) throw new Error("A replay cannot write");
+        return (
+          this.run([{ name, args }], now, "server", {
+            requester: { source: "api", apiKeyId },
+          })[0] ?? null
+        );
+      },
+      pushMark: () =>
+        this.db
+          .select({ last: max(pushOutbox.id) })
+          .from(pushOutbox)
+          .get()?.last ?? 0,
+      dropPushesSince: (mark, notificationId) => {
+        this.db
+          .delete(pushOutbox)
+          .where(
+            and(
+              gt(pushOutbox.id, mark),
+              eq(pushOutbox.notificationId, notificationId),
+            ),
+          )
+          .run();
+      },
+    };
   }
 
   /**
@@ -2663,6 +2742,18 @@ export class WorkspaceStore {
             // a failure of the transaction around it.
             if (error instanceof StorageFailure) throw error;
             throw new Refused(refusalOf(error, this.where));
+          }
+          // The optimistic mutator sees only media rows. Count the API
+          // reservations too, still inside the transaction. A database
+          // error here must leave the mutation unconfirmed.
+          if (
+            mutation.name === "media.create" &&
+            this.uploading > maxUploading
+          ) {
+            throw new Refused({
+              code: "too_many_uploads",
+              message: `At most ${maxUploading} images can be on their way at a time, including uploads through the API. Wait for the uploads to finish`,
+            });
           }
         });
       } catch (error) {

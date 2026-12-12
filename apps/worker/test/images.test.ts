@@ -617,7 +617,9 @@ it("keeps an image that the public API is taking in when the alarm looks through
   // Another file beside them really was left behind.
   const id = newId();
   const workspace = await identityOf(test, workspaceId);
-  expect(await objectOf(workspaceId).beginIntake(workspace, [id])).toBe(true);
+  expect(await objectOf(workspaceId).beginIntake(workspace, [id])).toBe(
+    "reserved",
+  );
   for (const file of ["upload", "original", "thumbnail"]) {
     await env.MEDIA.put(`${workspaceId}/${id}/${file}`, "bytes");
   }

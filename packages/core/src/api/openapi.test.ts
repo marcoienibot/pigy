@@ -157,16 +157,21 @@ it("says of every route which scope it takes, and what a write can be refused wi
       "uploadMedia",
     ].sort(),
   );
-  // What a route that takes images is refused for besides: an image that
-  // took too long, and the uploads of a person in a minute.
-  const takingImages = Object.entries<ApiOperation>(apiOperations)
+  // Reading the request body can be interrupted on every route with one.
+  const readingBodies = Object.entries<ApiOperation>(apiOperations)
     .filter(
       ([, { path, method }]) =>
         "408" in ((document.paths[path]?.[method]?.responses ?? {}) as object),
     )
     .map(([name]) => name);
-  expect(takingImages.sort()).toEqual(
-    ["createPost", "updatePost", "uploadMedia"].sort(),
+  expect(readingBodies.sort()).toEqual(
+    [
+      "createPost",
+      "movePost",
+      "putPostingSchedule",
+      "updatePost",
+      "uploadMedia",
+    ].sort(),
   );
 });
 
