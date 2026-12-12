@@ -1437,6 +1437,34 @@ describe("what a request leaves in the bucket", () => {
       duplex: "half",
     } as RequestInit);
 
+  it("counts a file of unknown length and each image URL as a 20 MiB image", async () => {
+    const { test, api, secret } = await ready("live");
+    const file = await photo();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(file);
+        controller.close();
+      },
+    });
+    const request = uploadRequest(secret, body);
+    expect(request.headers.has("content-length")).toBe(false);
+    expect((await test.browser().send(request)).status).toBe(201);
+    // Each image gets four chunks plus the start and end of an upload.
+    // The editor's larger video limit must not increase either charge.
+    const usage = () =>
+      drizzle(env.DB).select({ count: uploadUses.count }).from(uploadUses);
+    expect(await usage()).toEqual([{ count: 6 }]);
+    await api.create({
+      text: "",
+      saveToDraft: true,
+      assets: [
+        { image: { url: sandboxImage } },
+        { image: { url: webImages.moved } },
+      ],
+    });
+    expect(await usage()).toEqual([{ count: 18 }]);
+  });
+
   it("goes on with an upload whose client has gone, until its parts are dropped", async () => {
     const { test, workspace, secret } = await ready("live");
     const { begun, billed } = watchUploads();

@@ -2,7 +2,6 @@ import {
   type ApiScope,
   idSchema,
   maxImageBytes,
-  maxUploadChunks,
   maxUploading,
   uploadChunks,
   uuidv7,
@@ -253,6 +252,10 @@ type CallOf = (
   dependencies: AppDependencies,
 ) => ApiCall | ImageIntake;
 
+// A start, a request per chunk and a finish. Before fetching an image
+// or reading an upload of unknown length, allow for the largest image.
+const imageUploadWeight = (size = maxImageBytes) => uploadChunks(size) + 2;
+
 /**
  * The call of a post, with the images that its assets name by their
  * addresses fetched and taken in before, by `take`. The workspace
@@ -271,9 +274,8 @@ function withImages(
   return {
     ids: addresses.map(({ id }) => id),
     take: async (intake) => {
-      // Only a new call fetches images. Each address counts as the
-      // largest file that the app would upload.
-      await countedUploads(c, now(), addresses.length * (maxUploadChunks + 2));
+      // Only a new call fetches images.
+      await countedUploads(c, now(), addresses.length * imageUploadWeight());
       const images = await takeAddresses(
         intake,
         reachOf(c.var.api.workspace, c.env, fetch).fetch,
@@ -298,7 +300,7 @@ async function countedUploads(c: ApiContext, now: Date, weight: number) {
   c.header("Retry-After", String(apiRateLimit.periodSeconds));
   throw new HTTPException(429, {
     message:
-      "This person has uploaded more images in the last minute than pigy takes, in the app and with their API keys together. Try again later.",
+      "This person has uploaded more files in the last minute than pigy takes, in the app and with their API keys together. Try again later.",
   });
 }
 
@@ -523,7 +525,7 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
       if (decision === "full") {
         c.header("Retry-After", String(apiRateLimit.periodSeconds));
         throw new HTTPException(429, {
-          message: `At most ${maxUploading} images can be on their way to this workspace at a time. Wait for uploads to finish.`,
+          message: `At most ${maxUploading} files can be on their way to this workspace at a time. Wait for uploads to finish.`,
         });
       }
       if (decision !== "reserved") return decision;
@@ -600,11 +602,7 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
     }
     // A key that is refused is refused before the file is read.
     idempotencyKeyOf(c);
-    await countedUploads(
-      c,
-      at,
-      (declared === undefined ? maxUploadChunks : uploadChunks(declared)) + 2,
-    );
+    await countedUploads(c, at, imageUploadWeight(declared));
     const id = uuidv7(at);
     // Unlike a JSON post, this request has no fingerprint until the
     // whole file has arrived.
