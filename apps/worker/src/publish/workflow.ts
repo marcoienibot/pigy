@@ -100,9 +100,9 @@ import { retryWaitSeconds } from "./retry.ts";
  *    original, `imagesFor` of src/media/variants.ts. It asks nothing of
  *    the network, and a failure of the bucket or of what makes images is
  *    tried again as a network that asks for that is, and ends the
- *    delivery as failed when it never works. What it returns says which file each image goes out
- *    as, and what that file is: no bytes. A post without images skips
- *    the step, as every run from before pigy had images does.
+ *    delivery as failed when it never works. For a video it checks that
+ *    the bucket still has the original. The result names the files and
+ *    describes them without their bytes. Posts without media skip it.
  *    A `card-picture-N` step for each card that offers a picture reads
  *    and uploads it. Only the public reference goes to the next step.
  * 5. `publish` of @pigy/providers drives the adapter of the network: each
@@ -808,6 +808,9 @@ export async function deliver(
     };
   };
 
+  const hasMedia = (part: PostContent["parts"][number]) =>
+    Boolean(part.media?.length || part.video);
+
   // The workflow has no incoming request to name this deployment.
   const ownHosts =
     env.APP_URL && URL.canParse(env.APP_URL) ? [new URL(env.APP_URL).host] : [];
@@ -833,17 +836,13 @@ export async function deliver(
     // again, so its page is not read again: a delivery that is tried
     // again reads for what is left of it.
     const published = progress?.parts.length ?? 0;
-    // Nor is one read for a part with images: a post shows its images
-    // or the card of its link, and where pigy makes the card, the images
-    // are what it sends.
-    // LinkedIn makes a single post, with the images of every part.
-    if (
-      channel.network === "linkedin" &&
-      content.parts.some((part) => part.media?.length)
-    )
+    // Images or a video take the place of the card. LinkedIn joins the
+    // parts, so an attachment anywhere replaces its one card.
+    const attached = content.parts.map(hasMedia);
+    if (channel.network === "linkedin" && attached.some(Boolean))
       return content;
     const links = cardLinks(channel.network, content).map((link, index) =>
-      index < published || content.parts[index]?.media?.length ? null : link,
+      index < published || attached[index] ? null : link,
     );
     if (links.every((link) => link === null)) return content;
     // Nothing is caught here. The step does not fail by itself: what a
@@ -888,12 +887,7 @@ export async function deliver(
     content,
     progress,
   }: Prepared): Promise<PostContent> => {
-    if (
-      progress?.done ||
-      content.parts.every(({ media, video }) => !media?.length && !video)
-    ) {
-      return content;
-    }
+    if (progress?.done || !content.parts.some(hasMedia)) return content;
     const made = await tried("media", async () => {
       const delivery = await asked(() =>
         deliveryOf(env.WORKSPACE, workspace, run),
@@ -1086,7 +1080,7 @@ export async function deliver(
         ...access,
         content,
         cardPictures,
-        // The images are read from the bucket, by the names that the
+        // Images and videos are read from the bucket by the names the
         // step above gave them. A network that fetches an image itself
         // is told a link that pigy signs: for a live workspace at the
         // address that this pigy is reached at, which it has to be told,

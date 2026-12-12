@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import {
   type MutatorArgs,
   mediaFilePath,
@@ -18,6 +19,7 @@ import {
   connectBlueskyLive,
   connectInSandbox,
   connectLinkedInInSandbox,
+  connectThreadsInSandbox,
 } from "./channels.ts";
 import type { Browser } from "./helpers.ts";
 import {
@@ -177,7 +179,7 @@ it("does not take a file that is no video it can read as one, and keeps nothing 
     ...facts,
     size: file.length,
   } as MutatorArgs<"media.create">);
-  expect((await client.patch()).rejected).toEqual([]);
+  expect(await client.confirmed()).toEqual([]);
   await beginUpload(browser, workspaceId, mediaId);
   expect((await sendChunk(browser, workspaceId, mediaId, file, 1)).status).toBe(
     200,
@@ -258,7 +260,8 @@ it("publishes a thread with a video to the accounts that stand for the real Mast
   const bluesky = await connectBlueskyLive(test, browser, workspaceId);
   const client = new SyncClient();
   await client.connect(browser, workspaceId);
-  const draft = await writeDraft(client, workspaceId, "First", "Second");
+  const link = "https://news.example.test/story";
+  const draft = await writeDraft(client, workspaceId, "First", link);
   const video = await upload(browser, client, workspaceId, clip());
   await attach(client, draft.partIds[1] ?? "", video.id, "The second");
 
@@ -269,12 +272,15 @@ it("publishes a thread with a video to the accounts that stand for the real Mast
     const posts = feed(test.network.world, [network]).map(({ post }) => post);
     expect(posts.map(({ text, video }) => [text, video?.alt ?? null])).toEqual([
       ["First", null],
-      ["Second", "The second"],
+      [link, "The second"],
     ]);
     const blob = posts[1]?.video?.blob ?? "";
     const bytes = test.network.world.blobs.get(blob);
     expect(bytes && holds(bytes, place)).toBe(false);
   }
+  // Bluesky takes a video in place of a card. There is no reason to
+  // fetch the page of this link while publishing.
+  expect(test.network.requests).not.toContain(`GET ${link}`);
   // One upload to each, to the networks of the test and nowhere else.
   expect(
     test.network.requests.filter((request) =>
@@ -313,21 +319,31 @@ it("sends no video to a network that pigy publishes none to yet, and says so", a
   const { browser, workspaces } = await started();
   const workspaceId = workspaces.sandbox;
   const linkedin = await connectLinkedInInSandbox(browser, workspaceId);
+  const threads = await connectThreadsInSandbox(browser, workspaceId);
   const client = new SyncClient();
   await client.connect(browser, workspaceId);
-  const draft = await writeDraft(client, workspaceId, "Not for LinkedIn");
+  const draft = await writeDraft(
+    client,
+    workspaceId,
+    "Only for accounts that take a video",
+  );
   const video = await upload(browser, client, workspaceId, clip());
   await attach(client, draft.partIds[0] ?? "", video.id);
 
-  const [targetId = ""] = await publishTo(
+  const [toLinkedIn = "", toThreads = ""] = await publishTo(
     client,
     draft.postId,
     linkedin.channel ?? "",
+    threads.channel ?? "",
   );
   expect(await ended(client, draft.postId)).toMatchObject({ status: "error" });
-  expect(targetOf(client, targetId)).toMatchObject({
+  expect(targetOf(client, toLinkedIn)).toMatchObject({
     status: "error",
     error: expect.stringContaining("pigy does not publish videos to LinkedIn"),
+  });
+  expect(targetOf(client, toThreads)).toMatchObject({
+    status: "error",
+    error: expect.stringContaining("pigy does not publish videos to Threads"),
   });
   expect(await sandboxPosts(browser)).toEqual([]);
 });
@@ -376,4 +392,11 @@ it("lets go of the video of a post 30 days after it was sent everywhere", async 
     (await browser.fetch(mediaFilePath(workspaceId, sent.id, "original")))
       .status,
   ).toBe(404);
+
+  // Put the bytes back as if the bucket deletion had failed. The sweep
+  // must find them without touching the video that is still in a draft.
+  await env.MEDIA.put(`${workspaceId}/${sent.id}/original`, clip());
+  test.advance(day);
+  await look(workspaceId);
+  expect(await kept(workspaceId)).toEqual([`${kept_.id}/original`]);
 });
