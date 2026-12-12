@@ -42,7 +42,8 @@
  *   and every other byte is zero: the samples of a track that is left
  *   out, and whatever no track refers to, where anything can hide.
  * - The times at which the movie and its tracks were made and changed
- *   are zero. They say when the video was taken.
+ *   are zero. They say when the video was taken. The free text in a
+ *   handler name or a data reference is blank too.
  *
  * What is kept as it is: the description of how the samples are coded,
  * which a decoder needs, and whatever an encoder wrote into it, and the
@@ -57,9 +58,9 @@
  * anything is read or made room for, and against what pigy reads: a box
  * that is longer than what it is in, a movie header of more than
  * `maxMovieBytes`, more than `maxTopLevelBoxes` boxes at the top or
- * `maxMovieBoxes` in the movie header, a table of more chunks than
- * `maxChunks`. Boxes are looked into only where their type says what is
- * in them, so nesting has the depth of the format and no more.
+ * `maxMovieBoxes` in the movie header, more than `maxChunks` chunks
+ * across all tracks. Boxes are looked into only where their type says
+ * what is in them, so nesting has the depth of the format and no more.
  */
 
 import { imageTypes } from "./image.ts";
@@ -95,10 +96,13 @@ export const maxTopLevelBoxes = 100;
 export const maxMovieBoxes = 10_000;
 
 /**
- * The most chunks of media data that the kept tracks have together: far
- * more than an hour of video at one frame to a chunk.
+ * Across all tracks, including those left out. A half hour with a chunk
+ * each of picture and sound 30 times a second fits. A run describes at
+ * least one chunk, so the same limit applies to runs. Both tables stay
+ * in the header. Only kept chunks become ranges, at most one range per
+ * chunk and one blank per gap, plus one final blank per media box.
  */
-export const maxChunks = 1_000_000;
+export const maxChunks = 120_000;
 
 /** The most pixels of a video's picture, as of an image's: 64 million. */
 export const maxVideoPixels = 64_000_000;
@@ -418,6 +422,8 @@ function* childrenOf(
 /** What the copy does with a box, as the scan finds it. */
 type Plan = { edits: Edit[]; blanks: Blank[] };
 
+type MovieCounts = { boxes: number; chunks: number; runs: number };
+
 /** Makes `box` a `free` box of the same length, with nothing in it. */
 function leaveOut(plan: Plan, box: Box): void {
   plan.edits.push({ at: box.start + 4, bytes: free });
@@ -441,16 +447,17 @@ type Track = {
   /** The format of the first sample description, and how many there are. */
   format: string;
   descriptions: number;
+  entry?: Box;
   /** The size of the picture as the sample description says it. */
   codedWidth: number;
   codedHeight: number;
-  sampleSize: number;
   sampleCount: number;
-  /** The sizes of the samples, where they differ: 4 bytes each. */
-  sampleSizes: Uint8Array | null;
-  /** first chunk, samples per chunk, in runs. */
-  chunkRuns: { first: number; samples: number }[];
-  chunkOffsets: number[];
+  /** One size for all samples, or a view of their sizes, four bytes each. */
+  sizes?: number | Uint8Array;
+  /** Views of the tables in the header. No arrays of rows are made. */
+  times?: Uint8Array;
+  runs?: Uint8Array;
+  offsets?: { rows: Uint8Array; width: number };
 };
 
 /**
@@ -469,7 +476,7 @@ function readTrack(
   bytes: Uint8Array,
   base: number,
   trak: Box,
-  counter: { boxes: number },
+  counter: MovieCounts,
 ): Track {
   const plan: Plan = { edits: [], blanks: [] };
   const track: Track = {
@@ -486,14 +493,11 @@ function readTrack(
     descriptions: 0,
     codedWidth: 0,
     codedHeight: 0,
-    sampleSize: 0,
     sampleCount: 0,
-    sampleSizes: null,
-    chunkRuns: [],
-    chunkOffsets: [],
   };
   let header = false;
   let media = false;
+  let info = false;
   let table = false;
   const at = (box: Box, offset: number) => box.body - base + offset;
   for (const box of childrenOf(bytes, base, trak.body, trak.end, counter)) {
@@ -541,12 +545,14 @@ function readTrack(
               break;
             }
             case "hdlr":
-              if (inner.end - inner.body < 12) {
-                throw damaged("a handler is too short");
-              }
+              if (track.handler) throw damaged("a track has two handlers");
+              clearHandlerName(plan, inner);
               track.handler = ascii(bytes, at(inner, 8), 4);
               break;
             case "minf":
+              if (info)
+                throw damaged("a track has two media information boxes");
+              info = true;
               for (const part of childrenOf(
                 bytes,
                 base,
@@ -556,26 +562,24 @@ function readTrack(
               )) {
                 switch (part.type) {
                   case "stbl":
+                    if (table) throw duplicateTable();
                     table = true;
                     readTable(bytes, base, part, track, counter);
                     break;
                   case "dinf":
-                    checkReferences(bytes, base, part, counter);
+                    checkReferences(bytes, base, part, counter, plan);
                     break;
                   case "vmhd":
                   case "smhd":
-                  case "gmhd":
                   case "nmhd":
-                  case "sthd":
-                  case "hmhd":
+                    break;
                   case "hdlr":
+                    clearHandlerName(plan, part);
                     break;
                   default:
                     leaveOut(plan, part);
                 }
               }
-              break;
-            case "elng":
               break;
             default:
               leaveOut(plan, inner);
@@ -583,9 +587,19 @@ function readTrack(
         }
         break;
       case "edts":
-      case "tref":
-      case "tapt":
+      case "tapt": {
+        const keep = box.type === "edts" ? ["elst"] : ["clef", "prof", "enof"];
+        for (const child of childrenOf(
+          bytes,
+          base,
+          box.body,
+          box.end,
+          counter,
+        )) {
+          if (!keep.includes(child.type)) leaveOut(plan, child);
+        }
         break;
+      }
       default:
         leaveOut(plan, box);
     }
@@ -594,6 +608,14 @@ function readTrack(
     throw damaged("a track lacks what a track has");
   }
   return track;
+}
+
+// Both the media handler and QuickTime's data handler can have a name
+// after their fixed fields, terminated by zero or prefixed by its length.
+function clearHandlerName(plan: Plan, box: Box) {
+  const from = box.body + 24;
+  if (from > box.end) throw damaged("a handler is too short");
+  if (from < box.end) plan.blanks.push({ from, to: box.end });
 }
 
 /**
@@ -606,11 +628,16 @@ function checkReferences(
   base: number,
   dinf: Box,
   counter: { boxes: number },
+  plan: Plan,
 ): void {
   for (const dref of childrenOf(bytes, base, dinf.body, dinf.end, counter)) {
-    if (dref.type !== "dref") continue;
+    if (dref.type !== "dref") {
+      leaveOut(plan, dref);
+      continue;
+    }
     if (dref.end - dref.body < 8)
       throw damaged("a data reference is too short");
+    let count = 0;
     for (const entry of childrenOf(
       bytes,
       base,
@@ -618,6 +645,7 @@ function checkReferences(
       dref.end,
       counter,
     )) {
+      count++;
       // A full box whose flag 1 says that the media is in this file.
       if (
         entry.end - entry.body < 4 ||
@@ -625,8 +653,31 @@ function checkReferences(
       ) {
         throw unsupported("its media is in another file");
       }
+      if (entry.type !== "url " && entry.type !== "alis") {
+        throw unsupported("it has a data reference that pigy does not know");
+      }
+      // A reference to this file needs no path.
+      if (entry.body + 4 < entry.end) {
+        plan.blanks.push({ from: entry.body + 4, to: entry.end });
+      }
+    }
+    if (count !== u32(bytes, dref.body - base + 4)) {
+      throw damaged("a table of data references has the wrong length");
     }
   }
+}
+
+const duplicateTable = () =>
+  damaged("a track has two tables for the same samples");
+
+/** A full box with a count and that many rows of a fixed width. */
+function rowsOf(bytes: Uint8Array, base: number, box: Box, width: number) {
+  if (box.end - box.body < 8) throw damaged("a sample table is too short");
+  const count = u32(bytes, box.body - base + 4);
+  if (box.end - box.body !== 8 + count * width) {
+    throw damaged("a sample table has the wrong length");
+  }
+  return bytes.subarray(box.body - base + 8, box.end - base);
 }
 
 /** Reads what the sample table says: the codec, and where the samples are. */
@@ -635,20 +686,23 @@ function readTable(
   base: number,
   stbl: Box,
   track: Track,
-  counter: { boxes: number },
+  counter: MovieCounts,
 ): void {
-  const at = (box: Box, offset: number) => box.body - base + offset;
   for (const box of childrenOf(bytes, base, stbl.body, stbl.end, counter)) {
     const length = box.end - box.body;
+    const at = box.body - base;
     switch (box.type) {
       case "stsd": {
-        if (length < 8) throw damaged("a sample description is too short");
-        track.descriptions = u32(bytes, at(box, 4));
-        if (track.descriptions < 1 || length < 16) {
-          throw damaged("a track describes no samples");
+        if (track.entry) throw duplicateTable();
+        if (length < 16) throw damaged("a sample description is too short");
+        track.descriptions = u32(bytes, at + 4);
+        if (!track.descriptions) throw damaged("a track describes no samples");
+        const entry = boxAt(bytes, at + 8, box.body + 8, box.end, false);
+        if (track.descriptions === 1 && entry.end !== box.end) {
+          throw damaged("a sample description has the wrong length");
         }
-        const entry = boxAt(bytes, at(box, 8), box.body + 8, box.end, false);
-        track.format = ascii(bytes, entry.start + 4 - base, 4);
+        track.entry = entry;
+        track.format = entry.type;
         // A visual sample entry has its width and height 24 bytes in.
         if (entry.end - entry.body >= 28) {
           track.codedWidth = u16(bytes, entry.body - base + 24);
@@ -657,102 +711,229 @@ function readTable(
         break;
       }
       case "stsz": {
+        if (track.sizes !== undefined) throw duplicateTable();
         if (length < 12) throw damaged("a table of sample sizes is too short");
-        track.sampleSize = u32(bytes, at(box, 4));
-        track.sampleCount = u32(bytes, at(box, 8));
-        if (track.sampleSize === 0) {
-          if (length < 12 + track.sampleCount * 4) {
-            throw damaged("a table of sample sizes is too short");
-          }
-          track.sampleSizes = bytes.subarray(
-            at(box, 12),
-            at(box, 12) + track.sampleCount * 4,
-          );
+        const size = u32(bytes, at + 4);
+        const count = u32(bytes, at + 8);
+        // Only a variable table costs work per sample. Its count must
+        // fit in this very box, before any sample is looked at.
+        if (length !== 12 + (size === 0 ? count * 4 : 0)) {
+          throw damaged("a table of sample sizes has the wrong length");
         }
+        track.sampleCount = count;
+        track.sizes = size || bytes.subarray(at + 12, box.end - base);
         break;
       }
       case "stz2":
         throw unsupported("its sample sizes are written in a way that is rare");
-      case "stsc": {
-        if (length < 8) throw damaged("a table of chunks is too short");
-        const count = u32(bytes, at(box, 4));
-        if (length < 8 + count * 12) {
-          throw damaged("a table of chunks is too short");
-        }
-        for (let index = 0; index < count; index++) {
-          const first = u32(bytes, at(box, 8 + index * 12));
-          const samples = u32(bytes, at(box, 12 + index * 12));
-          const before = track.chunkRuns.at(-1);
-          if (first < 1 || (before && first <= before.first)) {
-            throw damaged("a table of chunks is out of order");
-          }
-          track.chunkRuns.push({ first, samples });
-        }
+      case "stts":
+        if (track.times) throw duplicateTable();
+        track.times = rowsOf(bytes, base, box, 8);
         break;
-      }
+      case "stsc":
+        if (track.runs) throw duplicateTable();
+        track.runs = rowsOf(bytes, base, box, 12);
+        counter.runs += track.runs.length / 12;
+        break;
       case "stco":
       case "co64": {
-        if (length < 8) throw damaged("a table of chunk offsets is too short");
-        const count = u32(bytes, at(box, 4));
-        const size = box.type === "co64" ? 8 : 4;
-        if (count > maxChunks) {
-          throw damaged("it has more chunks than pigy reads");
-        }
-        if (length < 8 + count * size) {
-          throw damaged("a table of chunk offsets is too short");
-        }
-        for (let index = 0; index < count; index++) {
-          const offset = at(box, 8 + index * size);
-          track.chunkOffsets.push(
-            size === 8 ? u64(bytes, offset) : u32(bytes, offset),
-          );
-        }
+        if (track.offsets) throw duplicateTable();
+        const width = box.type === "co64" ? 8 : 4;
+        const rows = rowsOf(bytes, base, box, width);
+        track.offsets = { rows, width };
+        counter.chunks += rows.length / width;
         break;
       }
+      // Timing, sync points, dependencies, padding and sample groups.
+      // In particular AAC can need its roll distance for seeking.
+      case "ctts":
+      case "cslg":
+      case "stss":
+      case "stps":
+      case "stsh":
+      case "sdtp":
+      case "stdp":
+      case "padb":
+      case "sgpd":
+      case "sbgp":
+      case "subs":
+        break;
+      default:
+        leaveOut(track.plan, box);
+    }
+    if (counter.chunks > maxChunks || counter.runs > maxChunks) {
+      throw unsupported("it has more chunks than pigy reads");
     }
   }
 }
 
+/** The bits per channel where the name of the format itself says. */
+const pcmBits: Record<string, number> = {
+  sowt: 16,
+  twos: 16,
+  in24: 24,
+  in32: 32,
+  fl32: 32,
+  fl64: 64,
+};
+
 /**
- * The bytes of the media data that `track` refers to, as ranges of the
- * file, each within one of `media`. Throws for a track whose tables do
- * not agree, or that refers to bytes outside the media data.
+ * QuickTime can write 1 in stsz for a frame of uncompressed sound.
+ * The player gets the byte count from the sound description instead.
+ * Read only layouts with one interleaved frame per sample, and require
+ * the fields that give its size to agree. Guessing from the distance to
+ * the next chunk would keep whatever a camera put between the two.
  */
-function rangesOf(track: Track, media: readonly Blank[], into: Blank[]) {
-  const { chunkOffsets, chunkRuns, sampleSize, sampleSizes, sampleCount } =
-    track;
-  if (chunkOffsets.length > 0 && chunkRuns[0]?.first !== 1) {
+function pcmSize(
+  bytes: Uint8Array,
+  base: number,
+  track: Track,
+  type: VideoType,
+) {
+  const { entry, format, sizes } = track;
+  const unknown = () =>
+    unsupported("pigy cannot tell how many bytes each frame of PCM sound uses");
+  if (!entry || entry.end - entry.body < 28 || typeof sizes !== "number") {
+    throw unknown();
+  }
+  const at = entry.body - base;
+  const version = u16(bytes, at + 8);
+  let channels = u16(bytes, at + 16);
+  let bits = u16(bytes, at + 18);
+  if (format === "lpcm") {
+    // The old channel count and bit depth are placeholders in version 2.
+    if (
+      version !== 2 ||
+      entry.end - entry.body < 64 ||
+      u32(bytes, at + 28) !== 72
+    ) {
+      throw unknown();
+    }
+    channels = u32(bytes, at + 40);
+    bits = u32(bytes, at + 48);
+    const flags = u32(bytes, at + 52);
+    if (
+      (flags & 32) !== 0 || // separate channels
+      u32(bytes, at + 60) !== 1 ||
+      u32(bytes, at + 56) !== (channels * bits) / 8
+    ) {
+      throw unknown();
+    }
+  } else if (version === 1) {
+    // in24 and in32 still write 16 in the old field. The version 1
+    // extension says how many bytes per channel and per frame.
+    if (entry.end - entry.body < 44 || u32(bytes, at + 28) !== 1) {
+      throw unknown();
+    }
+    bits = u32(bytes, at + 32) * 8;
+    if (u32(bytes, at + 36) !== (channels * bits) / 8) throw unknown();
+  } else if (version !== 0) {
+    throw unknown();
+  }
+  if (
+    !channels ||
+    ![8, 16, 24, 32, 64].includes(bits) ||
+    (pcmBits[format] !== undefined && bits !== pcmBits[format])
+  ) {
+    throw unknown();
+  }
+  const frame = (channels * bits) / 8;
+  if (sizes === frame || (sizes === 1 && type === "video/quicktime"))
+    return frame;
+  throw unknown();
+}
+
+/**
+ * The bytes that a kept track refers to. Each run of the chunk table
+ * names the first chunk it describes and the number of samples in each.
+ * The sample count, the times and the runs must all agree. A fixed-size
+ * run, even of millions of sound frames, costs one operation per chunk.
+ */
+function rangesOf(track: Track, into: Blank[]) {
+  const { offsets, runs, times, sizes, sampleCount } = track;
+  if (!offsets || !runs || !times || sizes === undefined) {
+    throw damaged("a track lacks a sample table");
+  }
+  const { rows, width } = offsets;
+  const chunks = rows.length / width;
+  if (!sampleCount || !chunks || !runs.length) {
+    throw damaged("a track has no samples");
+  }
+  let timed = 0;
+  for (let at = 0; at < times.length; at += 8) {
+    timed += u32(times, at);
+  }
+  if (timed !== sampleCount) {
+    throw damaged("a track lists times for a different number of samples");
+  }
+  if (u32(runs, 0) !== 1) {
     throw damaged("a table of chunks does not begin with the first");
   }
   let sample = 0;
-  let run = 0;
-  for (let chunk = 1; chunk <= chunkOffsets.length; chunk++) {
-    while ((chunkRuns[run + 1]?.first ?? Number.POSITIVE_INFINITY) <= chunk) {
-      run += 1;
+  for (let at = 0; at < runs.length; at += 12) {
+    const first = u32(runs, at);
+    const next = at + 12 < runs.length ? u32(runs, at + 12) : chunks + 1;
+    const samples = u32(runs, at + 4);
+    if (next <= first || next > chunks + 1 || !samples) {
+      throw damaged("a table of chunks has an invalid run");
     }
-    const samples = chunkRuns[run]?.samples ?? 0;
-    if (sample + samples > sampleCount) {
-      throw damaged("a track has more samples in its chunks than it lists");
+    if (u32(runs, at + 8) !== 1) {
+      throw damaged("a chunk names a missing sample description");
     }
-    let length = 0;
-    if (sampleSizes) {
-      for (let index = sample; index < sample + samples; index++) {
-        length += u32(sampleSizes, index * 4);
+    for (let chunk = first; chunk < next; chunk++) {
+      if (sample + samples > sampleCount) {
+        throw damaged("a track has more samples in its chunks than it lists");
       }
-    } else {
-      length = samples * sampleSize;
+      let length = 0;
+      if (typeof sizes === "number") {
+        length = samples * sizes;
+      } else {
+        for (let index = sample; index < sample + samples; index++) {
+          const size = u32(sizes, index * 4);
+          if (!size) throw damaged("a sample has no bytes");
+          length += size;
+        }
+      }
+      sample += samples;
+      const offset = (chunk - 1) * width;
+      const from = width === 8 ? u64(rows, offset) : u32(rows, offset);
+      into.push({ from, to: from + length });
     }
-    sample += samples;
-    const from = chunkOffsets[chunk - 1] ?? 0;
-    const to = from + length;
-    if (length === 0) continue;
-    if (!media.some((data) => from >= data.from && to <= data.to)) {
-      throw damaged("a track refers to bytes outside its media data");
-    }
-    into.push({ from, to });
   }
   if (sample !== sampleCount) {
     throw damaged("a track lists samples that are in no chunk");
+  }
+}
+
+/** Walk the ranges and media boxes together, once, in file order. */
+function blankGaps(plan: Plan, media: readonly Blank[], kept: Blank[]) {
+  kept.sort((a, b) => a.from - b.from);
+  let index = 0;
+  for (const data of media) {
+    let from = data.from;
+    let range = kept[index];
+    while (range && range.from < data.to) {
+      if (range.from < data.from || range.to > data.to) {
+        throw damaged("a track refers to bytes outside its media data");
+      }
+      if (range.from < from) throw unsupported("its chunks overlap");
+      const end = range.to;
+      if (range.from > from) {
+        // The range has been read for the last time. Reuse it for the
+        // gap before it, so even a file with a gap at every chunk has
+        // only one set of ranges in memory.
+        range.to = range.from;
+        range.from = from;
+        plan.blanks.push(range);
+      }
+      from = end;
+      index++;
+      range = kept[index];
+    }
+    if (from < data.to) plan.blanks.push({ from, to: data.to });
+  }
+  if (index < kept.length) {
+    throw damaged("a track refers to bytes outside its media data");
   }
 }
 
@@ -837,11 +1018,11 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
   if (!movie) throw damaged("it has no movie header");
   if (media.length === 0) throw damaged("it has no media data");
 
-  const bytes = await reader.bytes(movie.body, movie.end - movie.body);
-  // A copy of its own: the reader's window is not to be kept.
-  const header = bytes.slice();
+  // The last read. The tables are views into this window, and nothing
+  // in the plan holds on to it when the scan returns.
+  const header = await reader.bytes(movie.body, movie.end - movie.body);
   const base = movie.body;
-  const counter = { boxes: 0 };
+  const counter: MovieCounts = { boxes: 0, chunks: 0, runs: 0 };
   let timescale = 0;
   let duration = 0;
   let movieHeader = false;
@@ -863,8 +1044,6 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
       }
       case "trak":
         tracks.push(readTrack(header, base, box, counter));
-        break;
-      case "iods":
         break;
       case "mvex":
         throw unsupported("it is written in fragments");
@@ -899,6 +1078,9 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
       throw unsupported("a track changes how it is coded on the way");
     }
   }
+  if (audio && audioCodec === "pcm") {
+    audio.sizes = pcmSize(header, base, audio, type);
+  }
 
   // The kept tracks keep what is theirs, and every other track is left
   // out, with what is in it.
@@ -907,25 +1089,12 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
     if (track === video || track === audio) {
       plan.edits.push(...track.plan.edits);
       plan.blanks.push(...track.plan.blanks);
-      rangesOf(track, media, kept);
-      if (kept.length > maxChunks) {
-        throw damaged("it has more chunks than pigy reads");
-      }
+      rangesOf(track, kept);
     } else {
       leaveOut(plan, track.box);
     }
   }
-  // The media data that no kept track refers to is made blank.
-  kept.sort((a, b) => a.from - b.from);
-  for (const data of media) {
-    let from = data.from;
-    for (const range of kept) {
-      if (range.to <= from || range.from >= data.to) continue;
-      if (range.from > from) plan.blanks.push({ from, to: range.from });
-      from = Math.max(from, range.to);
-    }
-    if (from < data.to) plan.blanks.push({ from, to: data.to });
-  }
+  blankGaps(plan, media, kept);
 
   const seconds = (count: number, scale: number) =>
     scale > 0 && Number.isFinite(count) ? count / scale : 0;
@@ -981,21 +1150,25 @@ function typeOf(brands: Uint8Array): VideoType {
 
 /** The edits and blanks of `plan`, sorted, after a check that none overlap. */
 function ordered(plan: Plan): VideoScan["plan"] {
-  const edits = [...plan.edits].sort((a, b) => a.at - b.at);
-  const blanks = [...plan.blanks]
-    .filter(({ from, to }) => to > from)
-    .sort((a, b) => a.from - b.from);
-  const all = [
-    ...edits.map(({ at, bytes }) => ({ from: at, to: at + bytes.length })),
-    ...blanks,
-  ].sort((a, b) => a.from - b.from);
-  for (let index = 1; index < all.length; index++) {
-    const [before, after] = [all[index - 1], all[index]];
-    if (before && after && after.from < before.to) {
-      throw damaged("its boxes overlap");
+  const edits = plan.edits.sort((a, b) => a.at - b.at);
+  const blanks = plan.blanks.sort((a, b) => a.from - b.from);
+  let end = 0;
+  let e = 0;
+  let b = 0;
+  while (e < edits.length || b < blanks.length) {
+    const edit = edits[e];
+    const blank = blanks[b];
+    if (edit && (!blank || edit.at < blank.from)) {
+      if (edit.at < end) throw damaged("its boxes overlap");
+      end = edit.at + edit.bytes.length;
+      e++;
+    } else if (blank) {
+      if (blank.from < end) throw damaged("its boxes overlap");
+      end = blank.to;
+      b++;
     }
   }
-  return { edits, blanks };
+  return plan;
 }
 
 /**

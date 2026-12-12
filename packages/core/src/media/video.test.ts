@@ -8,6 +8,7 @@ import {
   fullBox,
   inPieces,
   largeBox,
+  soundFill,
   utf8,
   videoFile,
 } from "./test-images.ts";
@@ -24,6 +25,44 @@ import {
 } from "./video.ts";
 
 const scan = (bytes: Uint8Array) => scanVideo(memoryBytes(bytes));
+
+// In the fixtures below the movie is last. Change a box of a track and
+// the sizes of its parents, leaving all the media offsets valid.
+function replaceInTrack(
+  file: Uint8Array,
+  path: string,
+  change: (box: Uint8Array) => Uint8Array,
+  track = 1,
+) {
+  const sizes = new DataView(file.buffer, file.byteOffset, file.byteLength);
+  const parents: number[] = [];
+  let at = 0;
+  for (const type of ["moov", "trak", ...(path ? path.split("/") : [])]) {
+    at += indexOf(file.subarray(at), utf8(type)) - 4;
+    if (type === "trak") {
+      for (let n = 1; n < track; n++) at += sizes.getUint32(at);
+    }
+    parents.push(at);
+    at += 8;
+  }
+  const start = at - 8;
+  const end = start + sizes.getUint32(start);
+  const result = concat(
+    file.subarray(0, start),
+    change(file.slice(start, end)),
+    file.subarray(end),
+  );
+  parents.pop();
+  for (const parent of parents) {
+    result.set(
+      be(sizes.getUint32(parent) + result.length - file.length, 4),
+      parent,
+    );
+  }
+  return result;
+}
+
+const table = "mdia/minf/stbl";
 
 /** The copy that pigy keeps of `bytes`, read in pieces of `piece`. */
 async function copyOf(bytes: Uint8Array, piece = 1000) {
@@ -196,6 +235,137 @@ describe("what is not taken", () => {
 });
 
 describe("hostile files", () => {
+  test("a second size table cannot change the count of a variable table", async () => {
+    // Two entries would already run past the one size. A fixed table
+    // could as easily claim billions, without making the file bigger.
+    const file = videoFile({ frames: 1 });
+    file.set(be(2, 4), indexOf(file, utf8("stsc")) + 16);
+    const both = replaceInTrack(file, `${table}/stsz`, (sizes) =>
+      concat(sizes, fullBox("stsz", 0, 0, be(1, 4), be(2, 4))),
+    );
+    expect((await refusal(both)).message).toContain("two tables");
+  });
+
+  test.each(["stsd", "stts", "stsc", "stco", "co64", "stbl"])(
+    "two %s boxes cannot describe one track",
+    async (type) => {
+      const file = videoFile({ frames: 1, largeSizes: type === "co64" });
+      const path = type === "stbl" ? table : `${table}/${type}`;
+      // Even an empty second table creates two interpretations of
+      // where to look for the pictures.
+      const both = replaceInTrack(file, path, (original) => {
+        if (type === "stbl") return concat(original, box(type));
+        if (type === "stsd") return concat(original, original);
+        return concat(original, fullBox(type, 0, 0, be(0, 4)));
+      });
+      expect((await refusal(both)).message).toContain("two tables");
+    },
+  );
+
+  test("one track with offsets of both widths", async () => {
+    const file = replaceInTrack(videoFile(), `${table}/stco`, (offsets) =>
+      concat(offsets, fullBox("co64", 0, 0, be(0, 4))),
+    );
+    expect((await refusal(file)).message).toContain("two tables");
+  });
+
+  test("a duration and codec without any picture tables", async () => {
+    const file = videoFile();
+    for (const type of ["stsz", "stsc", "stco"])
+      file.set(utf8("free"), indexOf(file, utf8(type)));
+    expect((await refusal(file)).code).toBe("damaged");
+  });
+
+  test("picture tables that all say there are no frames", async () => {
+    let file = videoFile();
+    for (const type of ["stsz", "stsc", "stco", "stts"]) {
+      file = replaceInTrack(file, `${table}/${type}`, () =>
+        fullBox(type, 0, 0, be(0, type === "stsz" ? 8 : 4)),
+      );
+    }
+    expect((await refusal(file)).code).toBe("damaged");
+  });
+
+  test("a picture sample with no bytes inside a nonempty chunk", async () => {
+    const file = videoFile({ frames: 2 });
+    file.set(be(2, 4), indexOf(file, utf8("stsc")) + 16);
+    file.set(be(0, 4), indexOf(file, utf8("stsz")) + 20);
+    const oneChunk = replaceInTrack(file, `${table}/stco`, (offsets) =>
+      fullBox("stco", 0, 0, be(1, 4), offsets.subarray(16, 20)),
+    );
+    expect((await refusal(oneChunk)).code).toBe("damaged");
+  });
+
+  test("the sample times count a different number of pictures", async () => {
+    const file = videoFile();
+    file.set(be(29, 4), indexOf(file, utf8("stts")) + 12);
+    expect((await refusal(file)).code).toBe("damaged");
+  });
+
+  test("a run beginning beyond the last chunk", async () => {
+    const file = replaceInTrack(
+      videoFile({ frames: 1 }),
+      `${table}/stsc`,
+      (runs) =>
+        fullBox(
+          "stsc",
+          0,
+          0,
+          be(2, 4),
+          runs.subarray(16),
+          be(2, 4),
+          be(1, 4),
+          be(1, 4),
+        ),
+    );
+    expect((await refusal(file)).code).toBe("damaged");
+  });
+
+  test("a chunk referring to a description that is missing", async () => {
+    const file = videoFile();
+    file.set(be(2, 4), indexOf(file, utf8("stsc")) + 20);
+    expect((await refusal(file)).code).toBe("damaged");
+  });
+
+  test("two chunks cannot claim the same bytes", async () => {
+    const file = videoFile();
+    const first = indexOf(file, utf8("stco")) + 12;
+    file.copyWithin(first + 4, first, first + 4);
+    expect((await refusal(file)).message).toContain("overlap");
+  });
+
+  test.each(["stco", "stsc"])(
+    "the limit on %s rows is shared even with discarded tracks",
+    async (type) => {
+      // Three extra tracks, each within the limit. The pictures and
+      // sound of the movie put it over. No media need be allocated.
+      const count = 40_000;
+      const stride = type === "stsc" ? 12 : 4;
+      const rows = new Uint8Array(count * stride);
+      const view = new DataView(rows.buffer);
+      for (let index = 0; index < count; index++) {
+        view.setUint32(index * stride, index + 1);
+        if (type === "stsc") {
+          view.setUint32(index * stride + 4, 1);
+          view.setUint32(index * stride + 8, 1);
+        }
+      }
+      const file = replaceInTrack(
+        videoFile({ metadataTrack: "metadata" }),
+        `${table}/${type}`,
+        () => fullBox(type, 0, 0, be(count, 4), rows),
+        3,
+      );
+      const many = replaceInTrack(
+        file,
+        "",
+        (track) => concat(track, track, track),
+        3,
+      );
+      expect((await refusal(many)).message).toContain("more chunks");
+    },
+  );
+
   test("a box whose length is longer than the file", async () => {
     const file = videoFile();
     const at = indexOf(file, utf8("mdat")) - 4;
@@ -329,8 +499,191 @@ describe("hostile files", () => {
   });
 });
 
+describe("QuickTime PCM sound", () => {
+  // The fixture's 32 bytes of stereo, 16-bit sound form eight frames,
+  // all in one chunk. QuickTime can write 1 for the size of each.
+  function stereo(size: number) {
+    let file = videoFile({
+      brand: "qt  ",
+      frames: 1,
+      audioFormat: "sowt",
+      metadataTrack: "private",
+    });
+    file = replaceInTrack(
+      file,
+      `${table}/stsz`,
+      () => fullBox("stsz", 0, 0, be(size, 4), be(8, 4)),
+      2,
+    );
+    file = replaceInTrack(
+      file,
+      `${table}/stts`,
+      () => fullBox("stts", 0, 0, be(1, 4), be(8, 4), be(1, 4)),
+      2,
+    );
+    return replaceInTrack(
+      file,
+      `${table}/stsc`,
+      (runs) => {
+        runs.set(be(8, 4), 20);
+        return runs;
+      },
+      2,
+    );
+  }
+
+  test.each([1, 4])(
+    "keeps all the sound and no more when the size is %i",
+    async (size) => {
+      const file = stereo(size);
+      const { copy, found } = await copyOf(file, 5);
+      const start = indexOf(file, utf8("mdat")) + 4 + 64;
+      expect(copy.subarray(start, start + 32)).toEqual(
+        concat(be(0, 4), new Uint8Array(28).fill(soundFill)),
+      );
+      expect(contains(copy, utf8("private"))).toBe(false);
+      expect((await scan(copy)).facts).toEqual(found.facts);
+    },
+  );
+
+  test.each([1, 2])(
+    "reads the frame size from a version %i sound description",
+    async (version) => {
+      // Both extensions describe four bytes per frame. Version 1 has
+      // one 32-bit channel. Version 2 has two channels of 16 bits and
+      // puts a placeholder in the old channel field.
+      const entry = new Uint8Array(version === 1 ? 44 : 64);
+      entry.set(be(1, 2), 6);
+      entry.set(be(version, 2), 8);
+      entry.set(be(version === 1 ? 1 : 3, 2), 16);
+      entry.set(be(16, 2), 18);
+      if (version === 1) {
+        entry.set(concat(be(1, 4), be(4, 4), be(4, 4), be(2, 4)), 28);
+      } else {
+        entry.set(be(72, 4), 28);
+        entry.set(be(2, 4), 40);
+        entry.set(concat(be(16, 4), be(12, 4), be(4, 4), be(1, 4)), 48);
+      }
+      const file = replaceInTrack(
+        stereo(1),
+        `${table}/stsd`,
+        () =>
+          fullBox(
+            "stsd",
+            0,
+            0,
+            be(1, 4),
+            box(version === 1 ? "in32" : "lpcm", entry),
+          ),
+        2,
+      );
+      const { copy } = await copyOf(file);
+      expect(contains(copy, new Uint8Array(28).fill(soundFill))).toBe(true);
+      expect(contains(copy, utf8("private"))).toBe(false);
+    },
+  );
+
+  test("does not guess at a conflicting frame size", async () => {
+    expect((await refusal(stereo(2))).message).toContain("PCM");
+  });
+
+  test("does not guess at a sound description it cannot read", async () => {
+    const file = stereo(1);
+    file.set(be(3, 2), indexOf(file, utf8("sowt")) + 12);
+    expect((await refusal(file)).message).toContain("PCM");
+  });
+});
+
 describe("the copy that pigy keeps", () => {
   const place = "+52.3700+004.8900+002.000/";
+
+  test.each(["mdia/hdlr", "mdia/minf/hdlr"])(
+    "clears the name of %s",
+    async (path) => {
+      const file = replaceInTrack(
+        videoFile({ brand: "qt  " }),
+        path === "mdia/hdlr" ? path : "mdia/minf/smhd",
+        (original) =>
+          path === "mdia/hdlr"
+            ? box("hdlr", original.subarray(8, 32), utf8(place), be(0, 1))
+            : concat(
+                original,
+                fullBox(
+                  "hdlr",
+                  0,
+                  0,
+                  utf8("dhlrurl "),
+                  be(0, 12),
+                  be(place.length, 1),
+                  utf8(place),
+                ),
+              ),
+        2,
+      );
+      const { copy, found } = await copyOf(file, 3);
+      expect(contains(copy, utf8(place))).toBe(false);
+      expect((await scan(copy)).facts).toEqual(found.facts);
+    },
+  );
+
+  test.each([table, "mdia/minf/dinf", "edts", "tapt"])(
+    "clears private boxes and padding in %s",
+    async (path) => {
+      const extras = concat(
+        box("uuid", be(0, 16), utf8(place)),
+        box("free", utf8(place)),
+        box("priv", utf8(place)),
+      );
+      const file =
+        path === "edts" || path === "tapt"
+          ? replaceInTrack(videoFile(), "tkhd", (header) =>
+              concat(header, box(path, extras)),
+            )
+          : replaceInTrack(videoFile(), path, (original) =>
+              box(
+                path === table ? "stbl" : "dinf",
+                original.subarray(8),
+                extras,
+              ),
+            );
+      const { copy, found } = await copyOf(file, 7);
+      expect(contains(copy, utf8(place))).toBe(false);
+      expect(contains(copy, utf8("priv"))).toBe(false);
+      expect((await scan(copy)).facts).toEqual(found.facts);
+    },
+  );
+
+  test("keeps the self-contained reference without a path left in it", async () => {
+    const file = replaceInTrack(videoFile(), "mdia/minf/dinf/dref", () =>
+      fullBox("dref", 0, 0, be(1, 4), fullBox("url ", 0, 1, utf8(place))),
+    );
+    const { copy, found } = await copyOf(file);
+    expect(contains(copy, utf8(place))).toBe(false);
+    expect((await scan(copy)).facts).toEqual(found.facts);
+  });
+
+  test("preserves the samples but blanks the gaps in separate media boxes", async () => {
+    const file = videoFile({ frames: 2, audioFormat: null });
+    const at = indexOf(file, utf8("mdat")) + 4;
+    const first = file.slice(at, at + 64);
+    const second = file.slice(at + 64, at + 128);
+    const gap = utf8(place);
+    const split = concat(
+      file.subarray(0, at - 8),
+      box("mdat", first, gap),
+      box("mdat", gap, second, gap),
+      file.subarray(at + 128),
+    );
+    const offset = indexOf(split, utf8("stco")) + 12;
+    split.set(be(at + 64 + 8 + 2 * gap.length, 4), offset + 4);
+    const { copy } = await copyOf(split, 1);
+    expect(contains(copy, gap)).toBe(false);
+    expect(contains(copy, first)).toBe(true);
+    expect(contains(copy, second)).toBe(true);
+    // The first sample would cross the end of one box into the next.
+    split.set(be(at + 1 + gap.length, 4), offset);
+    expect((await refusal(split)).message).toContain("outside its media data");
+  });
 
   test("has what the phone wrote of the place blank, and every frame where it was", async () => {
     const file = videoFile({
