@@ -3,6 +3,7 @@ import type {
   SimImage,
   SimPost,
   SimToken,
+  SimVideo,
   SimWorld,
   Table,
 } from "../world/index.ts";
@@ -46,8 +47,7 @@ export type ThreadsPost = SimPost & {
   /** The part of the address of the post that names it. */
   shortcode: string;
   /**
-   * What the post has besides its text: an image or a carousel of them,
-   * which an app can post, and a video, which a person can in the app of
+   * What the post has besides its text, as it is shown by
    * Threads. A post of plain text has none.
    */
   media?: "IMAGE" | "VIDEO" | "CAROUSEL_ALBUM";
@@ -73,11 +73,12 @@ export type Container = {
    * What it is of: a text, an image, or a carousel of images. A
    * container from before images is of a text.
    */
-  mediaType?: "TEXT" | "IMAGE" | "CAROUSEL";
+  mediaType?: "TEXT" | "IMAGE" | "VIDEO" | "CAROUSEL";
   /** An item of a carousel, which is published only with the carousel. */
   carouselItem?: boolean;
   /** The image that Threads fetched for it, with what it shows. */
   image?: SimImage;
+  video?: SimVideo;
   /** The items of a carousel, by their containers, in order. */
   children?: string[];
   /** Why Threads could not prepare it: it is then of no use. */

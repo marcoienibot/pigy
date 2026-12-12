@@ -1,5 +1,10 @@
 import type { Fetch } from "@pigy/core";
-import { imageInfo, type SimImage } from "../world/index.ts";
+import {
+  imageInfo,
+  type SimImage,
+  type SimVideo,
+  videoInfo,
+} from "../world/index.ts";
 import { type GraphError, graphError, json } from "./http.ts";
 import {
   type Container,
@@ -18,7 +23,7 @@ import {
 import { countCharacters, findEntities, maxCharacters } from "./text.ts";
 
 /**
- * The parts of the Threads API that an app uses to post text and images
+ * The parts of the Threads API that an app uses to post text, images and videos
  * for an account, after https://developers.facebook.com/docs/threads:
  * "Posts", "Carousel Posts", "Reply Management", "Retrieve Threads Media
  * Objects", "Delete Posts", "Rate Limiting" and "Troubleshooting".
@@ -174,10 +179,9 @@ function statusOf(state: State, container: Container) {
   return container.error === undefined ? "FINISHED" : "ERROR";
 }
 
-// What a container can be made with that this does not simulate: videos,
+// What a container can be made with that this does not simulate:
 // links, quotes, polls, topics, places, and publishing in one step.
 const notSimulated = [
-  "video_url",
   "link_attachment",
   "quote_post_id",
   "poll_attachment",
@@ -196,6 +200,7 @@ const known = [
   "reply_control",
   "access_token",
   "image_url",
+  "video_url",
   "alt_text",
   "is_carousel_item",
   "children",
@@ -218,17 +223,16 @@ export const maxAltLength = 1000;
 export const carouselRange = { min: 2, max: 20 } as const;
 
 /**
- * The image at `url`, as Threads fetches the `image_url` of a container:
+ * The file at `url`, as Threads fetches the image or video of a container:
  * with `web`, which is whatever the world reaches of the web, or what is
  * wrong with it. Threads documents what it takes, and not what it says
  * of what it does not: GUESS, the words. They never repeat the address,
  * which can be good for whoever has it.
  */
-async function fetchedImage(
-  world: State["world"],
+async function fetchedFile(
   web: Fetch | undefined,
   url: string,
-): Promise<SimImage | { error: string }> {
+): Promise<Uint8Array | { error: string }> {
   let response: Response;
   try {
     if (!web) throw new TypeError("This world reaches no web");
@@ -243,7 +247,14 @@ async function fetchedImage(
       error: `The media could not be fetched from the URI: it answered with HTTP ${response.status}.`,
     };
   }
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+function imageOf(
+  world: State["world"],
+  bytes: Uint8Array,
+  alt: string,
+): SimImage | { error: string } {
   if (bytes.length > maxImageBytes) {
     return { error: "The image is larger than 8 MB." };
   }
@@ -263,18 +274,53 @@ async function fetchedImage(
     width: info.width,
     height: info.height,
     size: bytes.length,
-    alt: "",
+    alt,
+  };
+}
+
+/** GUESS: Threads accepts silent video and checks the average frame rate. */
+function videoOf(
+  world: State["world"],
+  bytes: Uint8Array,
+  alt: string,
+): SimVideo | { error: string } {
+  const info = videoInfo(bytes);
+  if (
+    !info ||
+    !["avc1", "avc3", "hvc1", "hev1"].includes(info.videoFormat) ||
+    (info.audioFormat !== null && info.audioFormat !== "mp4a")
+  ) {
+    return { error: "The video format is not supported." };
+  }
+  const { width, height, duration, frameRate, type } = info;
+  if (
+    bytes.length > 1_000_000_000 ||
+    duration > 300_000 ||
+    width > 1920 ||
+    Math.max(width, height) > maxAspectRatio * Math.min(width, height) ||
+    (frameRate !== null && (frameRate < 23 || frameRate > 60))
+  ) {
+    return { error: "The video is outside the limits of Threads." };
+  }
+  return {
+    blob: world.blobs.put(bytes, { type }),
+    type,
+    width,
+    height,
+    size: bytes.length,
+    duration,
+    alt,
   };
 }
 
 /**
  * `POST /me/threads`: makes a container, which `threads_publish` then
- * publishes: of a text, of an image, which Threads fetches from the
- * address `image_url` with `web`, or of a carousel, whose items are
+ * publishes: of a text, of an image or a video, which Threads fetches
+ * at `image_url` or `video_url` with `web`, or of a carousel, whose items are
  * containers of images with `is_carousel_item` that were made before.
  * `slow` is a fault: Threads takes its time to prepare it.
  *
- * GUESS: Threads fetches an image while it makes the container, and says
+ * GUESS: Threads fetches the file while it makes the container, and says
  * what was wrong with it by the status `ERROR` and `error_message` of the
  * container, and not by refusing the request.
  */
@@ -293,7 +339,7 @@ export async function createContainer(
   if (unsupported !== undefined) {
     return invalidParameter(
       state,
-      `The simulated Threads publishes text and images only: it has no "${unsupported}"`,
+      `The simulated Threads publishes text, images and videos only: it has no "${unsupported}"`,
     );
   }
   const mediaType = params.get("media_type")?.toUpperCase();
@@ -303,18 +349,20 @@ export async function createContainer(
   if (
     mediaType !== "TEXT" &&
     mediaType !== "IMAGE" &&
+    mediaType !== "VIDEO" &&
     mediaType !== "CAROUSEL"
   ) {
     return invalidParameter(
       state,
-      `The simulated Threads publishes text and images only: it has no media_type "${mediaType}"`,
+      `The simulated Threads publishes text, images and videos only: it has no media_type "${mediaType}"`,
     );
   }
   // What belongs to a kind of container and no other.
   const misplaced = (
     [
       ["image_url", mediaType === "IMAGE"],
-      ["alt_text", mediaType === "IMAGE"],
+      ["video_url", mediaType === "VIDEO"],
+      ["alt_text", mediaType === "IMAGE" || mediaType === "VIDEO"],
       ["is_carousel_item", mediaType === "IMAGE"],
       ["children", mediaType === "CAROUSEL"],
     ] as const
@@ -398,9 +446,10 @@ export async function createContainer(
     }
   }
   const now = state.world.now().getTime();
-  let made: Pick<Container, "image" | "children" | "error"> = {};
-  if (mediaType === "IMAGE") {
-    const address = params.get("image_url");
+  let made: Pick<Container, "image" | "video" | "children" | "error"> = {};
+  if (mediaType === "IMAGE" || mediaType === "VIDEO") {
+    const field = mediaType === "IMAGE" ? "image_url" : "video_url";
+    const address = params.get(field);
     let url: URL | undefined;
     try {
       url = address === null ? undefined : new URL(address);
@@ -408,14 +457,17 @@ export async function createContainer(
       url = undefined;
     }
     if (url?.protocol !== "https:") {
-      return invalidParameter(
-        state,
-        "Param image_url must be an HTTPS address",
-      );
+      return invalidParameter(state, `Param ${field} must be an HTTPS address`);
     }
-    const image = await fetchedImage(state.world, web, url.href);
-    made =
-      "error" in image ? { error: image.error } : { image: { ...image, alt } };
+    const bytes = await fetchedFile(web, url.href);
+    if ("error" in bytes) made = bytes;
+    else if (mediaType === "VIDEO") {
+      const video = videoOf(state.world, bytes, alt);
+      made = "error" in video ? video : { video };
+    } else {
+      const image = imageOf(state.world, bytes, alt);
+      made = "error" in image ? image : { image };
+    }
   }
   if (mediaType === "CAROUSEL") {
     const children = (params.get("children") ?? "").split(",").filter(Boolean);
@@ -475,6 +527,7 @@ export type NewPost = Pick<ThreadsPost, "text" | "replyToId"> &
     Partial<ThreadsPost>,
     | "media"
     | "images"
+    | "video"
     | "childIds"
     | "quote"
     | "poll"
@@ -570,7 +623,8 @@ export function publish(
     replyToId: container.replyToId,
     entities,
     // GUESS: a post with images shows no preview of a link.
-    card: images.length > 0 ? null : card,
+    card: images.length > 0 || container.video ? null : card,
+    ...(container.video && { media: "VIDEO", video: container.video }),
     ...(topicTag !== null && { topicTag }),
     ...(container.mediaType === "IMAGE" && { media: "IMAGE", images }),
     ...(container.mediaType === "CAROUSEL" && {
@@ -619,7 +673,7 @@ function media(
     // GUESS: a post of one image says what it shows here, and a carousel
     // says it of each of its items.
     alt_text:
-      post.media === "IMAGE" ? (post.images?.[0]?.alt ?? "") : undefined,
+      post.media === "IMAGE" ? (post.images?.[0]?.alt ?? "") : post.video?.alt,
     children:
       post.media === "CAROUSEL_ALBUM"
         ? (post.images ?? []).map((image, index) => ({

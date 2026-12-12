@@ -1,6 +1,7 @@
 import {
   type Clock,
   type ContentImage,
+  type ContentVideo,
   type Fetch,
   type Limits,
   threadsMaxCharacters,
@@ -22,6 +23,7 @@ import {
   type PublishProgress,
   publishProgressSchema,
 } from "../provider.ts";
+import { videoWait } from "../video.ts";
 
 /**
  * The adapter for Threads, for an app that posts text for an account. It
@@ -32,7 +34,7 @@ import {
  * "Troubleshooting". It was written without access to those pages, from
  * what its author knew of them, and nothing of it has met the real
  * Threads: what had to be assumed is marked GUESS, and PLAN.md section 19
- * lists what a first run has to settle. Text and images.
+ * lists what a first run has to settle. Text, images and videos.
  *
  * Threads differs from the other networks in three ways that shape this
  * file:
@@ -45,7 +47,7 @@ import {
  *   token that has ended cannot be renewed. So nothing that Threads
  *   refuses asks for a refresh, and the refresh has to come by a timer.
  * - Threads has no way for an app to give an access back.
- * - Threads takes no bytes of an image. It is told an address, and
+ * - Threads takes no bytes of an image or video. It is told an address, and
  *   fetches the image from there itself: a link of pigy's that is signed
  *   and good for a short time, `MediaSource.link`, made in the step that
  *   hands it over and put nowhere else.
@@ -124,7 +126,7 @@ const stateSchema = z.strictObject({
    */
   looks: z.number().int().nonnegative(),
   /**
-   * The post that the look before found alone for a part with images,
+   * The post that the look before found alone for a part with media,
    * where Threads says that the container was published. Left out
    * otherwise.
    */
@@ -339,10 +341,16 @@ const plainFields = "media_type,is_quote_post,poll_attachment";
  */
 const imageFields = `${plainFields},alt_text,children{media_type,alt_text}`;
 
-const shaped = (media: Media, images: readonly ContentImage[]) => {
+const shaped = (
+  media: Media,
+  images: readonly ContentImage[],
+  video: ContentVideo | undefined,
+) => {
   if (media.is_quote_post === true || media.poll_attachment != null) {
     return false;
   }
+  if (video)
+    return media.media_type === "VIDEO" && (media.alt_text ?? "") === video.alt;
   const [one] = images;
   if (!one) return media.media_type === "TEXT_POST";
   if (images.length === 1) {
@@ -566,10 +574,19 @@ export function createThreadsProvider({
   }
 
   /** The part that a post is, with the link that Threads has for it. */
-  const partOf = ({ id, permalink }: Media): PublishedPart => ({
-    id,
-    url: httpsUrl(permalink),
-  });
+  const partOf = ({ id, permalink }: Media): PublishedPart => {
+    // A response can echo a signed media URL. Only a public Threads
+    // permalink belongs in progress, without any query or fragment.
+    const link = httpsUrl(permalink);
+    const url = link && new URL(link);
+    return {
+      id,
+      url:
+        url && /^(www\.)?threads\.(net|com)$/.test(url.host)
+          ? url.origin + url.pathname
+          : null,
+    };
+  };
 
   /**
    * The posts of a list of Threads, newest first, up to the first that
@@ -615,7 +632,7 @@ export function createThreadsProvider({
     // what the account has posted since the delivery began, where a post
     // of a later delivery that reads the same can be: when the person has
     // deleted the delivery's own, that one would be taken for it. A part
-    // of text is taken by its words alone. A part with images is taken
+    // of text is taken by its words alone. A part with media is taken
     // only where no other post reads like it at two looks ten seconds
     // apart, which still takes a photo that the person posted by hand
     // during the delivery where Threads lists the delivery's own later
@@ -842,6 +859,8 @@ export function createThreadsProvider({
         return { parts, done: true, waitSeconds: 0, state: null };
       }
       const images = content.parts[index]?.media ?? [];
+      const video = content.parts[index]?.video;
+      const attached = !!video || images.length > 0;
       const before = parts[index - 1];
 
       /** Where the images are read from: at a link, for Threads to fetch. */
@@ -849,7 +868,9 @@ export function createThreadsProvider({
         if (!media) {
           throw new ProviderError(
             "fail",
-            "pigy cannot hand the images of this post to Threads.",
+            video
+              ? "pigy cannot hand the video of this post to Threads."
+              : "pigy cannot hand the images of this post to Threads.",
           );
         }
         return media;
@@ -857,7 +878,7 @@ export function createThreadsProvider({
 
       /**
        * Makes a container with `params`, and returns its ID. `link` is
-       * the address of an image in it, which no message may repeat.
+       * the address of a file in it, which no message may repeat.
        */
       const make = async (
         params: Record<string, string>,
@@ -879,7 +900,7 @@ export function createThreadsProvider({
 
       /**
        * Makes the container of the part, for the next step to publish: of
-       * its text, of its one image with its text, or of the items of its
+       * its text, of one image or video with its text, or of the items of its
        * carousel, `items`, with its text.
        */
       const contain = async (
@@ -890,17 +911,18 @@ export function createThreadsProvider({
         const withText = text === "" ? {} : { text };
         const [image] = images;
         let id: string;
-        if (!image) {
+        const single = video ?? image;
+        if (!single) {
           id = await make({ media_type: "TEXT", text, ...reply });
-        } else if (images.length === 1) {
-          // Made now, for this request: it is good for minutes, and goes
-          // nowhere else.
-          const link = await source().link(image.id);
+        } else if (video || images.length === 1) {
+          // A link is made for this one request and is never recorded.
+          const link = await source().link(single.id);
           id = await make(
             {
-              media_type: "IMAGE",
-              image_url: link,
-              ...(image.alt !== "" && { alt_text: image.alt }),
+              ...(video
+                ? { media_type: "VIDEO", video_url: link }
+                : { media_type: "IMAGE", image_url: link }),
+              ...(single.alt !== "" && { alt_text: single.alt }),
               ...withText,
               ...reply,
             },
@@ -954,7 +976,7 @@ export function createThreadsProvider({
 
       /**
        * Fails for a container that Threads could not prepare. The link of
-       * its image was handed over in a step before, and is known no more:
+       * its file was handed over in a step before, and is known no more:
        * what Threads says of it is taken out by its shape, `withoutLinks`.
        */
       const unprepared = (said: string | undefined) => {
@@ -1128,7 +1150,11 @@ export function createThreadsProvider({
        */
       const find = async (): Promise<readonly PublishedPart[] | "unknown"> => {
         const fields = `id,text,permalink,timestamp,is_reply_owned_by_me,${
-          images.length > 0 ? imageFields : plainFields
+          video
+            ? `${plainFields},alt_text`
+            : images.length > 0
+              ? imageFields
+              : plainFields
         }`;
         const since = state.after;
         const sinceTime = timeOf(since?.timestamp);
@@ -1159,7 +1185,7 @@ export function createThreadsProvider({
           (media) =>
             // A post of images says no text where it has none.
             (media.text ?? "").trim() === text.trim() &&
-            shaped(media, images) &&
+            shaped(media, images, video) &&
             // A post of the second in which the delivery began that was
             // there before it: the times of Threads do not tell it from
             // one that came after.
@@ -1180,7 +1206,7 @@ export function createThreadsProvider({
       /**
        * Which of `found` is the part. The oldest: the deliveries to an
        * account run one after the other, so what a later one has posted
-       * is newer than what this container became. A part with images is
+       * is newer than what this container became. A part with media is
        * told by what its images show, and Threads says nothing of a post
        * that ties it to the container that it was made of or to the
        * bytes of its images: a photo that the person posted with the
@@ -1207,7 +1233,7 @@ export function createThreadsProvider({
         found: readonly PublishedPart[],
         madeOf: boolean,
       ): PublishedPart | undefined | "ambiguous" => {
-        if (images.length > 0 && found.length > (madeOf ? 1 : 0)) {
+        if (attached && found.length > (madeOf ? 1 : 0)) {
           return "ambiguous";
         }
         return found.at(-1);
@@ -1218,14 +1244,18 @@ export function createThreadsProvider({
        * step cannot tell from one that the person made: it does not take
        * it, and does not post a second time.
        */
+      const sameMedia = video
+        ? "a video with the same description"
+        : "images that show the same";
+      const sentMedia = video ? "video" : "images";
       const lookalike = (madeOf: boolean) =>
         new ProviderError(
           "uncertain",
           `${
             madeOf
-              ? `Threads says that it has published ${part}, and the account has more than one post with its words and images that show the same`
-              : `The account has a post with the words of ${part} and images that show the same, and Threads no longer says whether it published ${part}`
-          }. pigy cannot tell from it a post that somebody made by hand, because Threads says nothing of a post that ties it to the images that pigy sent. pigy does not post it a second time: look at the account, and to post it again, publish it anew.`,
+              ? `Threads says that it has published ${part}, and the account has more than one post with its words and ${sameMedia}`
+              : `The account has a post with the words of ${part} and ${sameMedia}, and Threads no longer says whether it published ${part}`
+          }. pigy cannot tell from it a post that somebody made by hand, because Threads says nothing of a post that ties it to the ${sentMedia} that pigy sent. pigy does not post it a second time: look at the account, and to post it again, publish it anew.`,
         );
 
       const cannotTell = () =>
@@ -1259,9 +1289,9 @@ export function createThreadsProvider({
         if (found === "unknown") throw cannotFind();
         const own = which(found, true);
         if (own === "ambiguous") throw lookalike(true);
-        // A part of text by its words, and one with images where the look
+        // A part of text by its words, and one with media where the look
         // before found the same post alone: `which`.
-        if (own && (images.length === 0 || state.lone === own.id)) {
+        if (own && (!attached || state.lone === own.id)) {
           return published(own);
         }
         // Not listed yet, perhaps, or listed alone for the first time: the
@@ -1283,7 +1313,7 @@ export function createThreadsProvider({
         if (own) {
           throw new ProviderError(
             "uncertain",
-            `Threads says that it has published ${part}, and listed a post of the account with its words and images that show the same only when pigy looked for the last time. pigy takes such a post for its own only where a second look finds it alone again, because Threads says nothing of a post that ties it to the images that pigy sent. pigy does not post it a second time: look at the account, and to post it again, publish it anew.`,
+            `Threads says that it has published ${part}, and listed a post of the account with its words and ${sameMedia} only when pigy looked for the last time. pigy takes such a post for its own only where a second look finds it alone again, because Threads says nothing of a post that ties it to the ${sentMedia} that pigy sent. pigy does not post it a second time: look at the account, and to post it again, publish it anew.`,
           );
         }
         // The post was deleted or changed since, or Threads does not
@@ -1328,7 +1358,7 @@ export function createThreadsProvider({
 
       /** Waits for a container that Threads is still preparing. */
       const waiting = (): PublishProgress => {
-        if (state.polls >= maxPolls) {
+        if (!video && state.polls >= maxPolls) {
           throw new ProviderError(
             "retry",
             "Threads is still preparing the post.",
@@ -1337,7 +1367,7 @@ export function createThreadsProvider({
         return {
           parts,
           done: false,
-          waitSeconds: pollSeconds,
+          waitSeconds: video ? videoWait("Threads", state.polls) : pollSeconds,
           state: {
             container: state.container,
             after: state.after,
@@ -1426,7 +1456,7 @@ export function createThreadsProvider({
       const media = understood(mediaSchema, answer.json, "Threads");
       return {
         id: media.id,
-        url: httpsUrl(media.permalink),
+        url: partOf(media).url,
         text: media.text ?? "",
         replyToId: media.replied_to?.id ?? null,
         images:
@@ -1435,7 +1465,8 @@ export function createThreadsProvider({
             : (media.children?.data ?? []).map((item) => ({
                 alt: item.alt_text ?? "",
               })),
-        video: null,
+        video:
+          media.media_type === "VIDEO" ? { alt: media.alt_text ?? "" } : null,
       };
     },
 

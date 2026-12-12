@@ -433,6 +433,28 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
       return { progress, key, content };
     }
 
+    // Every step twice, the uploads too: a second upload may
+    // leave a file at the network that is in no post, and
+    // nothing else.
+    const twice: PublishRunner["run"] = async (_name, step) => {
+      const first = await step();
+      const second = await step();
+      // The second run finds what the first published, or looks
+      // for it once more after a wait, as Threads' adapter does
+      // for a part with media that a post of the person's could
+      // read like: it publishes nothing besides.
+      if (second.parts.length < first.parts.length) {
+        expect(second.parts).toEqual(
+          first.parts.slice(0, first.parts.length - 1),
+        );
+        expect(second).toMatchObject({ done: false });
+        expect(second.waitSeconds).toBeGreaterThan(0);
+      } else {
+        expect(second.parts).toEqual(first.parts);
+      }
+      return second;
+    };
+
     let imageCount = 0;
 
     /**
@@ -468,9 +490,9 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
     let videoCount = 0;
 
     /**
-     * A video for a part, which says that it shows `alt`: an MP4 of a
-     * second, laid out as a phone writes one and without a picture in its
-     * frames, each of another size, so that one is told from the other.
+     * A video for a part, which says that it shows `alt`: an MP4 of three
+     * seconds and over 75 KB for LinkedIn. Its frames have no picture.
+     * Each file has different dimensions so the tests can tell them apart.
      * It comes as the content names it, with what pigy read of it, and
      * with its bytes.
      */
@@ -479,9 +501,9 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
       const bytes = videoFile({
         width: 320 + number * 16,
         height: 240,
-        frames: 30,
+        frames: 90,
         frameRate: 30,
-        frameBytes: 512,
+        frameBytes: 1024,
         ...(silent && { audioFormat: null }),
       });
       const { facts } = await scanVideo(memoryBytes(bytes));
@@ -489,8 +511,12 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
     }
 
     /** What a network is to show of `video`. */
-    const shownVideo = ({ video: { alt, width, height } }: TestVideo) => ({
-      alt,
+    const shownVideo = (
+      { video: { alt, width, height } }: TestVideo,
+      network: Network,
+    ) => ({
+      // LinkedIn documents a title for a video, but no alternative text.
+      alt: network === "linkedin" ? "" : alt,
       width,
       height,
     });
@@ -1425,27 +1451,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
           images,
           runner: {
             sleep: (_name, seconds) => harness.sleep(seconds),
-            // Every step twice, the uploads too: a second upload may
-            // leave a file at the network that is in no post, and
-            // nothing else.
-            run: async (_name, step) => {
-              const first = await step();
-              const second = await step();
-              // The second run finds what the first published, or looks
-              // for it once more after a wait, as Threads' adapter does
-              // for a part with images that a post of the person's could
-              // read like: it publishes nothing besides.
-              if (second.parts.length < first.parts.length) {
-                expect(second.parts).toEqual(
-                  first.parts.slice(0, first.parts.length - 1),
-                );
-                expect(second).toMatchObject({ done: false });
-                expect(second.waitSeconds).toBeGreaterThan(0);
-              } else {
-                expect(second.parts).toEqual(first.parts);
-              }
-              return second;
-            },
+            run: twice,
           },
         });
         expect(progress.done).toBe(true);
@@ -1594,7 +1600,11 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
           expect(progress.parts).toHaveLength(1);
           if (harness.simulation) {
             expect(harness.simulation.shown()).toMatchObject([
-              { text, images: [], video: shownVideo(video) },
+              {
+                text,
+                images: [],
+                video: shownVideo(video, harness.provider.network),
+              },
             ]);
           }
           const [part] = progress.parts;
@@ -1651,19 +1661,37 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         expect(progress.done).toBe(true);
         if (harness.simulation) {
           expect(harness.simulation.shown()).toMatchObject([
-            { text: "", images: [], video: shownVideo(video) },
+            {
+              text: "",
+              images: [],
+              video: shownVideo(video, harness.provider.network),
+            },
           ]);
         }
       });
 
-      it("publishes a thread whose parts have a video and images", async ({
+      it("publishes a thread with a video in a later part and images where allowed", async ({
         skip,
       }) => {
         const harness = await setup();
         if (harness.noVideos) return skip("This run publishes no videos");
-        if (harness.thread !== "chain") {
-          // No network that joins a thread publishes a video yet.
-          return skip("A thread of this network is one post");
+        if (harness.thread === "joined") {
+          const second = await videoOf("A lighthouse");
+          const texts = [`${harness.tag} A pier`, "The view"];
+          const { progress } = await publishParts(harness, texts, {
+            videos: [undefined, second],
+          });
+          expect(progress.parts).toHaveLength(2);
+          expect(progress.parts[0]).toEqual(progress.parts[1]);
+          if (!harness.simulation) return;
+          expect(harness.simulation.shown()).toMatchObject([
+            {
+              text: texts.join("\n\n"),
+              images: [],
+              video: shownVideo(second, harness.provider.network),
+            },
+          ]);
+          return;
         }
         const texts = ["first", "second", "third"].map(
           (part) => `${harness.tag} The ${part} part of a thread with a video`,
@@ -1679,7 +1707,11 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         if (!harness.simulation) return;
         expect(harness.simulation.shown()).toMatchObject([
           { text: texts[0], images: [], video: null },
-          { text: texts[1], images: [], video: shownVideo(second) },
+          {
+            text: texts[1],
+            images: [],
+            video: shownVideo(second, harness.provider.network),
+          },
           { text: texts[2], images: shownOf(third), video: null },
         ]);
       });
@@ -1703,15 +1735,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
           videos,
           runner: {
             sleep: (_name, seconds) => harness.sleep(seconds),
-            // Every step twice, the uploads too: a second upload may
-            // leave a file at the network that is in no post, and
-            // nothing else.
-            run: async (_name, step) => {
-              const first = await step();
-              const second = await step();
-              expect(second.parts).toEqual(first.parts);
-              return second;
-            },
+            run: twice,
           },
         });
         expect(progress.done).toBe(true);
@@ -1721,7 +1745,10 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         expect(shown).toMatchObject(
           texts.map((text, index) => ({
             text,
-            video: shownVideo(videos[index] as TestVideo),
+            video: shownVideo(
+              videos[index] as TestVideo,
+              harness.provider.network,
+            ),
           })),
         );
       });
@@ -1760,7 +1787,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
           shown
             .map((post) => post.video)
             .sort((a, b) => Number(a !== null) - Number(b !== null)),
-        ).toEqual([null, shownVideo(video)]);
+        ).toEqual([null, shownVideo(video, harness.provider.network)]);
       });
     });
 

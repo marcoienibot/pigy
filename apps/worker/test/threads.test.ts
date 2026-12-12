@@ -3,6 +3,7 @@ import {
   type SandboxPost,
   sandboxFeedSchema,
 } from "@pigy/core";
+import { videoFile } from "@pigy/core/test-images";
 import { slowProcessingMs } from "@pigy/simulators/threads";
 import { feed, type SimToken } from "@pigy/simulators/world";
 import { describe, expect, it } from "vitest";
@@ -570,6 +571,100 @@ describe("publishing to Threads", () => {
       }
     },
   );
+
+  it("waits for a video, recovers a lost publish answer and leaves the link out of workflow results", async () => {
+    let looks = 0;
+    const context = await withChannel("live", {
+      interceptNetwork: (network) => (input, init) => {
+        if (
+          new URL(urlOf(input)).searchParams
+            .get("fields")
+            ?.startsWith("status") &&
+          ++looks === 3
+        ) {
+          clock.time = new Date(clock.time.getTime() + slowProcessingMs);
+        }
+        return network(input, init);
+      },
+    });
+    const { client, workspace, browser } = context;
+    const draft = await writeDraft(client, workspace, "A pier", "Below it");
+    const media = await upload(
+      browser,
+      client,
+      workspace,
+      videoFile({ brand: "qt  ", location: gpsText }),
+    );
+    await attach(client, draft.partIds[0] ?? "", media.id, "Waves");
+    await arm(context, "live", "slow-processing", "container");
+    await arm(context, "live", "lost-response");
+    const [target = ""] = await publishTo(
+      client,
+      draft.postId,
+      context.channel,
+    );
+    expect(await ended(client, draft.postId)).toMatchObject({ status: "sent" });
+    const posts = feed(context.test.network.world, ["threads"]).map(
+      ({ post }) => post,
+    );
+    expect(posts).toMatchObject([
+      { text: "A pier", video: { alt: "Waves", type: "video/quicktime" } },
+      { text: "Below it", replyToId: posts[0]?.id },
+    ]);
+    expect(context.asked(publishRequest)).toBe(2);
+    expect(context.asked(containerRequest)).toBe(2);
+    expect(Object.values(await waitsOf(workspace, target))).toEqual(
+      expect.arrayContaining([2, 5, 60, 10]),
+    );
+    const bytes = context.test.network.world.blobs.get(
+      posts[0]?.video?.blob ?? "",
+    );
+    expect(bytes && holds(bytes, gpsText)).toBe(false);
+    expect(JSON.stringify(await eventsOf(workspace, target))).not.toContain(
+      "signature=",
+    );
+    expect(JSON.stringify(await storedProgress(workspace))).not.toContain(
+      "signature=",
+    );
+  });
+
+  it("ends a video that Threads could not process without quoting the signed link", async () => {
+    let link = "";
+    const context = await withChannel("live", {
+      interceptNetwork: (network) => async (input, init) => {
+        const url = new URL(urlOf(input));
+        if (url.pathname.endsWith("/me/threads") && init?.method === "POST") {
+          link = new URLSearchParams(String(init.body)).get("video_url") ?? "";
+        }
+        if (url.searchParams.get("fields")?.startsWith("status"))
+          return Response.json({
+            status: "ERROR",
+            error_message: `Failed to process ${link}`,
+          });
+        return network(input, init);
+      },
+    });
+    const { client, workspace, browser } = context;
+    const draft = await writeDraft(client, workspace, "Waves");
+    const media = await upload(browser, client, workspace, videoFile());
+    await attach(client, draft.partIds[0] ?? "", media.id);
+    const [target = ""] = await publishTo(
+      client,
+      draft.postId,
+      context.channel,
+    );
+    expect(await ended(client, draft.postId)).toMatchObject({
+      status: "error",
+    });
+    expect(link).toContain("signature=");
+    const signature = new URL(link).searchParams.get("signature") ?? "";
+    expect(targetOf(client, target).error).toContain("could not prepare");
+    expect(targetOf(client, target).error).not.toContain(signature);
+    expect(JSON.stringify(await eventsOf(workspace, target))).not.toContain(
+      signature,
+    );
+    expect(context.asked(publishRequest)).toBe(0);
+  });
 
   it("waits for a container of an image that Threads takes long to prepare, and publishes it when it is ready", async () => {
     // As for a container of text below: the test moves the clock when

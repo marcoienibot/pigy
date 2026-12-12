@@ -1,10 +1,12 @@
 import {
   type ContentImage,
   type Fetch,
+  memoryBytes,
   type PostContent,
+  scanVideo,
   toBase64Url,
 } from "@pigy/core";
-import { pngFile } from "@pigy/core/test-images";
+import { pngFile, videoFile } from "@pigy/core/test-images";
 import {
   createThreadsSimulator,
   slowProcessingMs,
@@ -1070,7 +1072,7 @@ describe("publishing", () => {
   });
 });
 
-describe("images", () => {
+describe("images and videos", () => {
   /**
    * The adapter against a simulated Threads whose web serves the images
    * of a test at links that the source hands out, as pigy serves its
@@ -1181,6 +1183,7 @@ describe("images", () => {
       links,
       fetched,
       images,
+      bytesOf,
       media,
       imageStep,
       all,
@@ -1213,6 +1216,76 @@ describe("images", () => {
     expect(post?.images).toMatchObject([
       { alt: "A harbour", width: 400, height: 300 },
     ]);
+  });
+
+  async function withVideo() {
+    const test = await withImages();
+    const bytes = videoFile();
+    test.bytesOf.set("movie", bytes);
+    const { facts } = await scanVideo(memoryBytes(bytes));
+    const video = { id: "movie", alt: "Waves", ...facts };
+    const videoStep = (progress: PublishProgress | null) =>
+      test.provider.publishStep({
+        credentials: test.credentials,
+        content: { parts: [{ text: "Images", video }] },
+        key: "video",
+        progress,
+        media: test.media,
+      });
+    return { ...test, videoStep };
+  }
+
+  it("recovers a video after a lost answer without taking a photo or a video with another description", async () => {
+    const test = await withVideo();
+    const made = await test.videoStep(null);
+    const [link = ""] = test.links;
+    expect(test.fetched).toEqual([link]);
+    expect(JSON.stringify(made)).not.toContain(partsOf(link).signature);
+    test.simulator.arm({ kind: "lost-response", operation: "publish" });
+    await expect(test.videoStep(made)).rejects.toMatchObject({ kind: "retry" });
+    const own = feed(test.world)[0]?.post;
+    test.simulator.addPost(test.ada.id, photoByHand("Waves"));
+    if (!own?.video) throw new Error("Missing published video");
+    test.simulator.addPost(test.ada.id, {
+      text: own.text,
+      media: "VIDEO",
+      video: { ...own.video, alt: "Boats" },
+    });
+    const look = await test.videoStep(made);
+    expect(look).toMatchObject({ done: false, waitSeconds: 10 });
+    test.world.advance(10_000);
+    expect(await test.videoStep(look)).toMatchObject({
+      done: true,
+      parts: [{ id: own.id }],
+    });
+    test.simulator.addPost(test.ada.id, {
+      text: own.text,
+      media: "VIDEO",
+      video: own.video,
+    });
+    await expect(test.videoStep(made)).rejects.toMatchObject({
+      kind: "uncertain",
+      message: expect.stringContaining("video"),
+    });
+    expect(test.requests.filter(publishes)).toHaveLength(1);
+  });
+
+  it("makes a fresh video link on expiry and keeps it out of the result even if it is echoed as a permalink", async () => {
+    const test = await withVideo();
+    const made = await test.videoStep(null);
+    test.world.advance(day);
+    const replacement = await test.videoStep(made);
+    expect(new Set(test.links).size).toBe(2);
+    expect(test.fetched).toEqual(test.links);
+    test.hooks.intercept = (request) =>
+      new URL(request.url).searchParams.get("fields") === "id,permalink"
+        ? Response.json({ id: "1", permalink: test.links.at(-1) })
+        : undefined;
+    const sent = await test.videoStep(replacement);
+    expect(sent.parts).toMatchObject([{ url: null }]);
+    expect(JSON.stringify([made, replacement, sent])).not.toContain(
+      "signature=",
+    );
   });
 
   it("makes a carousel of a part with several images: an item in a step each, then the carousel of them", async () => {

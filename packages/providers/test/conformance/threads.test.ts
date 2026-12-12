@@ -126,7 +126,6 @@ describeProvider("Threads, simulated", async () => {
     identifier: undefined,
     thread: "chain",
     mediaOf,
-    noVideos: true,
     counts: ["likes", "reposts", "replies", "quotes", "views"],
     credentials,
     refusedCredentials: { ...credentials, accessToken: unknownToken },

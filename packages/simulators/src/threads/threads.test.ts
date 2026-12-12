@@ -1,4 +1,4 @@
-import { jpegFile, pngFile, webpFile } from "@pigy/core/test-images";
+import { jpegFile, pngFile, videoFile, webpFile } from "@pigy/core/test-images";
 import { describe, expect, it } from "vitest";
 import {
   answerConsent,
@@ -792,7 +792,7 @@ describe("publishing", () => {
   });
 });
 
-describe("images", () => {
+describe("images and videos", () => {
   /**
    * A world whose web has `pages`: what Threads fetches an `image_url`
    * from. Every address that the web is asked for is noted.
@@ -888,6 +888,76 @@ describe("images", () => {
       { type: "image/png", width: 640, height: 480, alt: "A harbour" },
     ]);
     expect(sim.world.blobs.get(post?.images?.[0]?.blob ?? "")).toEqual(png);
+  });
+
+  it("fetches a video once, waits for processing and publishes its description", async () => {
+    const url = "https://pigy.example/movie?signature=secret";
+    const file = videoFile({ brand: "qt  ", videoFormat: "hvc1" });
+    const sim = withWeb({ [url]: file });
+    const token = await tokenFor(sim);
+    sim.simulator.arm({ kind: "slow-processing", operation: "container" });
+    const id = String(
+      await container(sim, token, {
+        media_type: "VIDEO",
+        video_url: url,
+        alt_text: "A pier",
+      }),
+    );
+    expect(await statusOf(sim, token, id)).toMatchObject({
+      status: "IN_PROGRESS",
+    });
+    expect((await publishOf(sim, token, id)).status).toBe(400);
+    sim.world.advance(slowProcessingMs);
+    expect(await statusOf(sim, token, id)).toMatchObject({
+      status: "FINISHED",
+    });
+    const { body } = await publishOf(sim, token, id);
+    expect(await statusOf(sim, token, id)).toMatchObject({
+      status: "PUBLISHED",
+    });
+    const read = await answer(
+      await call(sim, "GET", `/${body.id}`, {
+        fields: "media_type,alt_text",
+        access_token: token,
+      }),
+    );
+    expect(read.body).toEqual({ media_type: "VIDEO", alt_text: "A pier" });
+    expect(sim.fetched).toEqual([url]);
+    const video = feed(sim.world)[0]?.post.video;
+    expect(video).toMatchObject({
+      type: "video/quicktime",
+      duration: 1000,
+      alt: "A pier",
+    });
+    expect(sim.world.blobs.get(video?.blob ?? "")).toEqual(file);
+  });
+
+  it("refuses a video it cannot fetch or process without repeating its link", async () => {
+    const sim = withWeb({
+      "https://pigy.example/gone?signature=secret": 404,
+      "https://pigy.example/image?signature=secret": jpegFile(32, 32),
+      "https://pigy.example/fast?signature=secret": videoFile({
+        frameRate: 90,
+      }),
+      "https://pigy.example/wide?signature=secret": videoFile({ width: 2000 }),
+      "https://pigy.example/codec?signature=secret": videoFile({
+        videoFormat: "av01",
+      }),
+    });
+    const token = await tokenFor(sim);
+    for (const path of ["gone", "image", "fast", "wide", "codec"]) {
+      const id = String(
+        await container(sim, token, {
+          media_type: "VIDEO",
+          video_url: `https://pigy.example/${path}?signature=secret`,
+        }),
+      );
+      const status = await statusOf(sim, token, id);
+      expect(status).toMatchObject({ status: "ERROR" });
+      expect(status.error_message).not.toContain("secret");
+      expect((await publishOf(sim, token, id)).status).toBe(400);
+    }
+    expect(feed(sim.world)).toEqual([]);
   });
 
   it("publishes a carousel of items that were made before, in their order, and says what each shows", async () => {
@@ -1053,7 +1123,7 @@ describe("images", () => {
       await status({ media_type: "TEXT", text: "a", alt_text: "No" }),
     ).toBe(400);
     expect(
-      await status({ media_type: "VIDEO", video_url: "https://x.example/" }),
+      await status({ media_type: "VIDEO", image_url: "https://x.example/" }),
     ).toBe(400);
   });
 });
