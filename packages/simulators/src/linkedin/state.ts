@@ -3,6 +3,7 @@ import type {
   SimImageType,
   SimPost,
   SimToken,
+  SimVideo,
   SimWorld,
   Table,
 } from "../world/index.ts";
@@ -82,6 +83,19 @@ export type LinkedInImage = {
   readyAt: number;
 };
 
+/** A multipart upload and, once finalized, what the network made of it. */
+export type LinkedInVideo = {
+  id: string;
+  ownerId: string;
+  size: number;
+  token: string;
+  expires: number;
+  parts: { signature: string; uploaded?: { etag: string; blob: string } }[];
+  slow: boolean;
+  readyAt: number;
+  file?: SimVideo | "failed";
+};
+
 /** What a member consented to, until it is exchanged for a token. */
 export type Code = {
   clientId: string;
@@ -101,6 +115,7 @@ export type State = {
   posts: Table<LinkedInPost>;
   /** The images of the Images API, by their URN. */
   images: Table<LinkedInImage>;
+  videos: Table<LinkedInVideo>;
   /** The posts that were deleted, by their ID. */
   deleted: Table<true>;
   /** How often something was done on the day it is counted for. */
@@ -115,6 +130,7 @@ export function createState(world: SimWorld): State {
     codes: world.table("linkedin", "code"),
     posts: world.posts("linkedin"),
     images: world.table("linkedin", "image"),
+    videos: world.table("linkedin", "video"),
     deleted: world.table("linkedin", "deleted"),
     counters: world.table("linkedin", "counter"),
   };

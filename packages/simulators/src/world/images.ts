@@ -139,6 +139,7 @@ type BlobRecord = {
   pieces: number;
   number: number;
   videoType?: SimVideoType;
+  part?: true;
 };
 
 /**
@@ -152,13 +153,18 @@ export type SimBlobs = {
   /** Keeps `bytes`, and returns the name to ask for them by. */
   put(
     bytes: Uint8Array,
-    video?: {
-      /** As read from the bytes by the simulated network at upload. */
-      type: SimVideoType;
-      /** A job for the same bytes can outlive them. Restore its original name. */
-      restore?: string;
-    },
+    video?:
+      | "part"
+      | {
+          /** As read from the bytes by the simulated network at upload. */
+          type: SimVideoType;
+          /** A job for the same bytes can outlive them. Restore its original name. */
+          restore?: string;
+        },
   ): string;
+  /** A temporary upload part counts against the same budget as a
+   * complete file. Only the network assembling it can read it, once. */
+  takePart(id: string): Uint8Array | undefined;
   /** How to serve a video without reading the whole file again. */
   video(id: string): { type: SimVideoType; size: number } | undefined;
   /** The bytes under `id`, or undefined if the world has none. */
@@ -180,9 +186,36 @@ export function createBlobs(
     }
     storage.delete(`blob/${id}`);
   };
+  function read(
+    id: string,
+    range?: { offset: number; length: number },
+    takePart = false,
+  ) {
+    const found = record(id);
+    if (!found || !!found.part !== takePart) return undefined;
+    const { offset, length } = range ?? { offset: 0, length: found.size };
+    const end = offset + length;
+    if (offset < 0 || length < 0 || end > found.size) return undefined;
+    const bytes = new Uint8Array(length);
+    for (
+      let piece = Math.floor(offset / pieceBytes);
+      piece * pieceBytes < end;
+      piece++
+    ) {
+      const part = storage.get(`blob-piece/${id}/${piece}`);
+      if (!(part instanceof Uint8Array)) return undefined;
+      const start = piece * pieceBytes;
+      bytes.set(
+        part.subarray(Math.max(0, offset - start), end - start),
+        Math.max(0, start - offset),
+      );
+    }
+    if (takePart) drop(id, found);
+    return bytes;
+  }
   return {
     put(bytes, video) {
-      const restore = video?.restore;
+      const restore = video === "part" ? undefined : video?.restore;
       if (restore && record(restore)) return restore;
       const number = nextNumber();
       const id = restore ?? `blob${number}`;
@@ -197,7 +230,9 @@ export function createBlobs(
         size: bytes.length,
         pieces,
         number,
-        ...(video && { videoType: video.type }),
+        ...(video === "part"
+          ? { part: true as const }
+          : video && { videoType: video.type }),
       } satisfies BlobRecord);
       // The oldest first, until what is left is within the limit.
       const kept = Array.from(
@@ -221,27 +256,9 @@ export function createBlobs(
         ? { type: found.videoType, size: found.size }
         : undefined;
     },
-    get(id, range) {
-      const found = record(id);
-      if (!found) return undefined;
-      const { offset, length } = range ?? { offset: 0, length: found.size };
-      const end = offset + length;
-      if (offset < 0 || length < 0 || end > found.size) return undefined;
-      const bytes = new Uint8Array(length);
-      for (
-        let piece = Math.floor(offset / pieceBytes);
-        piece * pieceBytes < end;
-        piece++
-      ) {
-        const part = storage.get(`blob-piece/${id}/${piece}`);
-        if (!(part instanceof Uint8Array)) return undefined;
-        const start = piece * pieceBytes;
-        bytes.set(
-          part.subarray(Math.max(0, offset - start), end - start),
-          Math.max(0, start - offset),
-        );
-      }
-      return bytes;
+    get: (id, range) => read(id, range),
+    takePart(id) {
+      return read(id, undefined, true);
     },
   };
 }

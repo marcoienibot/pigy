@@ -22,6 +22,8 @@ import {
   type LinkedInToken,
 } from "./state.ts";
 
+import { readVideo, uploadVideoPart, videoAction } from "./videos.ts";
+
 export { slowProcessingMs } from "./images.ts";
 export type { LinkedInClient, LinkedInMember } from "./state.ts";
 
@@ -47,7 +49,7 @@ export type { LinkedInClient, LinkedInMember } from "./state.ts";
  * - It accepts only the secrets that a simulation made, which say what
  *   they are: the secret of an application too.
  *
- * Not simulated: organizations and their pages, videos, documents, polls,
+ * Not simulated: organizations and their pages, documents, polls,
  * comments, mentions of members, reading a post, which takes a
  * permission that LinkedIn gives few applications, refresh tokens, which
  * it gives few as well, the ID token of OpenID Connect, and the limits
@@ -65,9 +67,8 @@ export const linkedInFaultKinds = [
 
 /**
  * The requests that a fault can strike: exchanging a code for a token,
- * asking whose token it is, posting, uploading an image, which is making
- * it and putting its bytes there, deleting a post, and giving a token
- * back.
+ * asking whose token it is, posting, uploading an image or video,
+ * checking video status, deleting a post and giving a token back.
  */
 export const linkedInOperations = [
   "publish",
@@ -209,6 +210,23 @@ export function createLinkedInSimulator(world: SimWorld): LinkedInSimulator {
         versioned: true,
         perDay: postsPerDay,
         run: (member) => createPost(state, request, member),
+      };
+    }
+    if (path === "/rest/videos" && method === "POST") {
+      return {
+        operation: "upload",
+        scopes: ["w_member_social"],
+        versioned: true,
+        run: (member) => videoAction(state, request, member),
+      };
+    }
+    const video = /^\/rest\/videos\/([^/]+)$/.exec(path)?.[1];
+    if (video && method === "GET") {
+      return {
+        operation: "upload",
+        scopes: ["w_member_social"],
+        versioned: true,
+        run: (member) => readVideo(state, member, urnIn(video) ?? ""),
       };
     }
     if (path === "/rest/images" && method === "POST") {
@@ -359,7 +377,7 @@ export function createLinkedInSimulator(world: SimWorld): LinkedInSimulator {
         (kind) =>
           (kind !== "token-revoked" ||
             (bearer !== undefined && isSimulatedSecret(bearer))) &&
-          // Only the bytes of an image are worked on.
+          // Only the upload of bytes can trigger slow processing.
           (kind !== "slow-processing" || isUpload(request)),
       ),
     );
@@ -385,7 +403,7 @@ export function createLinkedInSimulator(world: SimWorld): LinkedInSimulator {
   const owns = (host: string) =>
     host === linkedInAuthorizationHost || host === linkedInApiHost;
 
-  /** Whether `request` puts the bytes of an image where they go. */
+  /** Whether `request` puts the bytes of an image or video where they go. */
   const isUpload = (request: Request) =>
     request.method === "PUT" &&
     new URL(request.url).pathname.startsWith(uploadPath);
@@ -421,6 +439,11 @@ export function createLinkedInSimulator(world: SimWorld): LinkedInSimulator {
           return introspect(state, request);
         }
         if (path.startsWith(uploadPath) && method === "PUT") {
+          if (path.endsWith("/uploadedVideo")) {
+            return withFaults("upload", request, (slow) =>
+              uploadVideoPart(state, request, slow),
+            );
+          }
           return withFaults("upload", request, (slow) =>
             api(request, {
               operation: "upload",

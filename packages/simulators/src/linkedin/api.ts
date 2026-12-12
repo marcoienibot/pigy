@@ -1,5 +1,5 @@
 import { findLinks } from "../mastodon/text.ts";
-import type { SimCard, SimEntity, SimImage } from "../world/world.ts";
+import type { SimCard, SimEntity, SimImage, SimVideo } from "../world/world.ts";
 import { apiError, empty, json } from "./http.ts";
 import { imageOf, imagesOf } from "./images.ts";
 import {
@@ -9,6 +9,7 @@ import {
   type State,
 } from "./state.ts";
 import { readLittleText } from "./text.ts";
+import { videoOf } from "./videos.ts";
 
 /**
  * The two parts of LinkedIn's API that an application uses to post as a
@@ -71,10 +72,10 @@ const invalidField = (status: number, field: string, problem: string) =>
   );
 
 /**
- * What `content` gives a post: the preview of a link, or its images, or
+ * What `content` gives a post: a link preview, images, a video or
  * what is wrong with it. A post has one content at most: "Posts API".
  *
- * Not simulated, and refused: every other content, which is a video, a
+ * Not simulated, and refused: every other content, including a
  * document, a poll and a carousel.
  */
 function contentOf(
@@ -82,7 +83,7 @@ function contentOf(
   content: unknown,
   member: LinkedInMember,
 ):
-  | { card: SimCard | null; images: SimImage[] }
+  | { card: SimCard | null; images: SimImage[]; video?: SimVideo }
   | { error: string; status: number; notSimulated?: true } {
   if (content === undefined) return { card: null, images: [] };
   if (!isRecord(content)) {
@@ -96,6 +97,17 @@ function contentOf(
       error: "content has one of article, media and multiImage",
     };
   }
+  if (
+    kind === "media" &&
+    isRecord(content.media) &&
+    typeof content.media.id === "string" &&
+    content.media.id.startsWith("urn:li:video:")
+  ) {
+    if (Object.keys(content.media).length !== 1)
+      return { status: 422, error: "The simulated video takes only its ID" };
+    const video = videoOf(state, member, content.media.id);
+    return "error" in video ? video : { card: null, images: [], video };
+  }
   if (kind === "media" || kind === "multiImage") {
     const images = imagesOf(state, content, member);
     if (images === null || "error" in images) {
@@ -107,7 +119,7 @@ function contentOf(
     return {
       status: 400,
       notSimulated: true,
-      error: `The simulated LinkedIn takes an article or images for the content of a post, and no "${kind ?? "empty content"}"`,
+      error: `The simulated LinkedIn takes an article, images or a video for the content of a post, and no "${kind ?? "empty content"}"`,
     };
   }
   const card = articleOf(state, member, content.article);
@@ -279,9 +291,9 @@ export async function createPost(
       ? apiError(shown.status, shown.error)
       : invalidField(422, "content", shown.error);
   }
-  // GUESS: a post of images needs no text, as one of a person's does not
+  // GUESS: a post of images or video needs no text, as one of a person's does not
   // in the app of LinkedIn.
-  if (text.trim() === "" && shown.images.length === 0) {
+  if (text.trim() === "" && shown.images.length === 0 && !shown.video) {
     return invalidField(422, "commentary", "a post needs a text");
   }
   // GUESS: the limit is on the text as it shows, without the backslashes
@@ -307,6 +319,7 @@ export async function createPost(
         post.accountId === member.id &&
         post.text === text &&
         blobs(post.images) === blobs(shown.images) &&
+        post.video?.blob === shown.video?.blob &&
         now - post.createdAt < duplicateWindowMs,
     );
   if (same) {
@@ -341,6 +354,7 @@ export async function createPost(
     visibility,
     entities: shownIn(text, read.hashtags),
     card: shown.card,
+    ...(shown.video && { video: shown.video }),
     ...(shown.images.length > 0 && { images: shown.images }),
   };
   state.posts.put(id, post);

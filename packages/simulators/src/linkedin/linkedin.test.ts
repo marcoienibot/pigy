@@ -1,4 +1,4 @@
-import { gifFile, jpegFile, pngFile } from "@pigy/core/test-images";
+import { gifFile, jpegFile, pngFile, videoFile } from "@pigy/core/test-images";
 import { describe, expect, it } from "vitest";
 import {
   answerConsent,
@@ -1180,5 +1180,154 @@ describe("the hosts", () => {
     expect(() =>
       simulator.addClient({ name: "pigy", clientSecret: "a-real-secret" }),
     ).toThrow();
+  });
+});
+
+describe("videos", () => {
+  async function uploading(file: Uint8Array) {
+    const sim = setup();
+    const token = await tokenFor(sim);
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      "LinkedIn-Version": version,
+      "X-Restli-Protocol-Version": "2.0.0",
+      "Content-Type": "application/json",
+    };
+    const action = (name: string, body: unknown) =>
+      sim.simulator.fetch(`${api}/rest/videos?action=${name}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+    const begin = (fileSizeBytes: number, member = sim.ada.id) =>
+      action("initializeUpload", {
+        initializeUploadRequest: {
+          owner: `urn:li:person:${member}`,
+          fileSizeBytes,
+          uploadCaptions: false,
+          uploadThumbnail: false,
+        },
+      });
+    const started = await begin(file.length);
+    expect(started.status).toBe(200);
+    const {
+      value: { video, uploadToken, uploadInstructions },
+    } = (await started.json()) as {
+      value: {
+        video: string;
+        uploadToken: string;
+        uploadInstructions: {
+          firstByte: number;
+          lastByte: number;
+          uploadUrl: string;
+        }[];
+      };
+    };
+    const put = (address: string, bytes: Uint8Array) =>
+      sim.simulator.fetch(address, {
+        method: "PUT",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: bytes as Uint8Array<ArrayBuffer>,
+      });
+    const send = async () => {
+      const tags = [];
+      for (const { firstByte, lastByte, uploadUrl } of uploadInstructions) {
+        const response = await put(
+          uploadUrl,
+          file.subarray(firstByte, lastByte + 1),
+        );
+        expect(response.status).toBe(200);
+        tags.push(response.headers.get("etag")?.replaceAll('"', ""));
+      }
+      return tags;
+    };
+    const finalize = (uploadedPartIds: unknown[], secret = uploadToken) =>
+      action("finalizeUpload", {
+        finalizeUploadRequest: { video, uploadToken: secret, uploadedPartIds },
+      });
+    const status = async () =>
+      (
+        await sim.simulator.fetch(
+          `${api}/rest/videos/${encodeURIComponent(video)}`,
+          { headers },
+        )
+      ).json();
+    const post = () =>
+      publish(sim, token, {
+        ...postOf(sim.ada.id, ""),
+        content: { media: { id: video } },
+      });
+    return {
+      sim,
+      begin,
+      put,
+      send,
+      finalize,
+      status,
+      post,
+      uploadInstructions,
+    };
+  }
+
+  it("checks the owner, signed ranges, token and order of the parts, and prepares the assembled video before posting", async () => {
+    const file = videoFile({ frames: 90, frameBytes: 50_000 });
+    const {
+      sim,
+      begin,
+      put,
+      send,
+      finalize,
+      status,
+      post,
+      uploadInstructions,
+    } = await uploading(file);
+    expect((await begin(file.length, sim.grace.id)).status).toBe(403);
+    for (const size of [74_999, 500_000_001])
+      expect((await begin(size)).status).toBe(422);
+    expect(uploadInstructions).toMatchObject([
+      { firstByte: 0, lastByte: 4194303 },
+      { firstByte: 4194304, lastByte: file.length - 1 },
+    ]);
+    expect(await status()).toMatchObject({ status: "WAITING_UPLOAD" });
+    const link = uploadInstructions[0]?.uploadUrl ?? "";
+    expect((await put(`${link}x`, file)).ok).toBe(false);
+    expect((await put(link, file)).ok).toBe(false);
+    sim.simulator.arm({ kind: "slow-processing", operation: "upload" });
+    const tags = await send();
+    expect((await finalize(tags, "wrong")).ok).toBe(false);
+    expect((await finalize(tags.slice(0, 1))).ok).toBe(false);
+    expect((await finalize([...tags].reverse())).ok).toBe(false);
+    expect((await finalize(tags)).status).toBe(200);
+    expect(await status()).toMatchObject({ status: "PROCESSING" });
+    expect((await post()).status).toBe(422);
+    sim.world.advance(slowProcessingMs);
+    expect(await status()).toMatchObject({ status: "AVAILABLE" });
+    expect((await post()).status).toBe(201);
+    expect((await post()).status).toBe(422);
+    const video = feed(sim.world)[0]?.post.video;
+    expect(video).toMatchObject({
+      size: file.length,
+      type: "video/mp4",
+      alt: "",
+      duration: 3000,
+    });
+    // A distant slice crosses the part boundary.
+    expect(
+      sim.world.blobs.get(video?.blob ?? "", { offset: 4194300, length: 8 }),
+    ).toEqual(file.slice(4194300, 4194308));
+  });
+
+  it.each([
+    { frames: 60 },
+    { brand: "qt  " },
+    { videoFormat: "hvc1" },
+    { audioFormat: "mp3 " },
+  ])("fails processing of an unsupported file %j", async (fields) => {
+    const { send, finalize, status, post } = await uploading(
+      videoFile({ frames: 90, frameBytes: 1600, ...fields }),
+    );
+    expect((await finalize(await send())).status).toBe(200);
+    expect(await status()).toMatchObject({ status: "PROCESSING_FAILED" });
+    expect((await post()).status).toBe(422);
   });
 });
