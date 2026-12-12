@@ -16,7 +16,7 @@ import {
   entitiesOf,
   feed,
 } from "@pigy/simulators/world";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { newClientKey } from "../../test/bluesky-keys.ts";
 import { memoryMedia } from "../../test/media.ts";
 import { ProviderError } from "../errors.ts";
@@ -2048,20 +2048,61 @@ describe("publishing a video", () => {
     ).toBe(false);
   });
 
-  it("still asks for a new connection when the PDS refuses the account itself", async () => {
-    const test = await setup();
-    const { credentials } = (await connected(test)).access;
-    test.intercept(async (request, simulator) =>
-      request.url.includes("/com.atproto.server.getServiceAuth")
-        ? Response.json({ error: "Forbidden" }, { status: 403 })
-        : simulator(request),
-    );
-    const { video: clip, files } = await video("clip");
-    const refused = await failure(() =>
-      publishVideo(test, credentials, [{ text: "x", video: clip }], files),
-    );
-    expect(refused.kind).toBe("reconnect");
-  });
+  it.each([
+    [403, "Forbidden", "fail"],
+    [401, "ExpiredToken", "refresh"],
+  ] as const)(
+    "handles a %i from the video grant without disabling the channel",
+    async (status, error, kind) => {
+      const test = await setup();
+      const { credentials } = (await connected(test)).access;
+      test.intercept(async (request, simulator) =>
+        request.url.includes("/com.atproto.server.getServiceAuth")
+          ? Response.json({ error }, { status })
+          : simulator(request),
+      );
+      const { video: clip, files } = await video("clip");
+      const refused = await failure(() =>
+        publishVideo(test, credentials, [{ text: "x", video: clip }], files),
+      );
+      expect(refused.kind).toBe(kind);
+      expect(
+        test.requests.some((url) =>
+          url.includes("/app.bsky.video.uploadVideo"),
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each([100_000_000, 300_000_000])(
+    "leaves time for the service token and its nonce on a reported %i byte upload",
+    async (size) => {
+      const test = await setup();
+      const { credentials } = (await connected(test)).access;
+      const { video: clip, files } = await video("clip");
+      const media = memoryMedia(files);
+      // Report the byte count without allocating a file of that size.
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      try {
+        await test.provider.publishStep({
+          credentials,
+          content: { parts: [{ text: "", video: clip }] },
+          key: "target",
+          progress: null,
+          media: {
+            ...media,
+            stream: async (id) => ({ ...(await media.stream(id)), size }),
+          },
+        });
+        const longest = Math.max(
+          ...timers.mock.calls.map(([, delay]) => delay ?? 0),
+        );
+        expect(longest).toBe(220_000);
+      } finally {
+        timers.mockRestore();
+      }
+    },
+  );
 
   it("does not send a QuickTime file to the MP4 upload method", async () => {
     const test = await setup();

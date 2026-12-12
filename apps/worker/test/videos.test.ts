@@ -285,43 +285,59 @@ it("publishes a post with a video to a simulated Mastodon account and a simulate
   expect(stranger.status).toBe(404);
 });
 
-it("leaves an older Bluesky connection usable for text and images after it refused the video permission", async () => {
-  const { test, browser, workspaces } = await started({
-    interceptNetwork: (network) => async (input, init) =>
-      urlOf(input).includes("/com.atproto.server.getServiceAuth")
-        ? Response.json({ error: "ScopeMissingError" }, { status: 403 })
-        : network(input, init),
-  });
-  const workspaceId = workspaces.live;
-  const { channel = "" } = await connectBlueskyLive(test, browser, workspaceId);
-  const client = new SyncClient();
-  await client.connect(browser, workspaceId);
-  const first = await writeDraft(client, workspaceId, "A video");
-  const video = await upload(browser, client, workspaceId, clip());
-  await attach(client, first.partIds[0] ?? "", video.id);
-  const [target = ""] = await publishTo(client, first.postId, channel);
-  expect(await ended(client, first.postId)).toMatchObject({ status: "error" });
-  expect(targetOf(client, target).error).toMatch(/video/);
-  expect(client.table("channel")[0]?.status).toBe("connected");
+it.each(["ScopeMissingError", "Forbidden"])(
+  "leaves an older Bluesky connection usable for text and images after the video grant was refused with %s",
+  async (error) => {
+    const { test, browser, workspaces } = await started({
+      interceptNetwork: (network) => async (input, init) =>
+        urlOf(input).includes("/com.atproto.server.getServiceAuth")
+          ? Response.json({ error }, { status: 403 })
+          : network(input, init),
+    });
+    const workspaceId = workspaces.live;
+    const { channel = "" } = await connectBlueskyLive(
+      test,
+      browser,
+      workspaceId,
+    );
+    const client = new SyncClient();
+    await client.connect(browser, workspaceId);
+    const first = await writeDraft(client, workspaceId, "A video");
+    const video = await upload(browser, client, workspaceId, clip());
+    await attach(client, first.partIds[0] ?? "", video.id);
+    const [target = ""] = await publishTo(client, first.postId, channel);
+    expect(await ended(client, first.postId)).toMatchObject({
+      status: "error",
+    });
+    expect(targetOf(client, target).error).toMatch(/video/);
+    expect(client.table("channel")[0]?.status).toBe("connected");
 
-  const text = await writeDraft(client, workspaceId, "Only text");
-  await publishTo(client, text.postId, channel);
-  expect(await ended(client, text.postId)).toMatchObject({ status: "sent" });
-  // The clock stands still otherwise. Two Bluesky records in one
-  // instant can be listed in either order or choose the same key.
-  test.advance(1);
-  const picture = await writeDraft(client, workspaceId, "A picture");
-  const image = await upload(browser, client, workspaceId, await pngFile(8, 8));
-  await attach(client, picture.partIds[0] ?? "", image.id, "The pier");
-  await publishTo(client, picture.postId, channel);
-  expect(await ended(client, picture.postId)).toMatchObject({ status: "sent" });
-  expect(
-    feed(test.network.world, ["bluesky"]).map(({ post }) => post),
-  ).toMatchObject([
-    { text: "Only text" },
-    { text: "A picture", images: [{ alt: "The pier" }] },
-  ]);
-});
+    const text = await writeDraft(client, workspaceId, "Only text");
+    await publishTo(client, text.postId, channel);
+    expect(await ended(client, text.postId)).toMatchObject({ status: "sent" });
+    // The clock stands still otherwise. Two Bluesky records in one
+    // instant can be listed in either order or choose the same key.
+    test.advance(1);
+    const picture = await writeDraft(client, workspaceId, "A picture");
+    const image = await upload(
+      browser,
+      client,
+      workspaceId,
+      await pngFile(8, 8),
+    );
+    await attach(client, picture.partIds[0] ?? "", image.id, "The pier");
+    await publishTo(client, picture.postId, channel);
+    expect(await ended(client, picture.postId)).toMatchObject({
+      status: "sent",
+    });
+    expect(
+      feed(test.network.world, ["bluesky"]).map(({ post }) => post),
+    ).toMatchObject([
+      { text: "Only text" },
+      { text: "A picture", images: [{ alt: "The pier" }] },
+    ]);
+  },
+);
 
 it("publishes a thread with a video to the accounts that stand for the real Mastodon and Bluesky, reading it from the bucket as it goes", async () => {
   const { test, browser, workspaces } = await started();

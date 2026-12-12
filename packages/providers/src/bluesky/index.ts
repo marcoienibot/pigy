@@ -1175,14 +1175,11 @@ export function createBlueskyProvider({
       })}`,
       dpopKey,
       new Map(),
-      { accessToken },
+      { accessToken, within: Math.min(timeoutMs, 30_000) },
     );
-    if (
-      authorization.status === 403 &&
-      errorOf(authorization) === "ScopeMissingError"
-    ) {
-      // A session from before the RPC permission still works for
-      // text and images. Only this delivery needs a new grant.
+    if (authorization.status === 403) {
+      // A refusal of this one grant says nothing about text or images.
+      // PDS implementations may name a missing permission differently.
       throw new ProviderError(
         "fail",
         "In Channels, choose Connect account and connect this Bluesky account again to let pigy upload videos.",
@@ -1204,8 +1201,10 @@ export function createBlueskyProvider({
       {
         method: "POST",
         stream: { body, type: video.type },
-        // The whole file goes before the answer comes.
-        within: timeoutMs * uploadTimeFactor + size / 1_000,
+        // The token request and its possible nonce retry take up to 60
+        // seconds. Leave another 20 of the five-minute step for the
+        // bucket and the workspace, even if the upload limit changes.
+        within: Math.min(timeoutMs * uploadTimeFactor + size / 1_000, 220_000),
         secrets: [token],
       },
       { Authorization: `Bearer ${token}` },
