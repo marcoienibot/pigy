@@ -29,11 +29,9 @@ import type { TakenImage, TakenImages } from "../workspace/api.ts";
  * is made, and the row says what the server read, never what a request
  * or an answer said.
  *
- * What a call put into the bucket is the call's to clean up: all of it
- * when the workspace refused the call or answered it as a repeat, and the
- * file as it came when the workspace made the rows. Where the call to the
- * workspace failed, nothing is deleted: the change may have been made,
- * and its rows name what is there.
+ * The file as it came goes before the workspace can make its row.
+ * A refusal or a repeat also gives up the copy and the small picture.
+ * If the reply is lost they stay, since the change may have been made.
  *
  * Before a byte of an image goes into the bucket the workspace is told
  * that the request is taking it in, `begin` of the `Intake`, and so is it
@@ -178,6 +176,9 @@ export async function takeFile(
   try {
     const outcome = await readIn(bucket, transformer, workspaceId, id, size);
     if ("error" in outcome) throw new FileRefused(outcome.error);
+    // No row needs the raw file. Remove it while the intake record
+    // still covers a failed deletion, even if the workspace never replies.
+    await bucket.delete(mediaKeys(workspaceId, id).upload);
     return { id, facts: outcome.facts };
   } catch (error) {
     await dropImages(bucket, workspaceId, [id]);
@@ -194,18 +195,6 @@ export async function dropImages(
   for (const id of ids) {
     await deleteUnder(bucket, mediaKeys(workspaceId, id).prefix);
   }
-}
-
-/**
- * Deletes the files of the images `ids` as they came, which their rows
- * no longer need: the copy and the small picture stay.
- */
-export async function keepImages(
-  bucket: R2Bucket,
-  workspaceId: string,
-  ids: readonly string[],
-): Promise<void> {
-  await bucket.delete(ids.map((id) => mediaKeys(workspaceId, id).upload));
 }
 
 /**

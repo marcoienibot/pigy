@@ -51,7 +51,6 @@ import {
   dropImages,
   FileRefused,
   type Intake,
-  keepImages,
   readBody,
   takeAddresses,
   takeFile,
@@ -530,19 +529,19 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
     // A promise that never rejects: the route answers for what failed,
     // and the runtime would report it a second time, without `loggable`.
     const cleaned = work.then(
-      ({ answer, images }) =>
-        (answer.ok && !answer.replayed ? keepImages : dropImages)(
-          c.env.MEDIA,
-          workspace.id,
-          images,
-        ).catch((error: unknown) => {
+      async ({ answer, images }) => {
+        if (answer.ok && !answer.replayed) return;
+        try {
+          await dropImages(c.env.MEDIA, workspace.id, images);
+        } catch (error) {
           log.error(
             "media",
             "What the bucket had of an image of the API was not deleted",
             where,
             error,
           );
-        }),
+        }
+      },
       () => {},
     );
     c.executionCtx.waitUntil(cleaned);

@@ -168,7 +168,7 @@ describe.each(["live", "sandbox"] as const)(
         animated: false,
       });
       // The copy is kept, with its small picture, and the file as it came
-      // goes once the row is there.
+      // goes before the row can be made.
       await vi.waitFor(async () => {
         expect(await kept(workspace)).toEqual([
           `${media.id}/original`,
@@ -1192,6 +1192,34 @@ describe("what a request leaves in the bucket", () => {
     test.advance(intakeLifetimeMs);
     await look(workspace);
     expect(await billed()).toBe(false);
+  });
+
+  it("keeps only the cleaned image and its thumbnail if the reply is lost after commit", async () => {
+    const { test, workspace, api } = await ready("live");
+    const apiCall = WorkspaceStore.prototype.api;
+    let id = "";
+    const lost = vi
+      .spyOn(WorkspaceStore.prototype, "api")
+      .mockImplementationOnce(function (
+        this: WorkspaceStore,
+        call,
+        now,
+        apiKeyId,
+        repeat,
+      ) {
+        const answer = apiCall.call(this, call, now, apiKeyId, repeat);
+        if (answer.ok && call.op === "createMedia") id = call.image.id;
+        throw new Error("The reply was lost");
+      });
+    onTestFinished(() => lost.mockRestore());
+    expectErrors();
+    expect((await upload(api, await photo())).status).toBe(500);
+    await Promise.all(test.keptAlive);
+    expect(id).not.toBe("");
+    expect(await kept(workspace)).toEqual([
+      `${id}/original`,
+      `${id}/thumbnail`,
+    ]);
   });
 
   it("has the alarm delete what a request left where the workspace failed to make its row", async () => {
