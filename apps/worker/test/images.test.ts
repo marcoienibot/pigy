@@ -11,7 +11,11 @@ import { feed } from "@pigy/simulators/world";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { imagePolicy } from "../src/security-headers.ts";
 import { mediaSweepList } from "../src/workspace/object.ts";
-import { WorkspaceStore } from "../src/workspace/store.ts";
+import {
+  intakeLifetimeMs,
+  mediaSweepAfterMs,
+  WorkspaceStore,
+} from "../src/workspace/store.ts";
 import { apiClient, makeKey, startedApi } from "./api.ts";
 import {
   connectBlueskyInSandbox,
@@ -51,7 +55,7 @@ import {
   waitsOf,
   writeDraft,
 } from "./publishing.ts";
-import { newId, objectOf, SyncClient } from "./sync-client.ts";
+import { identityOf, newId, objectOf, SyncClient } from "./sync-client.ts";
 
 /**
  * Posts with images, published by the workflow of the Worker: to the
@@ -598,6 +602,39 @@ it("looks the bucket through a day after it let go of bytes, and deletes what no
   expect(await sweepOf(workspaceId)).toEqual({ at: null, after: null });
 });
 
+it("keeps an image that the public API is taking in when the alarm looks through the bucket", async () => {
+  const { test, browser, workspaces } = await started();
+  const workspaceId = workspaces.sandbox;
+  const client = new SyncClient();
+  await client.connect(browser, workspaceId);
+  // Deleting an unattached image asks for a look a day later.
+  await upload(browser, client, workspaceId, await photo(8, 8));
+  test.advance(unattachedMs + 1000);
+  await look(workspaceId);
+  test.advance(mediaSweepAfterMs);
+
+  // The API has written the files but has yet to ask for the media row.
+  // Another file beside them really was left behind.
+  const id = newId();
+  const workspace = await identityOf(test, workspaceId);
+  expect(await objectOf(workspaceId).beginIntake(workspace, [id])).toBe(true);
+  for (const file of ["upload", "original", "thumbnail"]) {
+    await env.MEDIA.put(`${workspaceId}/${id}/${file}`, "bytes");
+  }
+  await env.MEDIA.put(`${workspaceId}/${newId()}/original`, "bytes");
+  await look(workspaceId);
+  expect(await kept(workspaceId)).toEqual([
+    `${id}/original`,
+    `${id}/thumbnail`,
+    `${id}/upload`,
+  ]);
+
+  // If the request never finishes, the alarm still collects its files.
+  test.advance(intakeLifetimeMs);
+  await look(workspaceId);
+  expect(await kept(workspaceId)).toEqual([]);
+});
+
 it("goes through the bucket in as many looks as it takes, after where the look before stopped", async () => {
   const { test, browser, workspaces } = await started();
   const workspaceId = workspaces.sandbox;
@@ -800,7 +837,7 @@ it("shares a draft with images through the public API to LinkedIn and Threads, w
   );
   const client = new SyncClient();
   await client.connect(browser, workspaceId);
-  // Written in the app, because the API takes no image.
+  // The app attaches the image and a script publishes the draft.
   const draft = await writeDraft(client, workspaceId, "A harbour");
   const image = await upload(browser, client, workspaceId, await photo());
   await attach(client, draft.partIds[0] ?? "", image.id, "Boats at dusk");

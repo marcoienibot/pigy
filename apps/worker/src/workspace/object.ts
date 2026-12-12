@@ -1351,10 +1351,9 @@ export function workspaceObject(
      * workspace is gone through in as many looks as it takes. A look that
      * is asked for while one is under way begins when that one is over,
      * from the first name: the one under way may have passed the names of
-     * the bytes that it is asked for. An image
-     * has no bytes without its row, which an upload asks the object for
-     * before it sends any, so nothing is deleted that a row is about to
-     * name.
+     * the bytes that it is asked for. Before writing any bytes the app
+     * has a media row and the public API has an intake record. The store
+     * checks both in `unnamedMedia`.
      */
     async #sweepMedia(): Promise<void> {
       let { at, after } = this.#store.mediaSweep;

@@ -30,7 +30,11 @@ import { uploadUses } from "../src/db/schema.ts";
 import { dataPolicy } from "../src/security-headers.ts";
 import { intakeLifetimeMs, WorkspaceStore } from "../src/workspace/store.ts";
 import { type ApiClient, apiClient, makeKey, startedApi } from "./api.ts";
-import { connectInSandbox, connectLinkedInInSandbox } from "./channels.ts";
+import {
+  connectInSandbox,
+  connectLinkedInInSandbox,
+  connectThreadsInSandbox,
+} from "./channels.ts";
 import {
   type Browser,
   expectErrors,
@@ -684,7 +688,35 @@ it("gives the channels of a service images of their own, or the post's where it 
   ]);
 });
 
-it("does not send a post with an image to LinkedIn, which pigy publishes no images to yet, and keeps nothing of the image that it fetched", async () => {
+it.each([
+  ["linkedin", connectLinkedInInSandbox],
+  ["threads", connectThreadsInSandbox],
+] as const)(
+  "publishes an image fetched for a post on %s with its description",
+  async (service, connect) => {
+    const context = await startedApi();
+    const { test, browser, workspaces } = context;
+    const { channel } = await connect(browser, workspaces.sandbox);
+    const { secret } = await makeKey(browser, workspaces.sandbox);
+    const api = apiClient(test, secret);
+    const post = await api.create({
+      text: "Evening",
+      channelIds: [channel],
+      mode: "shareNow",
+      assets: [
+        { image: { url: sandboxImage, metadata: { altText: "Sunset" } } },
+      ],
+    });
+    expect((await api.ended(post.id)).targets).toMatchObject([
+      { service, status: "sent" },
+    ]);
+    expect(await publishedImages(context, "sandbox")).toEqual([
+      { alt: "Sunset", width: 120, height: 80 },
+    ]);
+  },
+);
+
+it("keeps nothing of the image it fetched when its description is too long for LinkedIn", async () => {
   const { browser, workspaces, api } = await ready("sandbox");
   const { channel } = await connectLinkedInInSandbox(
     browser,
@@ -699,17 +731,28 @@ it("does not send a post with an image to LinkedIn, which pigy publishes no imag
           text: "A picture",
           channelIds: [channel],
           mode: "shareNow",
-          assets: [{ image: { url: sandboxImage } }],
+          assets: [
+            {
+              image: {
+                url: sandboxImage,
+                metadata: { altText: "x".repeat(4087) },
+              },
+            },
+          ],
         },
       },
       400,
     ),
   ).toMatchObject({
     field: "text",
-    message: expect.stringContaining("LinkedIn"),
+    message: expect.stringContaining("4087 characters. LinkedIn takes 4086"),
   });
   // The image was fetched and taken in before the workspace refused the
-  // post: it is deleted after the answer.
+  // post. The transaction rolls back and the Worker deletes the files.
+  expect(await rowsOf(browser, workspaces.sandbox)).toEqual({
+    media: [],
+    partMedia: [],
+  });
   await vi.waitFor(async () => {
     expect(await kept(workspaces.sandbox)).toEqual([]);
   }, patience);
@@ -1191,6 +1234,7 @@ describe("what a request leaves in the bucket", () => {
         this: WorkspaceStore,
         call,
         now,
+        apiKeyId,
         repeat,
       ) {
         // The alarm turns to the image first, as to that of a request
@@ -1198,7 +1242,7 @@ describe("what a request leaves in the bucket", () => {
         const id = call.op === "createMedia" ? call.image.id : "";
         expect(this.claimIntake(id, now + intakeLifetimeMs)).not.toBeNull();
         this.intakeSwept(id);
-        return original.call(this, call, now, repeat);
+        return original.call(this, call, now, apiKeyId, repeat);
       });
     onTestFinished(() => late.mockRestore());
     const file = await photo();

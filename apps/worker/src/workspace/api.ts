@@ -644,9 +644,8 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
    * somewhere, to no account that needs connecting again, no part of a
    * text that an account gets is empty, which a part with an image is
    * not, and every account takes the text that it gets with its images,
-   * by `validateContent` with the limits of the account: an image that is
-   * not `ready`, one that is gone, one of a network that pigy publishes
-   * no images to yet.
+   * by `validateContent` with the limits of the account. An image must
+   * be ready and still available, and its description must fit.
    * The refusal names the field of the request that the text came from.
    */
   const publishable = (postId: string): void => {

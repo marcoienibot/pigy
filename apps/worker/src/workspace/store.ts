@@ -1692,8 +1692,8 @@ export class WorkspaceStore {
   /**
    * Of the images that the bucket has `files` of, by the ID of each and
    * the names of its files under its prefix, those whose files no row
-   * names, and which of them: all of them where there is no row or the
-   * row says that the upload failed, which is for good, and the bytes
+   * names, and which of them: all of them where neither a media row nor
+   * an API intake names the image, or the upload failed, and the bytes
    * where the row says that they are gone and the bucket has a file of
    * the image that is not its small picture, which stays with the row.
    */
@@ -1701,9 +1701,11 @@ export class WorkspaceStore {
     files: ReadonlyMap<string, readonly string[]>,
   ): Map<string, Unnamed> {
     const ids = [...files.keys()];
-    const rows = new Map<string, { status: string; goneAt: number | null }>();
+    const unnamed = new Map<string, Unnamed>();
     // A statement of a Durable Object binds 100 values at most.
     for (let from = 0; from < ids.length; from += 90) {
+      const batch = ids.slice(from, from + 90);
+      const missing = new Set(batch);
       for (const { id, ...row } of this.db
         .select({
           id: media.id,
@@ -1711,21 +1713,29 @@ export class WorkspaceStore {
           goneAt: media.originalGoneAt,
         })
         .from(media)
-        .where(inArray(media.id, ids.slice(from, from + 90)))
+        .where(inArray(media.id, batch))
         .all()) {
-        rows.set(id, row);
+        missing.delete(id);
+        if (row.status === "failed") unnamed.set(id, "all");
+        else if (
+          row.goneAt !== null &&
+          files.get(id)?.some((file) => file !== "thumbnail")
+        ) {
+          unnamed.set(id, "bytes");
+        }
       }
-    }
-    const unnamed = new Map<string, Unnamed>();
-    for (const id of ids) {
-      const row = rows.get(id);
-      if (!row || row.status === "failed") unnamed.set(id, "all");
-      else if (
-        row.goneAt !== null &&
-        files.get(id)?.some((file) => file !== "thumbnail")
-      ) {
-        unnamed.set(id, "bytes");
+      // The API writes files before making the media row. Its intake
+      // names them until that transaction commits or the alarm takes
+      // care of the unfinished request in #sweepIntakes.
+      if (missing.size === 0) continue;
+      for (const { id } of this.db
+        .select({ id: apiIntakes.mediaId })
+        .from(apiIntakes)
+        .where(inArray(apiIntakes.mediaId, [...missing]))
+        .all()) {
+        missing.delete(id);
       }
+      for (const id of missing) unnamed.set(id, "all");
     }
     return unnamed;
   }
