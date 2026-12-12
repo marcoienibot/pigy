@@ -1,4 +1,4 @@
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   mediaFilePath,
@@ -7,9 +7,13 @@ import {
   sandboxImagePath,
   unattachedMs,
 } from "@pigy/core";
+import { pngFile } from "@pigy/core/test-images";
 import { feed } from "@pigy/simulators/world";
+import { drizzle } from "drizzle-orm/durable-sqlite";
+import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { imagePolicy } from "../src/security-headers.ts";
+import migrations from "../src/workspace/migrations/migrations.js";
 import { mediaSweepList } from "../src/workspace/object.ts";
 import {
   intakeLifetimeMs,
@@ -43,6 +47,7 @@ import {
   look,
   mediaOf,
   photo,
+  served,
   upload,
 } from "./media.ts";
 import {
@@ -600,6 +605,87 @@ it("looks the bucket through a day after it let go of bytes, and deletes what no
   );
   // And none after it until bytes are let go of again.
   expect(await sweepOf(workspaceId)).toEqual({ at: null, after: null });
+});
+
+it("resumes a bucket sweep and an API intake across the video migration", async () => {
+  const { test, browser, workspaces } = await started();
+  const workspace = workspaces.sandbox;
+  const { ownerId } = await identityOf(test, workspace);
+  const object = objectOf(workspace);
+  const now = test.clock.time.getTime();
+  const image = await pngFile(8, 8);
+  const id = newId();
+  const pending = newId();
+  const after = `${workspace}/00000000-0000-7000-8000-000000000000/original`;
+  const upload = await env.MEDIA.createMultipartUpload(
+    `${workspace}/${pending}/upload`,
+  );
+  await upload.uploadPart(1, image);
+  await env.MEDIA.put(`${workspace}/${id}/original`, image, {
+    httpMetadata: { contentType: "image/png" },
+  });
+  await env.MEDIA.put(`${workspace}/${pending}/original`, image);
+  await env.MEDIA.put(`${workspace}/${newId()}/original`, image);
+
+  // Recreate the last workspace schema before videos. A completed
+  // image, an unfinished request and the sweep cursor all predate 0023.
+  await runInDurableObject(object, async (_, state) => {
+    await state.storage.deleteAll();
+    await migrate(drizzle(state.storage), {
+      ...migrations,
+      journal: {
+        ...migrations.journal,
+        entries: migrations.journal.entries.filter(({ idx }) => idx <= 22),
+      },
+    });
+    const { sql } = state.storage;
+    sql.exec(
+      "insert into workspace (id, owner_id, environment, seq, log_floor, media_sweep_after) values (?, ?, 'sandbox', 0, 0, ?)",
+      workspace,
+      ownerId,
+      after,
+    );
+    sql.exec(
+      "insert into media (id, kind, status, name, type, size, width, height, animated, created_at, unattached_since) values (?, 'image', 'ready', 'photo.png', 'image/png', ?, 8, 8, 0, ?, ?)",
+      id,
+      image.length,
+      now,
+      now,
+    );
+    sql.exec(
+      "insert into api_intake (media_id, began_at, upload_id) values (?, ?, ?)",
+      pending,
+      now,
+      upload.uploadId,
+    );
+  });
+  // Starting the object applies the current migrations.
+  await evictDurableObject(object);
+  const client = new SyncClient();
+  await client.connect(browser, workspace);
+  expect(client.table("media")).toMatchObject([
+    {
+      id,
+      kind: "image",
+      size: image.length,
+      duration: null,
+      frameRate: null,
+      videoCodec: null,
+      audioCodec: null,
+    },
+  ]);
+  expect(await sweepOf(workspace)).toEqual({ at: null, after });
+  await look(workspace);
+  expect(await sweepOf(workspace)).toEqual({ at: null, after: null });
+  // The orphan is gone. The reservation protects its file until expiry.
+  expect(await kept(workspace)).toEqual(
+    [`${id}/original`, `${pending}/original`].sort(),
+  );
+  test.advance(intakeLifetimeMs);
+  await look(workspace);
+  expect(await kept(workspace)).toEqual([`${id}/original`]);
+  await expect(upload.uploadPart(2, image)).rejects.toThrow("(10024)");
+  expect(await served(browser, workspace, id)).toEqual(image);
 });
 
 it("keeps an image that the public API is taking in when the alarm looks through the bucket", async () => {
