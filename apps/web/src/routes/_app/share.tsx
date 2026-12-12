@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { keepOnDeviceOnce } from "@/lib/device-storage";
-import { attachFiles, readFile, uploadsFor } from "@/lib/media";
+import { attachFiles, readImage, uploadsFor } from "@/lib/media";
 import {
   dropShared,
   forgetFiles,
@@ -79,7 +79,7 @@ function Share() {
     shared.files === undefined
       ? Promise.resolve<SharedImages>({ images: [], notes: [] })
       : sharedFiles(shared.files, me.user.id).then((share) =>
-          sharedImages(share, readFile),
+          sharedImages(share, readImage),
         ),
   );
   const [images, setImages] = useState<SharedImages | undefined>();
@@ -115,7 +115,7 @@ function Share() {
     const refusals = await attachFiles(
       files,
       partId,
-      0,
+      [],
       workspace.id,
       mutate,
       uploadsFor(me.user.id),

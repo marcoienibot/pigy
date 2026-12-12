@@ -1,5 +1,7 @@
 import { maxPartTextLength } from "@pigy/core";
+import { videoFile } from "@pigy/core/test-images";
 import { describe, expect, it } from "vitest";
+import { readImage } from "./media.ts";
 import {
   sharedFrom,
   sharedImages,
@@ -134,6 +136,20 @@ describe("sharedImages", () => {
       "A file is not a JPEG, PNG, WebP or GIF image.",
       "2 more files were shared. A post takes 4 images, of 20 MB at most each.",
     ]);
+  });
+
+  it("refuses a shared video even if the sender calls it a PNG", async () => {
+    const file = new Blob([videoFile() as Uint8Array<ArrayBuffer>]);
+    const share = {
+      id: "share",
+      at: 0,
+      files: [{ file, name: "clip.png", type: "image/png" }],
+      left: 0,
+    };
+    expect(await sharedImages(share, readImage)).toEqual({
+      images: [],
+      notes: ["clip.png is not a JPEG, PNG, WebP or GIF image."],
+    });
   });
 
   it("says why nothing was taken where every file was too large, or the whole share", async () => {

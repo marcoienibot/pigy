@@ -311,10 +311,10 @@ export async function readFile(
   return readVideo(file);
 }
 
-const notAnImage =
-  "is not a JPEG, PNG, WebP or GIF image, or an MP4 or QuickTime video";
+const notAnImage = "is not a JPEG, PNG, WebP or GIF image";
 
-async function readImage(
+/** The share target takes only images, even when a video has an image name. */
+export async function readImage(
   file: Blob,
 ): Promise<{ facts: ImageFacts } | { refused: string }> {
   try {
@@ -362,7 +362,7 @@ async function readVideo(
     }
     switch (error.code) {
       case "not_a_video":
-        return { refused: notAnImage };
+        return { refused: `${notAnImage}, or an MP4 or QuickTime video` };
       case "too_large":
         return {
           refused: `is larger than ${maxVideoBytes / 1024 / 1024} MB, which is the most that pigy takes of a video`,

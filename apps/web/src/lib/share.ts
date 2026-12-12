@@ -240,7 +240,7 @@ export type SharedImages = {
 
 /**
  * The images among the files of `share`, read by `read` as the editor
- * reads a file that is chosen, `readFile` of lib/media.ts: what the
+ * reads an image, `readImage` of lib/media.ts: what the
  * device or the app that shared a file said of it counts for nothing. A
  * share whose files are gone says so.
  */
