@@ -108,13 +108,16 @@ function Video({
   duration,
   width,
   height,
+  sandbox = false,
 }: {
   src: string;
   alt: string;
   duration: number | null;
   width: number | null;
   height: number | null;
+  sandbox?: boolean;
 }) {
+  const [failed, setFailed] = useState(false);
   const name = alt.trim() === "" ? "Video" : `Video: ${alt}`;
   return (
     <figure className="my-1 flex max-w-sm flex-col gap-0.5">
@@ -122,6 +125,8 @@ function Video({
       <video
         src={src}
         controls
+        onError={() => setFailed(true)}
+        onLoadedData={() => setFailed(false)}
         // Nothing of it is fetched before somebody plays it.
         preload="none"
         aria-label={name}
@@ -135,6 +140,12 @@ function Video({
         )}
         {duration !== null && alt.trim() !== "" && " · "}
         {alt}
+        {failed && (
+          <span role="status" className="block text-xs">
+            This video could not be played.
+            {sandbox && " The sandbox keeps only recent files."}
+          </span>
+        )}
       </figcaption>
     </figure>
   );
@@ -204,6 +215,8 @@ export function SandboxVideoPlayer({
   if (!video) return null;
   return (
     <Video
+      key={video.id}
+      sandbox
       src={sandboxVideoPath(video.id)}
       alt={video.alt}
       duration={video.duration}

@@ -141,6 +141,22 @@ test("a video goes into a part of its own, is described, and goes out to a simul
     await expect(video).toHaveAttribute("src", /^\/api\/sandbox\/videos\//);
     await expect(published).toContainText("0:02");
     expect(await loaded(page, video)).toContain(206);
+    // A feed entry can outlive the file. Point this player to a missing
+    // file so that the browser gets the same 404 as after eviction.
+    const missing = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/sandbox/videos/blob999999",
+    );
+    await video.evaluate((element) => {
+      const player = element as HTMLVideoElement;
+      player.src = "/api/sandbox/videos/blob999999";
+      player.load();
+    });
+    expect((await missing).status()).toBe(404);
+    await expect(published).toContainText(
+      "The sandbox keeps only recent files.",
+    );
+    await expect(published).toContainText("Waves at dawn");
   }
   expect(await overflowOf(page)).toBe(0);
 });
