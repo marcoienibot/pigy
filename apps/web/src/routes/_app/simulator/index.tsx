@@ -3,7 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { RefreshCw } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Avatar } from "@/components/avatar";
-import { SandboxImages } from "@/components/image-strip";
+import { SandboxCardPicture, SandboxImages } from "@/components/image-strip";
 import { MarkedText } from "@/components/marked-text";
 import { EmptyState } from "@/components/page";
 import { RefreshFailure } from "@/components/refresh-failure";
@@ -323,6 +323,12 @@ function FeedPost({
           aria-label="Link preview"
           className="my-1 flex max-w-md flex-col gap-0.5 rounded-md border px-3 py-2 text-xs text-muted-foreground"
         >
+          {post.card.picture && (
+            <SandboxCardPicture
+              key={post.card.picture}
+              id={post.card.picture}
+            />
+          )}
           <span className="line-clamp-2 text-sm font-medium break-words text-foreground">
             {post.card.title}
           </span>

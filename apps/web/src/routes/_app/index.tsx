@@ -1,4 +1,5 @@
 import {
+  cardMaker,
   type LinkCard,
   maxOwnTextLength,
   maxParts,
@@ -1588,9 +1589,8 @@ const PartField = memo(function PartField({
  * The card of a link that a part leads with, as the page of the link
  * makes it now: what pigy sends with the post where a network shows the
  * card that it is sent, with the networks that show the post with it.
- * Its texts are what the page says of itself, shown as text. It has no
- * picture: pigy sends none yet, and the browser of whoever writes a post
- * asks the page of a link for nothing.
+ * Only the Worker reads a picture, at publication. The editor sees
+ * whether the page offers one, never its address.
  *
  * It asks for the card itself, through the answers of its editor: a
  * thread whose parts lead to the same page asks once. Until an answer is
@@ -1634,6 +1634,13 @@ function LinkPreview({
             <span className="truncate">{host}</span>
           </div>
           <p>{cardNote(networks)}</p>
+          {card.hasPicture &&
+            networks.some((network) => cardMaker[network] === "pigy") && (
+              <p>
+                pigy will try to include the page’s picture when it publishes
+                the preview.
+              </p>
+            )}
         </>
       ) : asked.state === "unasked" ? (
         <p>

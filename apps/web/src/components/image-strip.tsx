@@ -16,15 +16,8 @@ import { useSynced } from "@/sync/react";
  * page, as the owner of the workspace, and kept in its memory alone.
  */
 
-/** One picture, once its address is there, and its description until then. */
-function Picture({
-  url,
-  alt,
-}: {
-  /** Fetches the picture and returns an address for it. */
-  url: () => Promise<string>;
-  alt: string;
-}) {
+/** The address in memory of one picture, once the page has fetched it. */
+function usePicture(url: () => Promise<string>) {
   const [src, setSrc] = useState<string>();
   // biome-ignore lint/correctness/useExhaustiveDependencies: `url` is made anew with every render, and fetches the same picture.
   useEffect(() => {
@@ -41,6 +34,31 @@ function Picture({
       shown = false;
     };
   }, []);
+  return src;
+}
+
+/** A link card in the simulator can only show a file of its own world. */
+export function SandboxCardPicture({ id }: { id: string }) {
+  const src = usePicture(() => fetchedUrl(sandboxImagePath(id)));
+  return src ? (
+    <img
+      src={src}
+      alt=""
+      className="mb-1 max-h-56 self-start rounded object-contain"
+    />
+  ) : null;
+}
+
+/** One picture, once its address is there, and its description until then. */
+function Picture({
+  url,
+  alt,
+}: {
+  /** Fetches the picture and returns an address for it. */
+  url: () => Promise<string>;
+  alt: string;
+}) {
+  const src = usePicture(url);
   return (
     <li className="size-20 shrink-0 overflow-hidden rounded border bg-muted">
       {src ? (

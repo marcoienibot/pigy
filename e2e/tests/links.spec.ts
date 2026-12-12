@@ -234,7 +234,7 @@ test("a mention on Bluesky is marked for an account that there is, and said to b
 test("the first link of a part is previewed with what its page says of itself, as text", async ({
   ownPage: page,
 }) => {
-  // Two accounts are connected first, and four pages are asked for.
+  // Two accounts are connected first, and several pages are asked for.
   test.slow();
   await openScreen(page, "Channels");
   await connectSimulatedBluesky(page, graceOnBluesky);
@@ -254,7 +254,9 @@ test("the first link of a part is previewed with what its page says of itself, a
   await expect(preview).toContainText(
     "Bluesky shows this with the post. Mastodon reads the page itself, and may show it another way.",
   );
-  // No picture, from anywhere.
+  // A page that offers a picture. The browser never gets its URL.
+  await editor(page).fill("Read https://blog.example.test/first-post");
+  await expect(preview).toContainText("try to include the page’s picture");
   await expect(preview.locator("img")).toHaveCount(0);
 
   // A page that writes markup into its title: the preview shows the
@@ -743,7 +745,15 @@ test("a post goes out with its link, its mention and its tag, and the Sent scree
   await openScreen(page, "Channels");
   await connectSimulatedBluesky(page, graceOnBluesky);
   await openScreen(page, "Drafts");
-  const text = `Thanks @ada.bsky.test, read ${link} #pigy`;
+  const article = "https://blog.example.test/first-post";
+  const outside: string[] = [];
+  const pictures: string[] = [];
+  page.on("request", (request) => {
+    const { hostname, pathname } = new URL(request.url());
+    if (hostname.endsWith(".test")) outside.push(request.url());
+    if (pathname.startsWith("/api/sandbox/images/")) pictures.push(pathname);
+  });
+  const text = `Thanks @ada.bsky.test, read ${article} #pigy`;
   await page.getByRole("button", { name: "New draft" }).click();
   await editor(page).fill(text);
   await choose(page, graceOnBluesky);
@@ -763,7 +773,11 @@ test("a post goes out with its link, its mention and its tag, and the Sent scree
           (mark) => `${mark.getAttribute("data-mark")} ${mark.textContent}`,
         ),
       );
-  const expected = ["mention @ada.bsky.test", `link ${link}`, "hashtag #pigy"];
+  const expected = [
+    "mention @ada.bsky.test",
+    `link ${article}`,
+    "hashtag #pigy",
+  ];
   expect(await marksOf(post)).toEqual(expected);
 
   // The feed of the account shows the post as the simulated Bluesky has
@@ -775,7 +789,14 @@ test("a post goes out with its link, its mention and its tag, and the Sent scree
   await expect(feed).toContainText(text);
   expect(await marksOf(feed)).toEqual(expected);
   const card = feed.getByRole("region", { name: "Link preview" });
-  await expect(card).toContainText("The example page");
-  await expect(card).toContainText(link);
+  await expect(card).toContainText("The first post");
+  await expect(card).toContainText(article);
+  const picture = card.locator("img");
+  await expect(picture).toHaveAttribute("src", /^blob:/);
+  expect(pictures).toEqual([
+    expect.stringMatching(/^\/api\/sandbox\/images\/blob[0-9]+$/),
+  ]);
+  await expect(picture).toHaveJSProperty("naturalWidth", 120);
+  expect(outside).toEqual([]);
   expect(await overflowOf(page)).toBeLessThanOrEqual(0);
 });
