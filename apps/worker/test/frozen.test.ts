@@ -6,6 +6,7 @@ import {
 import {
   haltedMessage,
   sandboxImage,
+  sandboxVideo,
   syncCloseCodes,
   uploadChunks,
 } from "@pigy/core";
@@ -868,7 +869,7 @@ it("reads in D1 whether the workspace is frozen before a call of the public API 
   expect(freezeReads()).toBe(1);
 });
 
-it("takes no image of the public API into a frozen workspace, and fetches nothing and writes nothing into the bucket for it", async () => {
+it("takes no file of the public API into a frozen workspace, and fetches nothing and writes nothing into the bucket for it", async () => {
   const { test, browser: admin } = await started();
   await invite(test, member.email);
   const removed = await signedIn(test, member);
@@ -900,7 +901,19 @@ it("takes no image of the public API into a frozen workspace, and fetches nothin
   // was until then: the key is still good in D1 here, and the word of
   // the freeze to the object was lost.
   await freezeInD1(test, live);
-  for (const response of [await uploadFile(), await postWithImage()]) {
+  const withVideo = await api.call("/posts", {
+    method: "POST",
+    json: {
+      text: "",
+      saveToDraft: true,
+      assets: [{ video: { url: sandboxVideo } }],
+    },
+  });
+  for (const response of [
+    await uploadFile(),
+    await postWithImage(),
+    withVideo,
+  ]) {
     expect(response.status).toBe(401);
     expect(response.headers.get("WWW-Authenticate")).toBe("Bearer");
     expect(await response.json()).toMatchObject({

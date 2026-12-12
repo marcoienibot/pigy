@@ -104,6 +104,27 @@ describe("fetchAsset", () => {
     }
   });
 
+  it("requests video types on each hop, with the same guards and byte limit", async () => {
+    const url = "https://short.example/video";
+    const { fetch, asked } = web({
+      [url]: () =>
+        file(null, {
+          status: 302,
+          headers: { Location: "https://files.example/clip" },
+        }),
+      "https://files.example/clip": () => file("too long"),
+    });
+    await expect(
+      fetchAsset(fetch, url, { ...limits, maxBytes: 4 }, async () => {}, {
+        kind: "video",
+      }),
+    ).rejects.toThrow("larger than");
+    expect(asked.map((request) => request.headers.get("Accept"))).toEqual([
+      "video/mp4, video/quicktime",
+      "video/mp4, video/quicktime",
+    ]);
+  });
+
   it.each([
     ["an address without HTTPS", "http://files.example/a.png"],
     ["an IP address", "https://192.168.1.10/a.png"],

@@ -12,13 +12,13 @@ import {
   apiOperations,
   apiRateLimit,
   apiTime,
-  assetLimits,
   type CreatePostRequest,
   createPostRequestSchema,
   fileArrivalMs,
   idempotencyKeySchema,
   listPostsQuerySchema,
   maxApiBodyBytes,
+  maxApiUploadBytes,
   movePostRequestSchema,
   openApiDocument,
   putPostingScheduleRequestSchema,
@@ -38,7 +38,7 @@ import { log } from "../log.ts";
 import { imagesTransformer } from "../media/transform.ts";
 import { countUploads } from "../media/uses.ts";
 import { reachOf } from "../network/reach.ts";
-import type { ApiAnswer, ApiCall, TakenImages } from "../workspace/api.ts";
+import type { ApiAnswer, ApiCall, TakenFile } from "../workspace/api.ts";
 import type { ApiRepeat } from "../workspace/store.ts";
 import {
   abandonIntake,
@@ -50,12 +50,14 @@ import { docsPage } from "./docs.ts";
 import { type ApiKeyAuth, ownerWithoutAccess, verifyApiKey } from "./keys.ts";
 import {
   addressesOf,
-  dropImages,
+  dropFiles,
   FileRefused,
   type Intake,
+  interrupted,
   readBody,
   takeAddresses,
   takeFile,
+  uploadTooLarge,
 } from "./media.ts";
 
 /**
@@ -232,7 +234,7 @@ function postsQuery(c: ApiContext) {
 }
 
 /** Reserve all the IDs before taking any of their files into the bucket. */
-type ImageIntake = {
+type FileIntake = {
   ids: string[];
   take(intake: Intake): Promise<{
     call: ApiCall;
@@ -243,47 +245,47 @@ type ImageIntake = {
 
 /**
  * What a route makes of a request: the call into the workspace, or the
- * way to it for a request that names images by their addresses, which are
+ * way to it for a request that names files by their addresses, which are
  * fetched and taken in first, `take`.
  */
 type CallOf = (
   c: ApiContext,
   body: string,
   dependencies: AppDependencies,
-) => ApiCall | ImageIntake;
-
-// A start, a request per chunk and a finish. Before fetching an image
-// or reading an upload of unknown length, allow for the largest image.
-const imageUploadWeight = (size = maxImageBytes) => uploadChunks(size) + 2;
+) => ApiCall | FileIntake;
 
 /**
- * The call of a post, with the images that its assets name by their
+ * The call of a post, with the files that its assets name by their
  * addresses fetched and taken in before, by `take`. The workspace
  * reserves their places first. The `fetch` is that of the
  * workspace, `reachOf`: a sandbox fetches from its simulated web, and
  * from nowhere else.
  */
-function withImages(
+function withFiles(
   c: ApiContext,
-  { fetch, now, assetTimeoutMs = assetLimits.timeoutMs }: AppDependencies,
+  { fetch, now, assetTimeoutMs }: AppDependencies,
   body: CreatePostRequest | UpdatePostRequest,
-  call: (images: TakenImages | undefined) => ApiCall,
+  call: (files: TakenFile[] | undefined) => ApiCall,
 ): ReturnType<CallOf> {
-  const addresses = addressesOf(body, now());
+  const { addresses, weight } = addressesOf(body, now());
   if (addresses.length === 0) return call(undefined);
   return {
     ids: addresses.map(({ id }) => id),
     take: async (intake) => {
-      // Only a new call fetches images.
-      await countedUploads(c, now(), addresses.length * imageUploadWeight());
-      const images = await takeAddresses(
+      // Only a new call fetches files.
+      await countedUploads(c, now(), weight);
+      const ownHosts = [new URL(c.req.url).host];
+      if (c.env.APP_URL && URL.canParse(c.env.APP_URL)) {
+        ownHosts.push(new URL(c.env.APP_URL).host);
+      }
+      const files = await takeAddresses(
         intake,
         reachOf(c.var.api.workspace, c.env, fetch).fetch,
         addresses,
         assetTimeoutMs,
-        [new URL(c.req.url).host],
+        ownHosts,
       );
-      return { call: call(images) };
+      return { call: call(files) };
     },
   };
 }
@@ -322,21 +324,21 @@ const workspaceRoutes = {
   createPost: (c, text, dependencies) => {
     const body = parseBody(text, createPostRequestSchema);
     checkSharing(body, true);
-    return withImages(c, dependencies, body, (images) => ({
+    return withFiles(c, dependencies, body, (files) => ({
       op: "createPost",
       body,
-      images,
+      files,
     }));
   },
   updatePost: (c, text, dependencies) => {
     const id = idOf(c, "post");
     const body = parseBody(text, updatePostRequestSchema);
     checkSharing(body, false);
-    return withImages(c, dependencies, body, (images) => ({
+    return withFiles(c, dependencies, body, (files) => ({
       op: "updatePost",
       id,
       body,
-      images,
+      files,
     }));
   },
   deletePost: (c) => ({ op: "deletePost", id: idOf(c, "post") }),
@@ -459,7 +461,7 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
   };
 
   /**
-   * Takes the images of a request in, with `take`, carries the call that
+   * Takes the files of a request in, with `take`, carries the call that
    * makes their rows out in the workspace of the key, and answers as the
    * workspace says.
    *
@@ -482,7 +484,7 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
   const withIntake = async (
     c: ApiContext,
     operation: ApiOperation,
-    { ids, take }: ImageIntake,
+    { ids, take }: FileIntake,
     repeat?: ApiRepeat,
   ) => {
     const { workspace, key } = c.var.api;
@@ -498,7 +500,7 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
       signal: c.req.raw.signal,
     };
     const abandon = async () => {
-      const { cleaned, retry } = await dropImages(intake, ids);
+      const { cleaned, retry } = await dropFiles(intake, ids);
       try {
         await abandonIntake(c.env.WORKSPACE, workspace, cleaned, retry);
       } catch (error) {
@@ -529,10 +531,16 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
         });
       }
       if (decision !== "reserved") return decision;
-      const taken = await take(intake).catch(async (error: unknown) => {
+      let taken: Awaited<ReturnType<typeof take>>;
+      try {
+        taken = await take(intake);
+        // A client can leave after the last byte, while the bucket
+        // stores the clean copy or the digest is being computed.
+        if (intake.signal.aborted) throw interrupted();
+      } catch (error) {
         await abandon();
         throw error;
-      });
+      }
       // Once dispatched the call may have committed even if it throws.
       // Only an explicit refusal or repeat lets us delete these files.
       const answer = await callWorkspaceApi(
@@ -595,14 +603,18 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
       header === undefined || !/^\d{1,12}$/.test(header)
         ? undefined
         : Number(header);
-    if (declared !== undefined && declared > maxImageBytes) {
+    if (declared !== undefined && declared > maxApiUploadBytes) {
       throw new HTTPException(413, {
-        message: `The file is larger than ${maxImageBytes / 1024 / 1024} MiB.`,
+        message: uploadTooLarge,
       });
     }
     // A key that is refused is refused before the file is read.
     idempotencyKeyOf(c);
-    await countedUploads(c, at, imageUploadWeight(declared));
+    // Keep the existing charge for an image with no Content-Length.
+    // Charge for any extra chunks before storing them, even if a length
+    // was supplied and understated.
+    let charged = uploadChunks(declared ?? maxImageBytes);
+    await countedUploads(c, at, charged + 2);
     const id = uuidv7(at);
     // Unlike a JSON post, this request has no fingerprint until the
     // whole file has arrived.
@@ -612,14 +624,23 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
         // The request is told by the digest of its file, for its repeats.
         const digest = new crypto.DigestStream("SHA-256");
         const hashing = digest.getWriter();
-        let image: Awaited<ReturnType<typeof takeFile>>;
+        let file: TakenFile;
+        let received = 0;
         try {
-          image = await takeFile(intake, id, (write) =>
+          file = await takeFile(intake, id, (write) =>
             readBody(
               c.req.raw,
               async (piece) => {
-                await hashing.write(piece);
+                received += piece.byteLength;
+                if (received > maxApiUploadBytes)
+                  throw new FileRefused(uploadTooLarge, 413);
+                const chunks = uploadChunks(received);
+                if (chunks > charged) {
+                  await countedUploads(c, now(), chunks - charged);
+                  charged = chunks;
+                }
                 await write(piece);
+                await hashing.write(piece);
               },
               dependencies.fileArrivalMs ?? fileArrivalMs,
             ),
@@ -633,7 +654,7 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
           .map((byte) => byte.toString(16).padStart(2, "0"))
           .join("");
         return {
-          call: { op: "createMedia", image },
+          call: { op: "createMedia", file },
           repeat: await repeatOf(c, `SHA-256 ${hex}`),
         };
       },

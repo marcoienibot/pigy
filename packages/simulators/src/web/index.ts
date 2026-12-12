@@ -1,11 +1,11 @@
-import type { Fetch } from "@pigy/core";
+import { type Fetch, sandboxVideo } from "@pigy/core";
 import { escapeHtml } from "../world/pages.ts";
 
 /**
  * A tiny simulated web: a handful of pages under names that cannot exist
  * on the internet, for the links of a post in a sandbox to lead to. pigy
  * reads such a page to make the card of a link, and so do the simulated
- * networks that make their cards themselves. And a few images, for the
+ * networks that make their cards themselves. And a few files, for the
  * public API of a sandbox to fetch where a post names one by its address.
  *
  * It answers `GET` over HTTPS on its own hosts, with what a page says of
@@ -108,10 +108,20 @@ export const webImages = {
   mislabelled: "https://example.test/images/sunset.txt",
 } as const;
 
+// A one-second, silent MP4 with synthetic samples, like the video in
+// the tests. Made with videoFile({frames: 1, frameRate: 1, audioFormat: null}).
+const ferry = Uint8Array.from(
+  atob(
+    "AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAEhtZGF0AAAAAFZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVgAAAj9tb292AAAAbG12aGQAAAAA3ImFANyJhQAAAAPoAAAD6AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAABy3RyYWsAAABcdGtoZAAAAAPciYUA3ImFAAAAAAEAAAAAAAAD6AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAABQAAAAPAAAAAAAWdtZGlhAAAAIG1kaGQAAAAA3ImFANyJhQAAAAPoAAAD6FXEAAAAAAAlaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAHBpZ3kAAAABGm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAANpzdGJsAAAAcnN0c2QAAAAAAAAAAQAAAGJhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAUAA8ABIAAAASAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGP//AAAADGF2Y0MAAAABAAAAGHN0dHMAAAAAAAAAAQAAAAEAAAPoAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAABAAAAAQAAABhzdHN6AAAAAAAAAAAAAAABAAAAQAAAABRzdGNvAAAAAAAAAAEAAAAk",
+  ),
+  (character) => character.charCodeAt(0),
+);
+
 // What answers at each of them, with the type that the answer names.
-const images: Readonly<
+const attachments: Readonly<
   Record<string, { body: Uint8Array | string; type: string }>
 > = {
+  [sandboxVideo]: { body: ferry, type: "video/mp4" },
   [webImages.image]: { body: sunset, type: "image/png" },
   [webImages.notAnImage]: {
     body: "<!doctype html><title>Not an image</title>",
@@ -192,10 +202,10 @@ export function createWebSimulator(): WebSimulator {
           headers: { Location: target },
         });
       }
-      const image = images[address];
-      if (image !== undefined) {
-        return new Response(image.body as Uint8Array<ArrayBuffer> | string, {
-          headers: { "Content-Type": image.type },
+      const asset = attachments[address];
+      if (asset !== undefined) {
+        return new Response(asset.body as Uint8Array<ArrayBuffer> | string, {
+          headers: { "Content-Type": asset.type },
         });
       }
       const file = files[address];

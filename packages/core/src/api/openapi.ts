@@ -2,8 +2,12 @@ import { z } from "zod";
 import { maxImageBytes } from "../media/image.ts";
 import {
   maxWorkspaceMediaBytes,
+  maxWorkspaceVideoBytes,
   uploadRequestsPerMinute,
 } from "../media/upload.ts";
+import { maxVideoBytes } from "../media/video.ts";
+import { maxWorldVideoBytes } from "../network/limits.ts";
+import { sandboxVideo } from "../sandbox.ts";
 import { maxImagesPerPart, maxUploading } from "../sync/tables.ts";
 import {
   type ApiOperation,
@@ -14,10 +18,12 @@ import {
   apiPostSchema,
   apiSchemaNames,
   assetLimits,
+  assetWeight,
   createPostRequestSchema,
   fileArrivalMs,
   maxApiAnswerTextLength,
   maxApiBodyBytes,
+  maxApiUploadBytes,
   updatePostRequestSchema,
 } from "./v1.ts";
 
@@ -44,23 +50,21 @@ const introduction = `The API of pigy does what the app does: it writes posts, s
 
 **Errors.** Every answer that is not a success is \`{ "error": name, "message": text }\`. The name follows from the status: \`UnauthorizedError\` for 401 and 403, \`NotFoundError\` for 404, \`LimitReachedError\` for 429, \`InvalidInputError\` for every other 4xx, \`UnexpectedError\` for 5xx. An \`InvalidInputError\` about one field of the request names it in \`field\`. A 409 says that the post is not in a state for what was asked: it has gone out, is being sent, or is not in the queue.
 
-**Repeating a request.** Send an \`Idempotency-Key\` header of your own making with a request that changes something, up to 255 characters. A request that comes again with the same key is not carried out again, for 30 days. If it was carried out, the repeat is answered with the status of the first answer and with the post, or the posting schedule, as it is when the repeat comes, not as it was: a post that was \`sending\` may be \`sent\` by then, and one that was deleted since is a 404. If it was refused, the repeat is answered with the same refusal. Either way the answer has the header \`Idempotent-Replayed: true\`. A repeated post or edit does not fetch the images again. An upload is compared by the digest of the file, so send the file again. A key is the API key's own: two API keys that send the same \`Idempotency-Key\` make two requests. The same key with another request is refused with a 422. A request that failed with a 5xx may or may not have been carried out: the answer can be lost after the change was made. Repeat it with the same \`Idempotency-Key\`: it is carried out if it was not, and answered as a repeat if it was. Without the header every request is carried out, so a request that is repeated after a 5xx can be carried out twice.
+**Repeating a request.** Send an \`Idempotency-Key\` header of your own making with a request that changes something, up to 255 characters. A request that comes again with the same key is not carried out again, for 30 days. If it was carried out, the repeat is answered with the status of the first answer and with the post, or the posting schedule, as it is when the repeat comes, not as it was: a post that was \`sending\` may be \`sent\` by then, and one that was deleted since is a 404. If it was refused, the repeat is answered with the same refusal. Either way the answer has the header \`Idempotent-Replayed: true\`. A repeated post or edit does not fetch the files again. An upload is compared by the digest of the file, so send the file again. A key is the API key's own: two API keys that send the same \`Idempotency-Key\` make two requests. The same key with another request is refused with a 422. A request that failed with a 5xx may or may not have been carried out: the answer can be lost after the change was made. Repeat it with the same \`Idempotency-Key\`: it is carried out if it was not, and answered as a repeat if it was. Without the header every request is carried out, so a request that is repeated after a 5xx can be carried out twice.
 
 **For servers and scripts.** The API sends no CORS headers and answers no preflight, so a page in a browser cannot call it from another site: a key is a secret, and a page has no place to keep one. Call it from a server or a command line.
 
-**Images.** A part of a post has up to ${maxImagesPerPart} images, in \`assets\`: the post's \`assets\` for its first part, and \`assets\` of a part of \`metadata.thread\` for that one. Name an image by its address, \`{ "image": { "url": "https://…", "metadata": { "altText": "…" } } }\`, as in Buffer, and pigy fetches it while it takes the request: an address that it cannot read, or a file that is no image, is refused with a 400 that names the field, and nothing of the request is carried out. Or upload the file first, with \`POST /media\`, and name it by the \`id\` of the answer, \`{ "image": { "mediaId": "…" } }\`: for a file that is not on the web, or one that several posts share. Either way the server keeps a copy of the image without what a camera wrote next to the picture, and makes a smaller one for a network that takes no larger, when the post goes out. All four services accept images. LinkedIn combines the images of every part of a thread into one post. Each service has its own limit on the length of an image description.
+**Images.** A part of a post has up to ${maxImagesPerPart} images, in \`assets\`: the post's \`assets\` for its first part, and \`assets\` of a part of \`metadata.thread\` for that one. Name an image by its address, \`{ "image": { "url": "https://…", "metadata": { "altText": "…" } } }\`, and pigy fetches it while it takes the request: an address that it cannot read, or a file that is no image, is refused with a 400 that names the field, and nothing of the request is carried out. Or upload the file first, with \`POST /media\`, and name it by the \`id\` of the answer, \`{ "image": { "mediaId": "…" } }\`: for a file that is not on the web, or one that several posts share. Either way the server keeps a copy of the image without what a camera wrote next to the picture, and makes a smaller one for a network that takes no larger, when the post goes out. All four services accept images. LinkedIn combines the images of every part of a thread into one post. Each service has its own limit on the length of an image description.
 
-**Videos.** A part can have one video in place of images. Upload it in the app, then use \`{ "video": { "mediaId": "…", "metadata": { "altText": "…" } } }\` from the post in this workspace. The same applies to thread parts and service overrides. Drafts can refer to an upload in progress. To publish, wait for \`status\` to become \`ready\` and choose Mastodon or Bluesky. Only images can be uploaded with \`POST /media\` or fetched by URL.
+**Videos.** A part with a video takes one MP4 or QuickTime file and no other attachments. This applies to every thread part and service override. Use \`{ "video": { "url": "https://…", "metadata": { "altText": "…" } } }\` for a file up to ${maxVideoBytes / 1024 / 1024} MiB, or upload it with \`POST /media\` and use \`{ "video": { "mediaId": "…" } }\`. Both kinds accept Buffer's \`id\` in place of \`mediaId\`. The API returns \`mediaId\`, including for uploads in the editor. Only direct uploads require \`media:write\`. Posts and edits use \`posts:write\`. Drafts can refer to an upload in progress. To publish, wait for \`status\` to become \`ready\`. Each account has its own limits. In a sandbox, accounts accept at most ${maxWorldVideoBytes / 1024 / 1024} MiB per video. To try a URL in a sandbox, use \`${sandboxVideo}\` from its simulated web.
 
-**Limits.** A key may make ${apiRateLimit.limit} requests a minute. Beyond that the answer is a 429 with \`Retry-After\`. A body is at most ${maxApiBodyBytes / 1024} KiB, and the file of \`POST /media\` ${maxImageBytes / 1024 / 1024} MiB, which has to arrive within ${fileArrivalMs / 60_000} minutes. A request names ${assetLimits.perRequest} addresses of images at most. A workspace can have ${maxUploading} files on their way at once, counting uploads in the app and images being taken in through the API together. The uploads of a person, in the app and with every key of theirs, are ${uploadRequestsPerMinute} requests of 5 MiB a minute, and the images of a workspace ${maxWorkspaceMediaBytes / 1024 / 1024 / 1024} GiB. An answer carries at most ${maxApiAnswerTextLength} characters of the texts of posts and of the descriptions of their attachments, each attachment counting ${apiAssetWeight} more: a page of posts ends before the post that would take it past that, and one post leaves out the texts that its channels have of their own once there is no room for more. An entry of \`targets\` whose text was left out says so with \`textOmitted\`, and \`GET /posts/{id}/targets/{channelId}\` has it in full.
+**Limits.** A key may make ${apiRateLimit.limit} requests a minute. Beyond that the answer is a 429 with \`Retry-After\`. JSON bodies can be up to ${maxApiBodyBytes / 1024} KiB. Direct uploads must arrive within ${fileArrivalMs / 60_000} minutes and fit in one request (${maxImageBytes / 1024 / 1024} MiB for images, ${maxApiUploadBytes / 1_000_000} MB for videos). A workspace can have ${maxUploading} uploads in progress and store ${maxWorkspaceMediaBytes / 1024 / 1024 / 1024} GiB of images and ${maxWorkspaceVideoBytes / 1024 / 1024 / 1024} GiB of videos. The app and all keys of one owner share ${uploadRequestsPerMinute} upload requests per minute. A post or edit can name up to ${assetLimits.perRequest} distinct URLs within that budget. Each image URL counts as ${assetWeight("image")} requests and each video URL as ${assetWeight("video")}. Reuse IDs for additional files. An answer carries at most ${maxApiAnswerTextLength} characters of the texts of posts and of the descriptions of their attachments, each attachment counting ${apiAssetWeight} more: a page of posts ends before the post that would take it past that, and one post leaves out the texts that its channels have of their own once there is no room for more. An entry of \`targets\` whose text was left out says so with \`textOmitted\`, and \`GET /posts/{id}/targets/{channelId}\` has it in full.
 
 **Times** are ISO 8601, in UTC in every answer, and in the year 9999 at the latest.
 
 **Pages.** A list is answered a page at a time, with \`pageInfo\`: pass its \`endCursor\` as \`after\` for the next page while \`hasNextPage\` is true. A page can have fewer posts than were asked for.
 
-**Stats.** An entry of \`targets\` that is \`sent\` has \`metrics\`: what people did with the post on its network, which pigy reads by itself, soon after the post was sent and less and less often after, for 30 days. Null until the first read.
-
-**Not there yet.** Video.`;
+**Stats.** An entry of \`targets\` that is \`sent\` has \`metrics\`: what people did with the post on its network, which pigy reads by itself, soon after the post was sent and less and less often after, for 30 days. Null until the first read.`;
 
 /** The schemas that have a name, as JSON Schema, by their names. */
 function namedSchemas(): { [name: string]: JsonObject } {
@@ -156,9 +160,8 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
         ]
       : []),
   ];
-  // A route that takes images in: by their files, or by the addresses
-  // that a post names. It is refused for what an image is refused for.
-  const takesImages =
+  // The same limits apply to direct uploads and files fetched for posts.
+  const takesFiles =
     operation.upload !== undefined ||
     operation.request === createPostRequestSchema ||
     operation.request === updatePostRequestSchema;
@@ -197,7 +200,7 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
     ...(operation.upload && {
       requestBody: {
         required: true,
-        description: `The bytes of the file, ${operation.upload.maxBytes / 1024 / 1024} MiB at most, with any \`Content-Type\`: what the file is, is read from them.`,
+        description: `Send the raw bytes with any \`Content-Type\`. Images can be up to ${maxImageBytes / 1024 / 1024} MiB and videos up to ${operation.upload.maxBytes / 1_000_000} MB.`,
         content: Object.fromEntries(
           [...operation.upload.types, "application/octet-stream"].map(
             (type): [string, JsonObject] => [
@@ -232,18 +235,18 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
               "Only for a repeat, with `Idempotent-Replayed: true`: the post that the request made the first time has been deleted since",
             ),
           }),
-      // The image that an upload made is deleted when it is in no post a
+      // The file that an upload made is deleted when it is in no post a
       // day later, and its repeat is answered with it.
       ...(writes &&
         operation.response === apiMediaSchema && {
           "404": error(
-            "Only for a repeat, with `Idempotent-Replayed: true`: the image that the request made the first time has been deleted since",
+            "Only for a repeat, with `Idempotent-Replayed: true`: the file that the request made the first time has been deleted since",
           ),
         }),
       ...(hasBody && {
         "408": error(
-          takesImages
-            ? "The request was interrupted or its images took too long to arrive. Send it again"
+          takesFiles
+            ? "The request was interrupted or its files took too long to arrive. Send it again"
             : "The request was interrupted. Send it again",
         ),
       }),
@@ -253,8 +256,8 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
         }),
       ...(hasBody && {
         "413": error(
-          takesImages
-            ? "The body or an image is too large, or the images would take the workspace past the bytes of images that it holds"
+          takesFiles
+            ? "The body or a file is too large, or the workspace has no room for more files of this kind"
             : "The body is too large",
         ),
       }),
@@ -263,7 +266,7 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
       }),
       "429": {
         ...error(
-          takesImages
+          takesFiles
             ? "The key has made too many requests, its owner has uploaded too much in a minute, or the workspace has too many files on their way at once"
             : "The key has made too many requests",
         ),

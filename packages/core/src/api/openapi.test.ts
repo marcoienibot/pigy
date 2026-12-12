@@ -10,6 +10,7 @@ import {
 } from "./v1.ts";
 
 type Document = {
+  info: { description: string };
   paths: Record<string, Record<string, Record<string, unknown>>>;
   components: { schemas: Record<string, Record<string, unknown>> };
 };
@@ -180,7 +181,10 @@ it("describes the body of an upload as the bytes of a file of the types that pig
     requestBody: { content: Record<string, unknown> };
     responses: Record<string, unknown>;
   };
-  // Any of the four, or bytes of no type that they say: the server reads
+  expect(document.info.description).toContain("100 MB");
+  expect(document.info.description).toContain("512 MiB");
+  expect(document.info.description).not.toMatch(/Not there yet.*Video/);
+  // Any of the six, or bytes of no type that they say: the server reads
   // what a file is from the bytes. No JSON.
   expect(Object.keys(upload.requestBody.content).sort()).toEqual(
     [
@@ -189,6 +193,8 @@ it("describes the body of an upload as the bytes of a file of the types that pig
       "image/jpeg",
       "image/png",
       "image/webp",
+      "video/mp4",
+      "video/quicktime",
     ].sort(),
   );
   expect(upload.responses).toHaveProperty("201");
@@ -197,7 +203,7 @@ it("describes the body of an upload as the bytes of a file of the types that pig
   expect(upload.responses).not.toHaveProperty("409");
 });
 
-it("describes the images of a post as Buffer has them, by address or by the ID of an upload", () => {
+it("describes the images of a post, by address or by the ID of an upload", () => {
   const image = (value: object) =>
     createPostRequestSchema.safeParse({
       text: "x",
@@ -242,14 +248,18 @@ it("describes the images of a post as Buffer has them, by address or by the ID o
     expect.objectContaining({
       properties: {
         image: expect.objectContaining({
-          oneOf: [{ required: ["mediaId"] }, { required: ["url"] }],
+          oneOf: [
+            { required: ["mediaId"] },
+            { required: ["id"] },
+            { required: ["url"] },
+          ],
         }),
       },
     }),
   );
 });
 
-it("names an existing video and allows only one file in a part with a video", () => {
+it("names a video by ID or address and allows only one file in a part with a video", () => {
   const mediaId = "01939c2e-0000-7000-8000-000000000000";
   const video = {
     video: { mediaId, status: "uploading", metadata: { altText: "A ferry" } },
@@ -259,7 +269,10 @@ it("names an existing video and allows only one file in a part with a video", ()
       .success;
   expect(accepts(video)).toBe(true);
   expect(accepts({ video: { mediaId } })).toBe(true);
-  expect(accepts({ video: { url: "https://example.com/a.mp4" } })).toBe(false);
+  expect(accepts({ video: { url: "https://example.com/a.mp4" } })).toBe(true);
+  expect(accepts({ video: { id: mediaId } })).toBe(true);
+  expect(accepts({ video: { id: mediaId, mediaId } })).toBe(false);
+  expect(accepts({ video: {} })).toBe(false);
   expect(
     accepts({ video: { mediaId, url: "https://example.com/a.mp4" } }),
   ).toBe(false);
@@ -281,17 +294,24 @@ it("names an existing video and allows only one file in a part with a video", ()
       },
     });
   }
-  for (const schema of [
-    document.components.schemas.AssetInput,
-    document.components.schemas.Asset,
-  ]) {
-    expect(schema?.anyOf).toContainEqual(
+  for (const [name, reference] of [
+    [
+      "AssetInput",
+      {
+        oneOf: [
+          { required: ["mediaId"] },
+          { required: ["id"] },
+          { required: ["url"] },
+        ],
+      },
+    ],
+    ["Asset", { required: expect.arrayContaining(["mediaId"]) }],
+  ] as const) {
+    expect(document.components.schemas[name]?.anyOf).toContainEqual(
       expect.objectContaining({
         required: ["video"],
         properties: {
-          video: expect.objectContaining({
-            required: expect.arrayContaining(["mediaId"]),
-          }),
+          video: expect.objectContaining(reference),
         },
       }),
     );

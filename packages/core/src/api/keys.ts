@@ -17,10 +17,9 @@ export const apiScopes = [
   /** Read the connected accounts. */
   "channels:read",
   /**
-   * Upload images with `POST /media`. A post names images with
-   * `posts:write`: by an address, or by the ID of an image that a key with
-   * this scope has uploaded. Keys made before images existed do not have
-   * it: a key has the scopes that it was made with.
+   * Upload files with `POST /media`. A post names files with
+   * `posts:write`, by address or by ID. A key keeps the scopes
+   * that it was made with.
    */
   "media:write",
 ] as const;

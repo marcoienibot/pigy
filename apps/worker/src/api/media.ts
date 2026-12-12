@@ -1,14 +1,21 @@
 import {
   type Fetch,
+  imageHeaderBytes,
+  imageTypeOf,
   maxImageBytes,
+  maxVideoBytes,
   networks,
   sandboxImage,
+  sandboxVideo,
+  uploadRequestsPerMinute,
   uuidv7,
 } from "@pigy/core";
 import {
   type AssetInput,
   assetLimits,
+  assetWeight,
   type CreatePostRequest,
+  maxApiUploadBytes,
   type UpdatePostRequest,
 } from "@pigy/core/api";
 import { askableUrl } from "@pigy/providers";
@@ -20,14 +27,14 @@ import { fileWriter, readIn } from "../media/intake.ts";
 import { deleteUnder, mediaKeys, noSuchUpload } from "../media/keys.ts";
 import type { ImageTransformer } from "../media/transform.ts";
 import { WorldHostMissing } from "../sim/world.ts";
-import type { TakenImage, TakenImages } from "../workspace/api.ts";
+import type { TakenFile } from "../workspace/api.ts";
 
 /**
- * How the public API takes images in: the file of `POST /media`, and the
+ * How the public API takes files in: the file of `POST /media`, and the
  * files at the addresses that a post names. Both are put into the bucket
  * and read there, as the upload of the app is, before the workspace is
  * asked to make their rows: `takeIn` of src/media/intake.ts, from its
- * second half on. So a file that is no image is refused before anything
+ * second half on. So an unsupported file is refused before anything
  * is made, and the row says what the server read, never what a request
  * or an answer said.
  *
@@ -35,7 +42,7 @@ import type { TakenImage, TakenImages } from "../workspace/api.ts";
  * A refusal or a repeat also gives up the copy and the small picture.
  * If the reply is lost they stay, since the change may have been made.
  *
- * Before a byte of an image goes into the bucket the workspace is told
+ * Before a byte of a file goes into the bucket the workspace is told
  * that the request is taking it in, `beginIntake`, and so is it
  * of the upload in several parts that its bytes go through: the alarm of
  * the workspace deletes what a request leaves in the bucket without a
@@ -59,19 +66,19 @@ export class FileRefused extends Error {
   }
 }
 
-/** What the API takes an image in with. */
+/** What the API takes a file in with. */
 export type Intake = {
   bucket: R2Bucket;
   transformer: ImageTransformer;
   workspaceId: string;
-  /** Only these images can have objects in the bucket. */
+  /** Only these files can have objects in the bucket. */
   started: Set<string>;
   /** Incomplete multipart uploads cannot be found by listing objects. */
   unfinished: Set<string>;
   /**
    * Tells the workspace the upload in several parts that the bytes of the
-   * image `id` go through, before its first part goes into the bucket.
-   * False if the request may write no more of the image: the alarm has
+   * file `id` go through, before its first part goes into the bucket.
+   * False if the request may write no more of the file: the alarm has
    * taken it, because the request has taken too long.
    */
   noteUpload(id: string, uploadId: string): Promise<boolean>;
@@ -82,7 +89,7 @@ export type Intake = {
   signal: AbortSignal;
 };
 
-const interrupted = () =>
+export const interrupted = () =>
   new HTTPException(408, {
     message: "The request was interrupted. Send it again.",
   });
@@ -135,15 +142,13 @@ export async function readBody(
   }
 }
 
-const tooLarge = () =>
-  new FileRefused(
-    `The file is larger than ${maxImageBytes / 1024 / 1024} MiB.`,
-    413,
-  );
+export const uploadTooLarge = `Send at most ${maxApiUploadBytes / 1_000_000} MB in one request. For a larger video, use video.url or attach it in the editor and reuse its media ID.`;
+
+type Kind = "image" | "video";
 
 /**
  * Takes in the file that `feed` hands over, a piece at a time, as the
- * image `id` of the workspace, which the workspace has been told of with
+ * file `id` of the workspace, which the workspace has been told of with
  * `beginIntake`. The caller cleans up the whole request on failure,
  * including the other files it was fetching at the same time.
  */
@@ -151,13 +156,14 @@ export async function takeFile(
   intake: Intake,
   id: string,
   feed: (write: (piece: Uint8Array) => Promise<void>) => Promise<void>,
-): Promise<TakenImage> {
+  expected?: Kind,
+): Promise<TakenFile> {
   const { bucket, transformer, workspaceId } = intake;
   const writer = fileWriter(
     bucket,
     workspaceId,
     id,
-    maxImageBytes,
+    expected === "video" ? maxVideoBytes : maxApiUploadBytes,
     async (uploadId) => {
       intake.unfinished.add(id);
       if (!(await intake.noteUpload(id, uploadId))) {
@@ -168,10 +174,30 @@ export async function takeFile(
       }
     },
   );
+  // A URL names the scanner to use. For a raw upload choose it from
+  // the same prefix as the editor, even across a split first header.
+  // The chosen scanner still has to verify the whole file in the bucket.
+  const head = new Uint8Array(imageHeaderBytes);
+  let kind = expected;
+  let received = 0;
   let size: number;
   try {
     await feed(async (piece) => {
-      if (!(await writer.write(piece))) throw tooLarge();
+      if (!kind) {
+        head.set(piece.subarray(0, head.length - received), received);
+        if (received + piece.byteLength >= head.length) {
+          kind = imageTypeOf(head) ? "image" : "video";
+        }
+      }
+      received += piece.byteLength;
+      if (kind === "image" && received > maxImageBytes) {
+        throw new FileRefused(
+          `The image is larger than ${maxImageBytes / 1024 / 1024} MiB.`,
+          413,
+        );
+      }
+      if (!(await writer.write(piece)))
+        throw new FileRefused(uploadTooLarge, 413);
     });
     // Before close the only bytes in the bucket are multipart parts.
     intake.started.add(id);
@@ -197,10 +223,18 @@ export async function takeFile(
     }
     throw error;
   }
+  if (intake.signal.aborted) throw interrupted();
   if (size === 0) {
-    throw new FileRefused("The body is empty: send the file of an image.");
+    throw new FileRefused("The body is empty. Send an image or a video.");
   }
-  const outcome = await readIn(bucket, transformer, workspaceId, id, size);
+  const outcome = await readIn(
+    bucket,
+    transformer,
+    workspaceId,
+    id,
+    size,
+    kind ?? "image",
+  );
   if ("error" in outcome) throw new FileRefused(outcome.error);
   // No row needs the raw file. Remove it while the intake record
   // still covers a failed deletion, even if the workspace never replies.
@@ -209,7 +243,7 @@ export async function takeFile(
 }
 
 /** Which reservations can be forgotten, and which need the alarm. */
-export async function dropImages(intake: Intake, ids: string[]) {
+export async function dropFiles(intake: Intake, ids: string[]) {
   const { bucket, workspaceId, started, unfinished } = intake;
   const cleaned: string[] = [];
   const retry: string[] = [];
@@ -224,7 +258,7 @@ export async function dropImages(intake: Intake, ids: string[]) {
       retry.push(id);
       log.error(
         "media",
-        "What the bucket had of an image of the API was not deleted",
+        "An API upload could not be deleted",
         { workspaceId, mediaId: id },
         error,
       );
@@ -233,30 +267,49 @@ export async function dropImages(intake: Intake, ids: string[]) {
   return { cleaned, retry };
 }
 
-type ImageAddress = { field: string; url: string; id: string };
+type Address = { field: string; url: string; id: string; kind: Kind };
 
 /**
- * Every image that `body` names by its address, with the field of the
- * request that names it, in the order of the fields.
+ * Replace each URL in the parsed request with the ID it will get. Only
+ * the route needs the URLs. The fingerprint uses the original JSON and
+ * the workspace gets IDs, even for an address with a signature.
  */
 export function addressesOf(
   body: CreatePostRequest | UpdatePostRequest,
   now: Date,
-): ImageAddress[] {
-  const found = new Map<string, ImageAddress>();
+) {
+  const found = new Map<string, Address>();
+  let weight = 0;
   const look = (base: string, assets: AssetInput[] | undefined) => {
     assets?.forEach((asset, index) => {
-      if (!("image" in asset)) return;
-      const { image } = asset;
-      if (image.url === undefined || found.has(image.url)) return;
-      const field = `${base}.${index}.image.url`;
-      if (found.size === assetLimits.perRequest) {
+      const kind = "video" in asset ? "video" : "image";
+      const file = "video" in asset ? asset.video : asset.image;
+      const { url } = file;
+      if (url === undefined) return;
+      const field = `${base}.${index}.${kind}.url`;
+      let address = found.get(url);
+      if (address && address.kind !== kind) {
         throw new InvalidField(
           field,
-          `${field}: A request names ${assetLimits.perRequest} addresses of images at most. Upload the others with POST /media.`,
+          `${field}: The same address cannot name both an image and a video.`,
         );
       }
-      found.set(image.url, { field, url: image.url, id: uuidv7(now) });
+      if (!address) {
+        weight += assetWeight(kind);
+        if (
+          found.size === assetLimits.perRequest ||
+          weight > uploadRequestsPerMinute
+        ) {
+          throw new InvalidField(
+            field,
+            `${field}: A request can name up to ${assetLimits.perRequest} addresses within one minute's upload allowance. Upload the other files first and use their IDs.`,
+          );
+        }
+        address = { field, url, kind, id: uuidv7(now) };
+        found.set(url, address);
+      }
+      delete file.url;
+      file.mediaId = address.id;
     });
   };
   look("assets", body.assets);
@@ -271,54 +324,64 @@ export function addressesOf(
       look(`metadata.${service}.thread.${index}.assets`, part.assets);
     });
   }
-  return [...found.values()];
+  return { addresses: [...found.values()], weight };
 }
 
 /**
- * Fetches the images of a post by their addresses, with `fetch`,
+ * Fetches the files of a post by their addresses, with `fetch`,
  * and takes each in. An address that is named twice is fetched once, and
- * the two name one image. Throws an `InvalidField` for the first that
- * could not be fetched or is no image, and keeps nothing then: a request
+ * the two name one file. Throws an `InvalidField` for the first that
+ * could not be fetched or verified, and keeps nothing then: a request
  * is carried out as a whole or not at all. `ownHosts` are never asked.
  */
 export async function takeAddresses(
   intake: Intake,
   fetch: Fetch,
-  addresses: ImageAddress[],
-  timeoutMs: number,
+  addresses: Address[],
+  timeoutMs: number | undefined,
   ownHosts: readonly string[],
-): Promise<TakenImages> {
-  const images: TakenImages = { taken: [], at: {} };
+): Promise<TakenFile[]> {
+  const files: TakenFile[] = [];
   // What no request is sent for is refused before any is: an address
   // that pigy would not ask, as `fetchAsset` would refuse it.
   for (const { url, field } of addresses) {
     if (askableUrl(url, ownHosts) === null) {
       throw new InvalidField(
         field,
-        `${field}: pigy fetches an image only at an HTTPS address of a public host, without a port.`,
+        `${field}: pigy fetches a file only at an HTTPS address of a public host, without a port.`,
       );
     }
   }
 
-  const waiting = addresses.values();
   let refusal: InvalidField | undefined;
   let failure: { error: unknown } | undefined;
-  const fetchOne = async ({ url, field, id }: ImageAddress) => {
+  const fetchOne = async ({ url, field, id, kind }: Address) => {
     try {
-      const image = await takeFile(intake, id, (write) =>
-        fetchAsset(
-          fetch,
-          url,
-          { ...assetLimits, timeoutMs, maxBytes: maxImageBytes },
-          write,
-          {
-            ownHosts,
-            signal: intake.signal,
-          },
-        ).then(() => {}),
+      const video = kind === "video";
+      const file = await takeFile(
+        intake,
+        id,
+        (write) =>
+          fetchAsset(
+            fetch,
+            url,
+            {
+              hops: assetLimits.hops,
+              timeoutMs:
+                timeoutMs ??
+                (video ? assetLimits.videoTimeoutMs : assetLimits.timeoutMs),
+              maxBytes: video ? maxVideoBytes : maxImageBytes,
+            },
+            write,
+            {
+              kind,
+              ownHosts,
+              signal: intake.signal,
+            },
+          ).then(() => {}),
+        kind,
       );
-      images.taken.push(image);
-      images.at[url] = image.id;
+      files.push(file);
     } catch (error) {
       if (intake.signal.aborted && error === intake.signal.reason) return;
       if (
@@ -328,7 +391,7 @@ export async function takeAddresses(
         // An address of the internet, which a sandbox does not reach.
         refusal ??= new InvalidField(
           field,
-          `${field}: A sandbox fetches images from its simulated web alone, and it has no host ${error.cause.host}. Try ${sandboxImage}.`,
+          `${field}: A sandbox fetches files only from its simulated web. Try ${kind === "video" ? sandboxVideo : sandboxImage}.`,
         );
       } else if (
         error instanceof AssetRefused ||
@@ -340,8 +403,13 @@ export async function takeAddresses(
       }
     }
   };
-  // A few at a time, and none begins after one has failed, or once the
-  // client of the request has gone.
+  // Each video scanner alone can hold a 16 MiB movie header. Finish
+  // one video at a time before starting the concurrent image writers.
+  for (const address of addresses) {
+    if (refusal || failure || intake.signal.aborted) break;
+    if (address.kind === "video") await fetchOne(address);
+  }
+  const waiting = addresses.filter(({ kind }) => kind === "image").values();
   await Promise.all(
     Array.from({ length: assetLimits.atOnce }, async () => {
       while (!refusal && !failure && !intake.signal.aborted) {
@@ -355,5 +423,5 @@ export async function takeAddresses(
   if (failure) throw failure.error;
   if (intake.signal.aborted) throw interrupted();
   if (refusal) throw refusal;
-  return images;
+  return files;
 }

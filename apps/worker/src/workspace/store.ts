@@ -465,18 +465,16 @@ export type Unnamed =
   | "bytes";
 
 /**
- * How long a request of the public API has to take an image in, from
- * before its first byte goes into the bucket to the call that makes its
- * row, in milliseconds: an hour. Fetching the images at the addresses of
- * a post takes a few minutes at most, and a file of `POST /media` that
- * takes longer to arrive is refused. Then the alarm deletes what the
- * bucket has of it: see `apiIntakes` of schema.ts.
+ * The alarm claims an unfinished API intake an hour after the request
+ * began. This allows for the half hour a direct upload may take, or the
+ * fetches of a post, then the checks and the copy in the bucket. See
+ * `apiIntakes` of schema.ts.
  */
 export const intakeLifetimeMs = 60 * 60 * 1000;
 
 /**
  * What the store throws where a call of the public API would make the row
- * of an image that the alarm has taken from its request: the bytes are
+ * of a file that the alarm has taken from its request: the bytes are
  * being deleted, or are gone. Nothing of the call is kept then.
  */
 class IntakeGone extends Error {
@@ -2012,9 +2010,9 @@ export class WorkspaceStore {
   }
 
   /**
-   * Reserve all the images before the request fetches or writes any.
+   * Reserve all the files before the request fetches or writes any.
    * For a post the fingerprint is already known. A completed call needs
-   * no reservation, even if its image addresses have since expired.
+   * no reservation, even if its file addresses have since expired.
    * A concurrent call can still win the race to commit, so `api` checks
    * the key again in the transaction that makes the rows.
    */
@@ -2041,9 +2039,9 @@ export class WorkspaceStore {
   private consumeIntake(call: ApiCall): void {
     const ids =
       call.op === "createMedia"
-        ? [call.image.id]
+        ? [call.file.id]
         : call.op === "createPost" || call.op === "updatePost"
-          ? (call.images?.taken.map(({ id }) => id) ?? [])
+          ? (call.files?.map(({ id }) => id) ?? [])
           : [];
     if (!ids.length) return;
     const reserved = this.db
@@ -2081,9 +2079,9 @@ export class WorkspaceStore {
   }
 
   /**
-   * Notes the upload in several parts that the bytes of the image `id` go
+   * Notes the upload in several parts that the bytes of the file `id` go
    * through, `uploadId`, before its first part is written. Returns false
-   * if the image is no longer its request's to take in: the alarm has
+   * if the file is no longer its request's to take in: the alarm has
    * taken it, or there is no record of it.
    */
   intakeUpload(id: string, uploadId: string): boolean {
@@ -2096,8 +2094,8 @@ export class WorkspaceStore {
     return noted !== undefined;
   }
 
-  // Whether the alarm turns to what a request was taking in by `now`: an
-  // image that it has been taking in for `intakeLifetimeMs`, and one that
+  // Whether the alarm turns to what a request was taking in by `now`: a
+  // file that it has been taking in for `intakeLifetimeMs`, and one that
   // the bucket failed to delete an hour ago.
   private intakeDue(now: number) {
     return or(
@@ -2121,12 +2119,12 @@ export class WorkspaceStore {
   }
 
   /**
-   * Takes the image `id` from the request that was taking it in, if that
+   * Takes the file `id` from the request that was taking it in, if that
    * is due by `now`, for the alarm to delete what the bucket has of it:
    * its request can make no row of it from now on, `api`. Returns the
    * upload that its bytes went through, if they went through one, and
    * when the request began, or null if there is nothing to delete. A row
-   * of the image means that its request made it: then the record goes,
+   * of the file means that its request made it: then the record goes,
    * and nothing is deleted.
    */
   claimIntake(
@@ -2152,7 +2150,7 @@ export class WorkspaceStore {
   }
 
   /**
-   * Forgets what a request was taking in of the image `id`: the bucket has
+   * Forgets what a request was taking in of the file `id`: the bucket has
    * none of it any more, or is not asked again.
    */
   intakeSwept(id: string): void {
@@ -2320,7 +2318,7 @@ export class WorkspaceStore {
       return {
         ok: false,
         status: 408,
-        message: `pigy was taking the images of this request in for longer than it waits, ${intakeLifetimeMs / 60_000} minutes: send it again.`,
+        message: `pigy was taking the files of this request in for longer than it waits, ${intakeLifetimeMs / 60_000} minutes: send it again.`,
       };
     }
     // Carried out now, and answered with what it did.

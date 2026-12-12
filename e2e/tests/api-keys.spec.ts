@@ -8,6 +8,7 @@ import {
 } from "../app.ts";
 import { expect, type Page, test } from "../fixtures.ts";
 import { png } from "../images.ts";
+import { mp4 } from "../videos.ts";
 
 /**
  * Settings → API: a person makes a key, sees it once, a script uses it
@@ -207,7 +208,7 @@ test("keeps the keys of the two workspaces apart, and a new key off the screen o
     "Read posts",
     "Create, change",
     "Read the connected",
-    "Upload images",
+    "Upload images and videos",
   ]) {
     await page.getByRole("checkbox", { name: new RegExp(scope) }).uncheck();
   }
@@ -251,6 +252,25 @@ test("serves the page that describes the API, and its document", async ({
   expect(Object.keys(document.paths)).toContain("/posts");
 });
 
+/** The file itself as the body, as a script sends it with curl. */
+function upload(page: Page, key: string, data: Buffer, type: string) {
+  return page.evaluate(
+    async ({ key, bytes, type }) => {
+      const response = await fetch("/api/v1/media", {
+        method: "POST",
+        credentials: "omit",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": type,
+        },
+        body: new Uint8Array(bytes),
+      });
+      return { status: response.status, body: await response.json() };
+    },
+    { key, bytes: [...data], type },
+  );
+}
+
 test("a script makes a draft with an image at an address of the sandbox and one that it uploads, which the app shows", async ({
   ownPage: page,
 }) => {
@@ -258,22 +278,7 @@ test("a script makes a draft with an image at an address of the sandbox and one 
   await openKeys(page);
   const key = await makeKey(page, "Images");
 
-  // The file itself as the body, as a script sends it with curl.
-  const uploaded = await page.evaluate(
-    async ({ key, bytes }) => {
-      const response = await fetch("/api/v1/media", {
-        method: "POST",
-        credentials: "omit",
-        headers: {
-          Authorization: `Bearer ${key}`,
-          "Content-Type": "image/png",
-        },
-        body: new Uint8Array(bytes),
-      });
-      return { status: response.status, body: await response.json() };
-    },
-    { key, bytes: [...png(160, 120)] },
-  );
+  const uploaded = await upload(page, key, png(160, 120), "image/png");
   expect(uploaded).toMatchObject({
     status: 201,
     body: { status: "ready", type: "image/png", width: 160, height: 120 },
@@ -312,4 +317,63 @@ test("a script makes a draft with an image at an address of the sandbox and one 
         fields.map((field) => (field as HTMLTextAreaElement).value),
       ),
   ).toEqual(["Sunset", "Uploaded"]);
+});
+
+test("a key uploads a video and adds another by URL in a second part", async ({
+  ownPage: page,
+}) => {
+  test.slow();
+  await openKeys(page);
+  const key = await makeKey(page, "Videos");
+  const uploaded = await upload(
+    page,
+    key,
+    mp4(640, 360, { seconds: 2 }),
+    "application/octet-stream",
+  );
+  expect(uploaded).toMatchObject({
+    status: 201,
+    body: {
+      type: "video/mp4",
+      width: 640,
+      height: 360,
+      duration: 2000,
+      status: "ready",
+    },
+  });
+  const mediaId = (uploaded.body as { id: string }).id;
+  const made = await call(page, key, "/posts", {
+    method: "POST",
+    json: {
+      text: "The crossing",
+      saveToDraft: true,
+      assets: [{ video: { mediaId, metadata: { altText: "Leaving port" } } }],
+      metadata: {
+        thread: [
+          {
+            text: "Arrival",
+            assets: [
+              {
+                video: {
+                  url: "https://example.test/videos/ferry.mp4",
+                  metadata: { altText: "The ferry" },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  expect(made.status).toBe(201);
+  await openScreen(page, "Drafts");
+  await draftRow(page, "The crossing").click();
+  for (const [part, duration, alt] of [
+    [1, "0:02", "Leaving port"],
+    [2, "0:01", "The ferry"],
+  ] as const) {
+    const tile = page.getByRole("list", { name: `Video of part ${part}` });
+    await expect(tile).toContainText(duration);
+    await expect(tile.getByRole("textbox")).toHaveValue(alt);
+  }
 });

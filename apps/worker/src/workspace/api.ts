@@ -6,7 +6,6 @@ import {
   type MutatorArgs,
   type MutatorName,
   maxApiTime,
-  maxWorkspaceMediaBytes,
   type Network,
   networkNames,
   networks,
@@ -17,6 +16,7 @@ import {
   type Row,
   settingsId,
   uuidv7,
+  type VideoFacts,
   validateContent,
 } from "@pigy/core";
 import {
@@ -43,6 +43,7 @@ import {
 } from "@pigy/core/api";
 import { and, desc, eq, exists, isNull, ne, sql } from "drizzle-orm";
 import type { DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
+import { storageRefusal } from "../media/uses.ts";
 import { contentFor } from "./content.ts";
 import { media, posts, postTargets, workspaceRecord } from "./schema.ts";
 import { findRows, readRow, readRows } from "./synced.ts";
@@ -67,21 +68,12 @@ import { findRows, readRow, readRows } from "./synced.ts";
  */
 
 /**
- * An image that the Worker has put into the bucket for a call and read,
+ * A file that the Worker has put into the bucket for a call and read,
  * whose row the call makes: an upload of `POST /media`, or the file at an
  * address that a post names. `facts` are what the Worker read in the
  * bytes, of the copy that it keeps.
  */
-export type TakenImage = { id: string; facts: ImageFacts };
-
-/**
- * The images that the Worker has fetched for a post, `taken`, and which
- * of them each address names, by the address as the request wrote it.
- */
-export type TakenImages = {
-  taken: TakenImage[];
-  at: { [url: string]: string };
-};
+export type TakenFile = { id: string; facts: ImageFacts | VideoFacts };
 
 /** A call of the API, as the Worker hands it to the object. */
 export type ApiCall =
@@ -93,19 +85,19 @@ export type ApiCall =
   | {
       op: "createPost";
       body: CreatePostRequest;
-      images?: TakenImages | undefined;
+      files?: TakenFile[] | undefined;
     }
   | {
       op: "updatePost";
       id: string;
       body: UpdatePostRequest;
-      images?: TakenImages | undefined;
+      files?: TakenFile[] | undefined;
     }
   | { op: "deletePost"; id: string }
   | { op: "movePost"; id: string; body: MovePostRequest }
   | { op: "getPostingSchedule" }
   | { op: "putPostingSchedule"; body: PutPostingScheduleRequest }
-  | { op: "createMedia"; image: TakenImage }
+  | { op: "createMedia"; file: TakenFile }
   | { op: "getMedia"; id: string };
 
 /**
@@ -198,7 +190,7 @@ export function keptOf(call: ApiCall, answer: ApiAnswer): KeptApiAnswer {
       return {
         ok: true,
         status,
-        read: { op: "getMedia", id: call.image.id },
+        read: { op: "getMedia", id: call.file.id },
       };
     default:
       return { ok: true, status, read: null };
@@ -488,22 +480,36 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     };
   };
 
-  /** The image `id` as the API says it, or a 404 if it is gone. */
+  /** The uploaded file as the API says it, or a 404 if it is gone. */
   const mediaResource = (id: string): ApiMedia => {
     const row = readRow(db, "media", id);
-    if (row?.kind !== "image" || row.originalGoneAt !== null) {
-      throw new ApiRefusal(404, "There is no such image");
+    if (!row || row.originalGoneAt !== null) {
+      throw new ApiRefusal(404, "There is no such file");
     }
-    return {
-      id: row.id,
-      status: row.status,
-      type: apiMediaSchema.shape.type.parse(row.type),
-      size: row.size,
-      width: row.width,
-      height: row.height,
-      animated: row.animated,
+    const {
+      status,
+      type,
+      size,
+      width,
+      height,
+      animated,
+      duration,
+      frameRate,
+      videoCodec,
+      audioCodec,
+    } = row;
+    return apiMediaSchema.parse({
+      id,
+      status,
+      type,
+      size,
+      width,
+      height,
       createdAt: apiTime(row.createdAt),
-    };
+      ...(row.kind === "video"
+        ? { duration, frameRate, videoCodec, audioCodec }
+        : { animated }),
+    });
   };
 
   /** The channel `id`, which a request has named in `channelIds`. */
@@ -522,30 +528,27 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
   /**
    * Resolve every reference before comparing it with the attachments a
    * part already has. Even an unchanged ID must name the requested kind
-   * in this workspace. The Worker has already fetched any image URLs.
+   * in this workspace. The Worker has replaced URLs with IDs.
    */
   const attachmentsNamed = (
     field: string,
     assets: AssetInput[],
-    images: TakenImages | undefined,
   ): Attachment[] =>
     assets.map((asset, index) => {
       const kind = "video" in asset ? "video" : "image";
       const file = "video" in asset ? asset.video : asset.image;
       const at = `${field}.${index}.${kind}`;
-      const mediaId =
-        "url" in file && file.url !== undefined
-          ? images?.at[file.url]
-          : file.mediaId;
+      const mediaId = file.mediaId ?? file.id;
       if (mediaId === undefined) {
-        throw new Error(`The image at ${at} was not fetched`);
+        throw new Error(`The file at ${at} was not fetched`);
       }
       const row = readRow(db, "media", mediaId);
       if (row?.kind !== kind || row.originalGoneAt !== null) {
+        const path = `${at}.${file.id === undefined ? "mediaId" : "id"}`;
         throw new ApiRefusal(
           400,
-          `${at}.mediaId: There is no such ${kind} in this workspace, or pigy has let go of it`,
-          `${at}.mediaId`,
+          `${path}: There is no such ${kind} in this workspace, or pigy has let go of it`,
+          path,
         );
       }
       return { mediaId, alt: file.metadata?.altText ?? "" };
@@ -585,21 +588,24 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     attach(partId, attachments);
   };
 
-  /**
-   * Makes the rows of images that the Worker has put into the bucket for
-   * this call, as `ready`: it has read them. Refuses where they would
-   * take the workspace past the bytes of images that it holds.
-   */
-  const makeImages = (taken: TakenImage[]) => {
-    const adds = taken.reduce((bytes, { facts }) => bytes + facts.size, 0);
-    if (adds > 0 && heldBytes(db, "image") + adds > maxWorkspaceMediaBytes) {
-      throw new ApiRefusal(
-        413,
-        "The workspace holds as many images as it can. Delete drafts with images that you no longer need, or wait: pigy lets go of the images of a post 30 days after it was sent.",
-      );
+  /** Check both allowances before making any row, in the same transaction. */
+  const makeFiles = (taken: TakenFile[]) => {
+    const adds = { image: 0, video: 0 };
+    for (const { facts } of taken) {
+      adds["duration" in facts ? "video" : "image"] += facts.size;
+    }
+    for (const kind of ["image", "video"] as const) {
+      if (!adds[kind]) continue;
+      const full = storageRefusal(kind, heldBytes(db, kind) + adds[kind]);
+      if (full) throw new ApiRefusal(413, full);
     }
     for (const { id, facts } of taken) {
-      mutate("media.create", { id, name: "", ...facts });
+      mutate(
+        "media.create",
+        "duration" in facts
+          ? { id, name: "", kind: "video", ...facts }
+          : { id, name: "", ...facts },
+      );
       mutate("media.ready", { id, ...facts });
     }
   };
@@ -841,13 +847,13 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     }
 
     case "createPost": {
-      const { body, images } = call;
-      makeImages(images?.taken ?? []);
+      const { body } = call;
+      makeFiles(call.files ?? []);
       const postId = newId();
       const firstId = newId();
       let partId = firstId;
       mutate("post.create", { id: postId, partId, text: body.text });
-      attach(partId, attachmentsNamed("assets", body.assets ?? [], images));
+      attach(partId, attachmentsNamed("assets", body.assets ?? []));
       for (const [index, part] of (body.metadata?.thread ?? []).entries()) {
         const id = newId();
         mutate("part.add", {
@@ -863,7 +869,6 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
           attachmentsNamed(
             `metadata.thread.${index}.assets`,
             part.assets ?? [],
-            images,
           ),
         );
         partId = id;
@@ -885,16 +890,11 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
           [
             own.assets === undefined
               ? attachmentsOfPart(firstId)
-              : attachmentsNamed(
-                  `metadata.${service}.assets`,
-                  own.assets,
-                  images,
-                ),
+              : attachmentsNamed(`metadata.${service}.assets`, own.assets),
             ...(own.thread ?? []).map((part, index) =>
               attachmentsNamed(
                 `metadata.${service}.thread.${index}.assets`,
                 part.assets ?? [],
-                images,
               ),
             ),
           ],
@@ -957,8 +957,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
         mutate("post.unschedule", { id });
       }
 
-      const { images } = call;
-      makeImages(images?.taken ?? []);
+      makeFiles(call.files ?? []);
       const own = () => ownParts(findRows(db, "post_part", "postId", id));
       const [first, ...further] = own();
       if (!first) throw new Error(`The post ${id} has no part`);
@@ -966,10 +965,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
         mutate("part.setText", { id: first.id, text: body.text });
       }
       if (body.assets !== undefined) {
-        replaceAttachments(
-          first.id,
-          attachmentsNamed("assets", body.assets, images),
-        );
+        replaceAttachments(first.id, attachmentsNamed("assets", body.assets));
       }
       const thread = body.metadata?.thread;
       if (thread !== undefined) {
@@ -978,7 +974,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
           const part = further[index];
           const named =
             assets &&
-            attachmentsNamed(`metadata.thread.${index}.assets`, assets, images);
+            attachmentsNamed(`metadata.thread.${index}.assets`, assets);
           if (part) {
             if (part.text !== text)
               mutate("part.setText", { id: part.id, text });
@@ -1037,16 +1033,11 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
           [
             text.assets === undefined
               ? attachmentsOfPart(first.id)
-              : attachmentsNamed(
-                  `metadata.${service}.assets`,
-                  text.assets,
-                  images,
-                ),
+              : attachmentsNamed(`metadata.${service}.assets`, text.assets),
             ...(text.thread ?? []).map((part, index) =>
               attachmentsNamed(
                 `metadata.${service}.thread.${index}.assets`,
                 part.assets ?? [],
-                images,
               ),
             ),
           ],
@@ -1126,8 +1117,8 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
       return ok(postingSchedule());
 
     case "createMedia":
-      makeImages([call.image]);
-      return ok(mediaResource(call.image.id), 201);
+      makeFiles([call.file]);
+      return ok(mediaResource(call.file.id), 201);
 
     case "getMedia":
       return ok(mediaResource(call.id));

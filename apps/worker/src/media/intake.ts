@@ -61,15 +61,19 @@ export async function takeIn(
       if (!(await bucket.head(keys.upload))) throw error;
     }
   }
-  if (upload.kind === "video") {
-    return takeInVideo(bucket, keys, upload.size);
-  }
-  return readIn(bucket, transformer, workspaceId, mediaId, upload.size);
+  return readIn(
+    bucket,
+    transformer,
+    workspaceId,
+    mediaId,
+    upload.size,
+    upload.kind,
+  );
 }
 
 /**
  * Reads the file that the bucket has as the upload of `mediaId`, which
- * is `size` bytes long, and keeps what pigy keeps of an image: what
+ * is `size` bytes long, and keeps the verified copy. This is what
  * `takeIn` does once the parts are put together, and what the public API
  * does with a file that it has stored, `fileWriter`. Deletes nothing.
  */
@@ -79,8 +83,10 @@ export async function readIn(
   workspaceId: string,
   mediaId: string,
   size: number,
-): Promise<UploadOutcome<ImageFacts>> {
+  kind: MediaUpload["kind"],
+): Promise<UploadOutcome> {
   const keys = mediaKeys(workspaceId, mediaId);
+  if (kind === "video") return takeInVideo(bucket, keys, size);
   const whole = async () => {
     const file = await bucket.get(keys.upload);
     if (!file) throw new Error("The upload is not in the bucket");
@@ -235,8 +241,8 @@ export async function forgetUpload(
  * bucket wants them. A file that is smaller is written in one piece.
  *
  * For a file that pigy is handed in one go and whose length it does not
- * know before the end: the body of a request of the public API, and an
- * image that it fetches from an address. `begins` is told of the upload
+ * know before the end: the body of a request of the public API, and a
+ * file that it fetches from an address. `begins` is told of the upload
  * in several parts, as the bucket names it, before the first part is
  * written, for whoever has to have the bucket drop the parts where the
  * writer does not get to: what it throws ends the writing.

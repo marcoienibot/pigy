@@ -1,4 +1,11 @@
-import { chunksOf, sandboxImage, scanImage } from "@pigy/core";
+import {
+  chunksOf,
+  memoryBytes,
+  sandboxImage,
+  sandboxVideo,
+  scanImage,
+  scanVideo,
+} from "@pigy/core";
 import { describe, expect, it } from "vitest";
 import { createWebSimulator, webImages, webPageAt } from "./index.ts";
 
@@ -47,6 +54,19 @@ describe("the simulated web", () => {
     expect((await web.fetch("https://example.test/nothing")).status).toBe(404);
     expect(webPageAt("https://example.test/nothing")).toBeUndefined();
     expect(webPageAt("not an address")).toBeUndefined();
+  });
+
+  it("serves a silent MP4 at the sandbox video address", async () => {
+    const response = await web.fetch(sandboxVideo);
+    expect(response.headers.get("Content-Type")).toBe("video/mp4");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    expect((await scanVideo(memoryBytes(bytes))).facts).toMatchObject({
+      type: "video/mp4",
+      width: 320,
+      height: 240,
+      duration: 1000,
+      audioCodec: null,
+    });
   });
 
   it("has images, among them ones whose answers say another type than their bytes", async () => {

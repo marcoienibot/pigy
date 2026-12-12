@@ -1,8 +1,6 @@
 import {
   idSchema,
   maxUploadChunks,
-  maxWorkspaceMediaBytes,
-  maxWorkspaceVideoBytes,
   uploadChunkBytes,
   uploadChunkRange,
   uploadChunks,
@@ -30,7 +28,7 @@ import { mediaKeys } from "./keys.ts";
 import { linkedMedia, mediaLinkPath, mediaLinksWith } from "./links.ts";
 import { imageHeaders, mediaResponse } from "./serve.ts";
 import { imagesTransformer } from "./transform.ts";
-import { countUploads } from "./uses.ts";
+import { countUploads, storageRefusal } from "./uses.ts";
 
 /**
  * The routes that the bytes of images travel through: up, in chunks, to a
@@ -126,11 +124,8 @@ export function mediaRoutes(dependencies: AppDependencies): Hono<AppEnv> {
       if (upload.uploadId !== null) return c.json(stateOf(upload));
       // `held` counts this file too, with the others of its kind: images
       // and videos each have a limit of their own.
-      const video = upload.kind === "video";
-      if (held > (video ? maxWorkspaceVideoBytes : maxWorkspaceMediaBytes)) {
-        const full = video
-          ? "The workspace holds as many videos as it can. Delete drafts with videos that you no longer need, or wait: pigy lets go of the videos of a post 30 days after it was sent."
-          : "The workspace holds as many images as it can. Delete drafts with images that you no longer need, or wait: pigy lets go of the images of a post 30 days after it was sent.";
+      const full = storageRefusal(upload.kind, held);
+      if (full) {
         await finishUpload(c.env.WORKSPACE, workspace, mediaId, {
           error: full,
         });

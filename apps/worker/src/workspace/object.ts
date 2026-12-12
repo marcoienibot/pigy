@@ -590,7 +590,7 @@ export function workspaceObject(
     }
 
     /**
-     * Notes that a request of the public API begins to take in the images
+     * Notes that a request of the public API begins to take in the files
      * `ids`, before it writes a byte of them into the bucket: `beginIntake`
      * of the store. The alarm deletes what the bucket has of one whose row
      * is not made within `intakeLifetimeMs`, so it is set for that.
@@ -605,7 +605,7 @@ export function workspaceObject(
       if (!this.#store.bind(workspaceIdentitySchema.parse(workspace))) {
         return undefined;
       }
-      // Whether it is frozen, first: a frozen workspace takes no image in,
+      // Whether it is frozen, first: a frozen workspace takes no file in,
       // and the request then fetches nothing and writes nothing into the
       // bucket. Its owner has lost their access, and its keys with it in
       // the same batch of D1, so this is a request whose key was found good
@@ -650,10 +650,10 @@ export function workspaceObject(
     }
 
     /**
-     * Notes the upload in several parts that the bytes of the image `id`,
+     * Notes the upload in several parts that the bytes of the file `id`,
      * which a request of the public API is taking in, go through: the
      * alarm has the bucket drop its parts where the request does not.
-     * False if the request may write no more of the image, which the
+     * False if the request may write no more of the file, which the
      * alarm has taken from it, and nothing if `workspace` is not the one
      * that the object holds.
      */
@@ -1331,7 +1331,7 @@ export function workspaceObject(
 
     /**
      * Claims expired reservations before deleting any files, so that a
-     * request cannot commit an image the alarm has started to delete.
+     * request cannot commit a file the alarm has started to delete.
      * Also checks interrupted multipart uploads and retries failed cleanup
      * after an hour, for `dropUploadForMs`. Returns whether the pass
      * advanced, so the next one can take the rest promptly.
@@ -1362,7 +1362,7 @@ export function workspaceObject(
           if ((await deleteUnder(bucket, keys.prefix)) > 0) {
             log.warn(
               "media",
-              "A request of the public API left bytes of an image in the bucket that no row names: they are deleted now",
+              "An API request left files without a row in the bucket. They have been deleted.",
               where,
             );
           }
@@ -1375,8 +1375,8 @@ export function workspaceObject(
           log.error(
             "media",
             givenUp
-              ? "What a request of the public API left of an image in the bucket was not deleted in eight days, and is not asked for again"
-              : "What a request of the public API left of an image in the bucket was not deleted, and is asked for again in an hour",
+              ? "The alarm could not delete an API upload in eight days and has stopped trying"
+              : "The alarm could not delete an API upload and will try again in an hour",
             where,
             error,
           );

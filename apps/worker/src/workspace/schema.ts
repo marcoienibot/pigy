@@ -471,19 +471,19 @@ export const publishRecords = sqliteTable(
 );
 
 /**
- * The images that a request of the public API is taking in: from before
+ * The files that a request of the public API is taking in: from before
  * it writes the first byte of one into the bucket until the call that
- * makes its row, `POST /media` and a post that names images by their
+ * makes its row, `POST /media` and a post that names files by their
  * addresses. Their bytes are in the bucket before any row names them, and
  * the request that wrote them can stop before it has cleaned up after
  * itself: the runtime ends a request whose client has gone, and a Worker
- * can stop. So the alarm deletes what the bucket has of an image that is
+ * can stop. So the alarm deletes what the bucket has of a file that is
  * still a record here `intakeLifetimeMs` after its request began, with the
- * parts of its upload, and the call that makes the rows of the images
+ * parts of its upload, and the call that makes the rows of the files
  * deletes their records in its transaction: store.ts and object.ts.
  */
 export const apiIntakes = sqliteTable("api_intake", {
-  /** The ID of the image, which its row is made with. */
+  /** The ID of the file, which its row is made with. */
   mediaId: text("media_id").primaryKey(),
   /** When the request began to take it in. */
   beganAt: integer("began_at").notNull(),
@@ -494,7 +494,7 @@ export const apiIntakes = sqliteTable("api_intake", {
   uploadId: text("upload_id"),
   /**
    * Null while the request holds a place. When the request abandons the
-   * image with cleanup outstanding or the alarm claims it, the place is
+   * file with cleanup outstanding or the alarm claims it, the place is
    * free. The alarm retries cleanup an hour after this time.
    */
   sweptAt: integer("swept_at"),

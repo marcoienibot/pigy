@@ -78,6 +78,9 @@ export const sandboxLink = "https://example.test/";
  */
 export const sandboxImage = "https://example.test/images/sunset.png";
 
+/** A video that a sandbox key can fetch from the same web. */
+export const sandboxVideo = "https://example.test/videos/ferry.mp4";
+
 /**
  * What a sandbox shows of its simulated world, and what a person can do to
  * it, for the pages that are there to try pigy out. The routes are under

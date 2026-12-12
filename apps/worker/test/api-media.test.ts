@@ -16,6 +16,7 @@ import {
   memoryBytes,
   sandboxFeedSchema,
   sandboxImage,
+  sandboxVideo,
   scanVideo,
   syncCloseCodes,
   uploadRequestsPerMinute,
@@ -29,8 +30,9 @@ import {
   apiPostSchema,
   assetLimits,
   maxApiAnswerTextLength,
+  maxApiUploadBytes,
 } from "@pigy/core/api";
-import { pngFile, videoFile } from "@pigy/core/test-images";
+import { be, pngFile, videoFile } from "@pigy/core/test-images";
 import { webImages } from "@pigy/simulators/web";
 import { feed } from "@pigy/simulators/world";
 import { drizzle } from "drizzle-orm/d1";
@@ -72,7 +74,7 @@ import { connectAccount, patience, writeDraft } from "./publishing.ts";
 import { identityOf, newId, objectOf, SyncClient } from "./sync-client.ts";
 
 /**
- * The public API takes new images by upload or address and accepts
+ * The public API takes new images and videos by upload or address and accepts
  * existing images and videos by ID, even during an editor upload. With a
  * key of a live workspace, which reaches what stands for the internet in
  * these tests, `test.network`, and with one of a sandbox, which reaches
@@ -374,7 +376,7 @@ describe.each(["live", "sandbox"] as const)(
       expect(test.network.requests.slice(before)).toEqual([]);
     });
 
-    it("refuses a file that is no image, and one that is too large, and keeps nothing of either", async () => {
+    it("refuses an unknown file, and one that is too large, and keeps nothing of either", async () => {
       const { test, workspace, api, secret } = await ready(environment);
       const text = await upload(api, new TextEncoder().encode("Hello"));
       expect(text.status).toBe(400);
@@ -384,10 +386,12 @@ describe.each(["live", "sandbox"] as const)(
 
       // By the length that the request declares, before it is read.
       const declared = await upload(api, new Uint8Array(16), {
-        "Content-Length": String(maxImageBytes + 1),
+        "Content-Length": String(maxApiUploadBytes + 1),
       });
       expect(declared.status).toBe(413);
-      // And by what comes, for a request that declares nothing.
+      // A raw upload can be a larger video. The JPEG prefix keeps an
+      // image with no declared length to the original 20 MiB.
+      const prefix = await photo();
       let sent = 0;
       const endless = await test.browser().send(
         new Request("https://pigy.test/api/v1/media", {
@@ -395,8 +399,10 @@ describe.each(["live", "sandbox"] as const)(
           headers: { Authorization: `Bearer ${secret}` },
           body: new ReadableStream<Uint8Array>({
             pull(controller) {
-              sent += 1024 * 1024;
-              controller.enqueue(new Uint8Array(1024 * 1024));
+              const bytes = new Uint8Array(1024 * 1024);
+              if (!sent) bytes.set(prefix);
+              sent += bytes.length;
+              controller.enqueue(bytes);
             },
           }),
           duplex: "half",
@@ -749,35 +755,290 @@ it.each(["ready", "uploading"] as const)(
   },
 );
 
-it("takes no new video by upload or by address even with an image name and type", async () => {
-  const file = videoFile();
-  const url = "https://images.example.com/photo.jpg";
-  const { test, api, browser, workspace } = await ready("live", {
-    interceptNetwork: answerAt(
-      "images.example.com",
-      () =>
-        new Response(file as Uint8Array<ArrayBuffer>, {
-          headers: { "Content-Type": "image/jpeg" },
-        }),
+it("takes a video by its bytes, keeps one clean copy and replays its upload", async () => {
+  const { api, browser, workspace } = await ready("sandbox");
+  const file = videoFile({ brand: "qt  ", location: gpsText, rotation: 90 });
+  const headers = { "Idempotency-Key": "clip" };
+  // The helper always sends image/jpeg.
+  const response = await upload(api, file, headers);
+  expect(response.status).toBe(201);
+  const media = apiMediaSchema.parse(await response.json());
+  expect(media).toMatchObject({
+    status: "ready",
+    type: "video/quicktime",
+    width: 240,
+    height: 320,
+    duration: 1000,
+    frameRate: 30,
+    videoCodec: "h264",
+    audioCodec: "aac",
+    size: file.length,
+  });
+  const copy = await served(browser, workspace, media.id);
+  expect(holds(file, gpsText)).toBe(true);
+  expect(holds(copy, gpsText)).toBe(false);
+  expect(copy.length).toBe(file.length);
+  const again = await upload(api, file, headers);
+  expect(again.headers.get("Idempotent-Replayed")).toBe("true");
+  expect(await again.json()).toEqual(media);
+  expect((await upload(api, videoFile(), headers)).status).toBe(422);
+  expect(await intakes(workspace)).toEqual([]);
+  expect(await kept(workspace)).toEqual([`${media.id}/original`]);
+  const post = await api.create({
+    text: "",
+    saveToDraft: true,
+    assets: [{ video: { id: media.id } }],
+  });
+  expect(post.assets).toMatchObject([
+    { video: { mediaId: media.id, status: "ready" } },
+  ]);
+});
+
+it("fetches a video once for a thread and its override, even on a repeat after the URL expires", async () => {
+  const url = "https://images.example.com/photo.jpg?token=short-lived";
+  let requests = 0;
+  const { api, browser, workspace, channel } = await ready("live", {
+    interceptNetwork: answerAt("images.example.com", () =>
+      ++requests === 1
+        ? new Response(
+            videoFile({ location: gpsText }) as Uint8Array<ArrayBuffer>,
+            {
+              headers: { "Content-Type": "image/jpeg" },
+            },
+          )
+        : new Response(null, { status: 403 }),
     ),
   });
-  expect((await upload(api, file)).status).toBe(400);
-  await refusedImage(api, url);
+  const assets = [{ video: { url, metadata: { altText: "A ferry" } } }];
+  const headers = { "Idempotency-Key": "ferry" };
+  const json = {
+    text: "One",
+    channelIds: [channel],
+    saveToDraft: true,
+    assets,
+    metadata: {
+      thread: [{ text: "Two", assets }],
+      mastodon: { assets, thread: [{ text: "Three", assets }] },
+    },
+  };
+  const made = await api.create(json, headers);
+  const replay = await api.call("/posts", { method: "POST", json, headers });
+  expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
+  expect(await replay.json()).toEqual(made);
+  expect(requests).toBe(1);
+  const rows = await rowsOf(browser, workspace);
+  expect(rows.media).toMatchObject([
+    { kind: "video", status: "ready", type: "video/mp4" },
+  ]);
+  const id = rows.media[0]?.id ?? "";
+  expect(holds(await served(browser, workspace, id), gpsText)).toBe(false);
+  expect(rows.partMedia).toHaveLength(4);
+  expect(made.assets).toEqual([
+    {
+      video: { mediaId: id, status: "ready", metadata: { altText: "A ferry" } },
+    },
+  ]);
+  expect(made.metadata.thread[0]?.assets).toEqual(made.assets);
+  expect(made.targets[0]?.assets).toEqual(made.assets);
+  expect(made.targets[0]?.thread?.[0]?.assets).toEqual(made.assets);
+  expect(JSON.stringify(made)).not.toContain("short-lived");
+  expect(await intakes(workspace)).toEqual([]);
+});
+
+it("keeps video URLs within the upload budget and refuses an impossible request before fetching", async () => {
+  const { test, api, workspace } = await ready("live");
+  const part = (suffix: string) => ({
+    text: "",
+    assets: [{ video: { url: sandboxVideo + suffix } }],
+  });
+  const json = {
+    ...part("?one"),
+    saveToDraft: true,
+    metadata: { thread: [part("?two"), part("?three")] },
+  };
+  expect(
+    await api.refused("/posts", { method: "POST", json }, 400),
+  ).toMatchObject({
+    field: "metadata.thread.1.assets.0.video.url",
+  });
+  expect(asked(test, "example.test")).toHaveLength(0);
+  // Two videos count as two full 512 MiB uploads of 103 chunks
+  // plus two requests each. A repeated URL costs nothing more.
+  const made = await api.create({
+    ...json,
+    metadata: { thread: [part("?two"), part("?one")] },
+  });
+  expect(made.metadata.thread[1]?.assets).toEqual(made.assets);
+  expect(asked(test, "example.test")).toHaveLength(2);
+  expect(
+    await drizzle(env.DB).select({ count: uploadUses.count }).from(uploadUses),
+  ).toEqual([{ count: 210 }]);
   await api.refused(
+    "/posts",
+    { method: "POST", json: { ...part("?three"), saveToDraft: true } },
+    429,
+  );
+  expect(asked(test, "example.test")).toHaveLength(2);
+  expect(await intakes(workspace)).toEqual([]);
+});
+
+it("never asks either address of this app for a video, even after a redirect", async () => {
+  const { test, api, workspace } = await ready("live", {
+    env: { APP_URL: "https://published.example" },
+    interceptNetwork: answerAt("redirect.example", () =>
+      Response.redirect("https://published.example/clip"),
+    ),
+  });
+  for (const host of ["pigy.test", "published.example", "redirect.example"]) {
+    const url = `https://${host}/clip?token=short-lived`;
+    const refused = await api.refused(
+      "/posts",
+      {
+        method: "POST",
+        json: {
+          text: "",
+          saveToDraft: true,
+          assets: [{ video: { url } }],
+        },
+      },
+      400,
+    );
+    expect(refused.field).toBe("assets.0.video.url");
+    expect(refused.message).not.toContain("short-lived");
+    test.advance(60_000);
+  }
+  expect(asked(test, "published.example")).toEqual([]);
+  expect(asked(test, "pigy.test")).toEqual([]);
+  expect(await intakes(workspace)).toEqual([]);
+});
+
+it("drops a video when another URL fails and keeps signed addresses out of errors", async () => {
+  const { api, workspace, browser } = await ready("live", {
+    interceptNetwork: answerAt(
+      "bad.example",
+      (url) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error(url));
+            },
+          }),
+        ),
+    ),
+  });
+  const errors = expectErrors();
+  const refused = await api.refused(
     "/posts",
     {
       method: "POST",
-      json: { text: "Movie", saveToDraft: true, assets: [{ video: { url } }] },
+      json: {
+        text: "",
+        saveToDraft: true,
+        assets: [{ video: { url: sandboxVideo } }],
+        metadata: {
+          thread: [
+            {
+              text: "",
+              assets: [
+                { image: { url: "https://bad.example/file?secret=private" } },
+              ],
+            },
+          ],
+        },
+      },
     },
     400,
   );
-  await Promise.all(test.keptAlive);
+  expect(refused.field).toBe("metadata.thread.0.assets.0.image.url");
+  expect(refused.message).not.toContain("private");
+  expect(saidBy(errors)).toEqual([]);
+  expect(await rowsOf(browser, workspace)).toEqual({
+    media: [],
+    partMedia: [],
+  });
+  expect(await kept(workspace)).toEqual([]);
+  expect(await intakes(workspace)).toEqual([]);
+});
+
+it("requires the requested kind, including when a URL is named twice", async () => {
+  const url = "https://images.example.com/photo.jpg";
+  let requests = 0;
+  const { api, browser, workspace } = await ready("live", {
+    interceptNetwork: answerAt("images.example.com", () => {
+      requests++;
+      return new Response(videoFile() as Uint8Array<ArrayBuffer>);
+    }),
+  });
+  const image = { image: { url } };
+  const video = { video: { url } };
+  const refused = await api.refused(
+    "/posts",
+    {
+      method: "POST",
+      json: {
+        text: "Mixed",
+        saveToDraft: true,
+        assets: [image],
+        metadata: { thread: [{ text: "Two", assets: [video] }] },
+      },
+    },
+    400,
+  );
+  expect(refused.field).toBe("metadata.thread.0.assets.0.video.url");
+  expect(requests).toBe(0);
+  await refusedImage(api, url);
+  expect(
+    (
+      await api.refused(
+        "/posts",
+        {
+          method: "POST",
+          json: {
+            text: "Movie",
+            saveToDraft: true,
+            assets: [{ video: { url: sandboxImage } }],
+          },
+        },
+        400,
+      )
+    ).field,
+  ).toBe("assets.0.video.url");
   expect(await rowsOf(browser, workspace)).toEqual({
     media: [],
     partMedia: [],
   });
   expect(await intakes(workspace)).toEqual([]);
   expect(await kept(workspace)).toEqual([]);
+});
+
+it("fetches a video in a sandbox only from its own web and publishes the edited draft", async () => {
+  const { test, api, channel } = await ready("sandbox");
+  const post = await api.create({
+    text: "Ferry",
+    channelIds: [channel],
+    saveToDraft: true,
+  });
+  const patch = (url: string) => ({
+    method: "PATCH",
+    json: { assets: [{ video: { url } }] },
+  });
+  const url = sandboxVideo;
+  const path = `/posts/${post.id}`;
+  expect(
+    await api.refused(path, patch("https://elsewhere.test/clip.mp4"), 400),
+  ).toMatchObject({
+    field: "assets.0.video.url",
+    message: expect.stringContaining(url),
+  });
+  await api.ok(path, patch(url));
+  const read = await api.post(post.id);
+  expect(read.assets).toMatchObject([{ video: { status: "ready" } }]);
+  await api.ok(path, {
+    method: "PATCH",
+    json: { text: "", assets: read.assets, mode: "shareNow" },
+  });
+  expect(await api.ended(post.id)).toMatchObject({ status: "sent" });
+  expect(test.network.requests).toEqual([]);
 });
 
 it("names an image by its ID only in its own workspace, and refuses one that is not there", async () => {
@@ -992,6 +1253,7 @@ it("needs the scope media:write to upload, which a key of the posts alone does n
   );
   const refused = await upload(posts, await photo());
   expect(refused.status).toBe(403);
+  expect((await upload(posts, videoFile())).status).toBe(403);
   // A post can name an image by its address without it.
   expect(
     (
@@ -1090,6 +1352,12 @@ it("charges videos at their full size without using the image allowance of the A
   expect((await object.mediaUpload(identity, video.id))?.held).toBe(
     maxWorkspaceVideoBytes,
   );
+  const refused = await upload(api, file);
+  expect(refused.status).toBe(413);
+  expect(await refused.json()).toMatchObject({
+    message: expect.stringContaining("holds as many videos as it can"),
+  });
+  expect(await intakes(workspace)).toEqual([]);
   const extra = await createMedia(client, file);
   const response = await browser.fetch(mediaUploadPath(workspace, extra), {
     method: "POST",
@@ -1691,6 +1959,73 @@ describe("what a request leaves in the bucket", () => {
       duplex: "half",
     } as RequestInit);
 
+  it("charges the extra chunks of a video without a length and reads a split header", async () => {
+    const { test, secret, workspace } = await ready("live");
+    const clip = videoFile();
+    // A free box is padding. Stream one MiB at a time to take a valid
+    // file just beyond the image allowance without buffering it here.
+    const padding = new Uint8Array(1024 * 1024);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(clip.subarray(0, 3));
+        controller.enqueue(clip.subarray(3));
+        controller.enqueue(be(maxImageBytes + 8, 4));
+        controller.enqueue(new TextEncoder().encode("free"));
+        for (let i = 0; i < 20; i++) controller.enqueue(padding);
+        controller.close();
+      },
+    });
+    const answer = await test.browser().send(uploadRequest(secret, body));
+    expect(answer.status).toBe(201);
+    const media = apiMediaSchema.parse(await answer.json());
+    expect(media).toMatchObject({
+      type: "video/mp4",
+      size: clip.length + maxImageBytes + 8,
+    });
+    expect(
+      await drizzle(env.DB)
+        .select({ count: uploadUses.count })
+        .from(uploadUses),
+    ).toEqual([{ count: 7 }]);
+    expect(await kept(workspace)).toEqual([`${media.id}/original`]);
+    expect(await intakes(workspace)).toEqual([]);
+  });
+
+  it("abandons a video if the client leaves while the bucket takes the file", async () => {
+    const { test, workspace, secret, browser } = await ready("live");
+    const gone = new AbortController();
+    const bucket = Object.getPrototypeOf(env.MEDIA) as R2Bucket;
+    const put = bucket.put;
+    const interrupted = vi
+      .spyOn(bucket, "put")
+      .mockImplementationOnce(async function (
+        this: R2Bucket,
+        key,
+        body,
+        options,
+      ) {
+        const result = await put.call(this, key, body, options);
+        gone.abort();
+        return result;
+      });
+    onTestFinished(() => interrupted.mockRestore());
+    const response = await test.browser().send(
+      new Request("https://pigy.test/api/v1/media", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${secret}` },
+        body: videoFile() as Uint8Array<ArrayBuffer>,
+        signal: gone.signal,
+      }),
+    );
+    expect(response.status).toBe(408);
+    expect(await kept(workspace)).toEqual([]);
+    expect(await intakes(workspace)).toEqual([]);
+    expect(await rowsOf(browser, workspace)).toEqual({
+      media: [],
+      partMedia: [],
+    });
+  });
+
   it("counts a file of unknown length and each image URL as a 20 MiB image", async () => {
     const { test, api, secret } = await ready("live");
     const file = await photo();
@@ -1936,64 +2271,76 @@ describe("what a request leaves in the bucket", () => {
     expect(await intakes(workspace)).toEqual([]);
   });
 
-  it("keeps only the cleaned image and its thumbnail if the reply is lost after commit", async () => {
-    const { test, workspace, api } = await ready("live");
-    const apiCall = WorkspaceStore.prototype.api;
-    let id = "";
-    const lost = vi
-      .spyOn(WorkspaceStore.prototype, "api")
-      .mockImplementationOnce(function (
-        this: WorkspaceStore,
-        call,
-        now,
-        apiKeyId,
-        repeat,
-      ) {
-        const answer = apiCall.call(this, call, now, apiKeyId, repeat);
-        if (answer.ok && call.op === "createMedia") id = call.image.id;
-        throw new Error("The reply was lost");
-      });
-    onTestFinished(() => lost.mockRestore());
-    expectErrors();
-    expect((await upload(api, await photo())).status).toBe(500);
-    await Promise.all(test.keptAlive);
-    expect(id).not.toBe("");
-    expect(await kept(workspace)).toEqual([
-      `${id}/original`,
-      `${id}/thumbnail`,
-    ]);
-  });
+  it.each(["image", "video"])(
+    "keeps the clean %s if the reply is lost after commit",
+    async (kind) => {
+      const { test, workspace, api } = await ready("live");
+      const apiCall = WorkspaceStore.prototype.api;
+      let id = "";
+      const lost = vi
+        .spyOn(WorkspaceStore.prototype, "api")
+        .mockImplementationOnce(function (
+          this: WorkspaceStore,
+          call,
+          now,
+          apiKeyId,
+          repeat,
+        ) {
+          const answer = apiCall.call(this, call, now, apiKeyId, repeat);
+          if (answer.ok && call.op === "createMedia") id = call.file.id;
+          throw new Error("The reply was lost");
+        });
+      onTestFinished(() => lost.mockRestore());
+      expectErrors();
+      expect(
+        (await upload(api, kind === "video" ? videoFile() : await photo()))
+          .status,
+      ).toBe(500);
+      await Promise.all(test.keptAlive);
+      expect(id).not.toBe("");
+      expect(await kept(workspace)).toEqual([
+        `${id}/original`,
+        ...(kind === "image" ? [`${id}/thumbnail`] : []),
+      ]);
+    },
+  );
 
-  it("has the alarm delete what a request left where the workspace failed to make its row", async () => {
-    const { test, workspace, api } = await ready("live");
-    const failing = vi
-      .spyOn(WorkspaceStore.prototype, "api")
-      .mockImplementationOnce(() => {
-        throw new Error("The database is gone");
-      });
-    onTestFinished(() => failing.mockRestore());
-    expectErrors();
-    expect((await upload(api, await photo())).status).toBe(500);
-    await Promise.all(test.keptAlive);
-    // For all that the Worker knows, the row may have been made: it
-    // deletes nothing.
-    expect(await kept(workspace)).not.toEqual([]);
-    // The workspace has its alarm set for that, within the hour.
-    const alarm = await runInDurableObject(objectOf(workspace), (_, state) =>
-      state.storage.getAlarm(),
-    );
-    expect((alarm ?? Number.POSITIVE_INFINITY) - Date.now()).toBeLessThan(
-      intakeLifetimeMs + 1000,
-    );
+  it.each(["image", "video"])(
+    "has the alarm delete an uncommitted %s after a workspace failure",
+    async (kind) => {
+      const { test, workspace, api } = await ready("live");
+      const failing = vi
+        .spyOn(WorkspaceStore.prototype, "api")
+        .mockImplementationOnce(() => {
+          throw new Error("The database is gone");
+        });
+      onTestFinished(() => failing.mockRestore());
+      expectErrors();
+      expect(
+        (await upload(api, kind === "video" ? videoFile() : await photo()))
+          .status,
+      ).toBe(500);
+      await Promise.all(test.keptAlive);
+      // For all that the Worker knows, the row may have been made: it
+      // deletes nothing.
+      expect(await kept(workspace)).not.toEqual([]);
+      // The workspace has its alarm set for that, within the hour.
+      const alarm = await runInDurableObject(objectOf(workspace), (_, state) =>
+        state.storage.getAlarm(),
+      );
+      expect((alarm ?? Number.POSITIVE_INFINITY) - Date.now()).toBeLessThan(
+        intakeLifetimeMs + 1000,
+      );
 
-    const warnings = expectWarnings();
-    test.advance(intakeLifetimeMs);
-    await look(workspace);
-    expect(await kept(workspace)).toEqual([]);
-    expect(saidBy(warnings)).toEqual([
-      "A request of the public API left bytes of an image in the bucket that no row names: they are deleted now",
-    ]);
-  });
+      const warnings = expectWarnings();
+      test.advance(intakeLifetimeMs);
+      await look(workspace);
+      expect(await kept(workspace)).toEqual([]);
+      expect(saidBy(warnings)).toEqual([
+        "An API request left files without a row in the bucket. They have been deleted.",
+      ]);
+    },
+  );
 
   it("answers with a 408 a request whose image the alarm has taken, and keeps nothing of it under its key", async () => {
     const { workspace, api } = await ready("live");
@@ -2009,7 +2356,7 @@ describe("what a request leaves in the bucket", () => {
       ) {
         // The alarm turns to the image first, as to that of a request
         // that has taken longer than it waits.
-        const id = call.op === "createMedia" ? call.image.id : "";
+        const id = call.op === "createMedia" ? call.file.id : "";
         expect(this.claimIntake(id, now + intakeLifetimeMs)).not.toBeNull();
         this.intakeSwept(id);
         return original.call(this, call, now, apiKeyId, repeat);

@@ -9,9 +9,9 @@ import { dayOf, whenAgo } from "@/lib/time";
 export const scopeLabels: { readonly [Scope in ApiScope]: string } = {
   "posts:read": "Read posts and the posting schedule",
   "posts:write":
-    "Create, change and delete posts, with images at an address, and set the schedule",
+    "Create, change and delete posts, including images and videos by URL, and set the schedule",
   "channels:read": "Read the connected accounts",
-  "media:write": "Upload images",
+  "media:write": "Upload images and videos",
 };
 
 const day = 24 * 60 * 60 * 1000;

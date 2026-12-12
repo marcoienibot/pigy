@@ -2,6 +2,14 @@ import { z } from "zod";
 import { errorResponseSchema } from "../error.ts";
 import { idSchema } from "../id.ts";
 import { imageTypes, maxImageBytes, maxImagePixels } from "../media/image.ts";
+import { uploadChunks } from "../media/upload.ts";
+import {
+  audioCodecs,
+  maxVideoBytes,
+  mediaTypes,
+  videoCodecs,
+  videoTypes,
+} from "../media/video.ts";
 import { type Network, networkSchema, networks } from "../network/network.ts";
 import {
   channelStatusSchema,
@@ -149,19 +157,20 @@ export type ApiMode = z.infer<typeof apiModeSchema>;
 
 const partTextSchema = z.string().max(maxPartTextLength);
 
-/** The longest address of an image that a request names. */
+/** The longest address of a file that a request names. */
 export const maxAssetUrlLength = 2048;
 
 /**
- * How the server fetches the images at the addresses that a request
- * names, `image.url` of an asset: PLAN.md section 12, "Images".
+ * How the server fetches the files at the addresses that a request
+ * names in its assets. See PLAN.md section 12.
  */
 export const assetLimits = {
   /** How long the whole way to one file may take, its bytes included. */
   timeoutMs: 30_000,
+  videoTimeoutMs: 240_000,
   /** How often the request for a file may be sent on. */
   hops: 3,
-  /** How many files are fetched at a time. */
+  /** How many images are fetched at a time. Videos are fetched one at a time. */
   atOnce: 4,
   /** How many addresses one request may name. */
   perRequest: 20,
@@ -170,42 +179,43 @@ export const assetLimits = {
 /**
  * How long the file of `POST /media` may take to arrive, in milliseconds:
  * half an hour. A file that takes longer is refused with a 408, so that
- * the request is over long before the workspace takes its image from it
+ * the request is over long before the workspace takes its file from it
  * and deletes what the bucket has of it, an hour after it began:
  * `intakeLifetimeMs` of apps/worker/src/workspace/store.ts.
  */
 export const fileArrivalMs = 30 * 60 * 1000;
 
-// A client may send back the status it read. The workspace always uses
-// the status of the row, including when a file is still on its way.
-const assetDetails = {
-  status: mediaStatusSchema.optional(),
-  metadata: z
-    .strictObject({ altText: z.string().max(maxAltLength).optional() })
-    .optional(),
-};
+/** One request must fit through Cloudflare even on a Free or Pro domain. */
+export const maxApiUploadBytes = 100_000_000;
+
+/** Allow for one start, one finish and every chunk of a file at a URL. */
+export const assetWeight = (kind: "image" | "video") =>
+  uploadChunks(kind === "video" ? maxVideoBytes : maxImageBytes) + 2;
+
+const references = ["mediaId", "id", "url"] as const;
+const fileInput = z
+  .strictObject({
+    mediaId: idSchema.optional(),
+    id: idSchema.optional().describe("Buffer's spelling of `mediaId`."),
+    url: z.string().min(1).max(maxAssetUrlLength).optional(),
+    // Clients can send back a stale status. Only the workspace knows it.
+    status: mediaStatusSchema.optional(),
+    metadata: z
+      .strictObject({ altText: z.string().max(maxAltLength).optional() })
+      .optional(),
+  })
+  .refine(
+    (file) => references.filter((key) => file[key] !== undefined).length === 1,
+    "Name a file by exactly one of mediaId, id or url",
+  )
+  .meta({ oneOf: references.map((key) => ({ required: [key] })) });
 
 const assetInputSchema = named(
   "AssetInput",
-  `Name a file in this workspace by \`image.mediaId\` or \`video.mediaId\`. Only images can also be supplied by address, with \`image.url\` in place of the ID. The address must be HTTPS at a public host, with at most ${assetLimits.hops} redirects. The file must arrive within ${assetLimits.timeoutMs / 1000} seconds and be a JPEG, PNG, WebP or GIF of at most ${maxImageBytes / 1024 / 1024} MiB. pigy checks the format from the bytes and refuses the request if it cannot fetch or read the image. Describe the file in \`metadata.altText\`. You can send back the assets of an answer unchanged. The server ignores the supplied \`status\`.`,
+  `Use exactly one of \`mediaId\`, \`id\` (the same ID in this workspace) or \`url\` under \`image\` or \`video\`. The address must be HTTPS at a public host, with at most ${assetLimits.hops} redirects. JPEG, PNG, WebP and GIF images have ${assetLimits.timeoutMs / 1000} seconds to arrive and can be up to ${maxImageBytes / 1024 / 1024} MiB. MP4 and QuickTime videos have ${assetLimits.videoTimeoutMs / 1000} seconds and can be up to ${maxVideoBytes / 1024 / 1024} MiB. pigy checks the requested kind from the bytes and refuses the entire request if a file cannot be fetched or read. Describe the file in \`metadata.altText\`. You can send back the assets of an answer unchanged. The server ignores the supplied \`status\`.`,
   z.union([
-    z.strictObject({
-      image: z
-        .strictObject({
-          ...assetDetails,
-          mediaId: idSchema.optional(),
-          url: z.string().min(1).max(maxAssetUrlLength).optional(),
-        })
-        .refine(
-          (image) =>
-            (image.mediaId === undefined) !== (image.url === undefined),
-          "Name an image by mediaId or by url, and not by both",
-        )
-        .meta({ oneOf: [{ required: ["mediaId"] }, { required: ["url"] }] }),
-    }),
-    z.strictObject({
-      video: z.strictObject({ ...assetDetails, mediaId: idSchema }),
-    }),
+    z.strictObject({ image: fileInput }),
+    z.strictObject({ video: fileInput }),
   ]),
 );
 
@@ -622,30 +632,48 @@ export const apiAccountSchema = named(
 
 export type ApiAccount = z.infer<typeof apiAccountSchema>;
 
+const uploadedFile = {
+  id: idSchema,
+  status: z
+    .literal("ready")
+    .describe("The server has verified and stored the file."),
+  size: z
+    .number()
+    .int()
+    .describe("Bytes in the copy the server keeps and publishes."),
+  width: z.number().int().describe("In pixels, as the picture is shown."),
+  height: z.number().int(),
+  createdAt: timeSchema,
+};
+
 export const apiMediaSchema = named(
   "Media",
-  "An image that the server has taken: what it read in the bytes, and the copy that it keeps, without what a camera wrote next to the picture. Put it into a post with its `id`, as `image.mediaId` of an asset. An image that is in no post is deleted a day after it was uploaded.",
-  z.strictObject({
-    id: idSchema,
-    status: mediaStatusSchema.describe(
-      "`ready`: the server has the image. The server answers for no other.",
-    ),
-    type: z.enum(imageTypes).describe("Read from the bytes of the file."),
-    size: z
-      .number()
-      .int()
-      .describe(
-        "In bytes, of the copy that the server keeps and publishes, which can be smaller than the file.",
-      ),
-    width: z.number().int().describe("In pixels, as the picture is shown."),
-    height: z.number().int(),
-    animated: z
-      .boolean()
-      .describe(
-        "Whether the picture moves: a GIF of several frames, for one. It goes out as a still picture where a network shows none that moves.",
-      ),
-    createdAt: timeSchema,
-  }),
+  "The server reads the type and dimensions from the file. Put its `id` in a post as `image.mediaId` or `video.mediaId`. A file in no post is deleted a day after upload.",
+  z.union([
+    z.strictObject({
+      ...uploadedFile,
+      type: z.enum(imageTypes),
+      animated: z
+        .boolean()
+        .describe(
+          "Whether the picture moves, as in a GIF with several frames.",
+        ),
+    }),
+    z.strictObject({
+      ...uploadedFile,
+      type: z.enum(videoTypes),
+      duration: z.number().int().describe("Playing time in milliseconds."),
+      frameRate: z
+        .number()
+        .nullable()
+        .describe("Average frames per second, if known."),
+      videoCodec: z.enum(videoCodecs),
+      audioCodec: z
+        .enum(audioCodecs)
+        .nullable()
+        .describe("Null for a silent video."),
+    }),
+  ]),
 );
 
 export type ApiMedia = z.infer<typeof apiMediaSchema>;
@@ -858,10 +886,10 @@ export const apiOperations = {
   uploadMedia: {
     method: "post",
     path: "/media",
-    summary: "Upload an image",
-    description: `The body is the file itself, as it is, ${maxImageBytes / 1024 / 1024} MiB at most: \`curl --data-binary @photo.jpg\`. What it is, is read from its bytes, and neither its \`Content-Type\` nor its name counts: a JPEG, a PNG, a WebP or a GIF, of ${maxImagePixelsWords} at most. The server keeps a copy without what a camera wrote next to the picture, such as where and when it was taken, and answers when it has it: the image is \`ready\` then, and goes into a post as \`image.mediaId\` of an asset. A file that is no such image, or that cannot be drawn, is refused with a 400. One request carries the whole file, which has to arrive within ${fileArrivalMs / 60_000} minutes: send it again with the same \`Idempotency-Key\` if the connection breaks, or if the answer is a 408. A request counts against the uploads of the owner of the key, which the app shares, as an upload of the same file in the app does: once for every 5 MiB of the file, and twice more, for beginning and for completing it. An image that is in no post a day after it was uploaded is deleted.`,
+    summary: "Upload an image or a video",
+    description: `Send the file as the body with \`curl --data-binary @clip.mp4\`. The server reads its bytes regardless of the name and Content-Type. JPEG, PNG, WebP and GIF images can be up to ${maxImageBytes / 1024 / 1024} MiB. MP4 and QuickTime videos can be up to ${maxApiUploadBytes / 1_000_000} MB (${maxApiUploadBytes} bytes) in a single request. Both allow up to ${maxImagePixelsWords}. For larger videos use \`video.url\` or attach the file in the editor and reuse its media ID. The server checks the file and removes camera metadata before it answers. Repeat the upload with the same \`Idempotency-Key\` if the connection breaks or the file takes longer than ${fileArrivalMs / 60_000} minutes (408). An upload counts twice plus once per 5 MiB against the owner's shared upload limit. A missing length reserves at least an image's full allowance.`,
     scope: "media:write",
-    upload: { types: imageTypes, maxBytes: maxImageBytes },
+    upload: { types: mediaTypes, maxBytes: maxApiUploadBytes },
     status: 201,
     response: apiMediaSchema,
   },

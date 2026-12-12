@@ -1,4 +1,9 @@
-import { uploadRequestsPerMinute } from "@pigy/core";
+import {
+  maxWorkspaceMediaBytes,
+  maxWorkspaceVideoBytes,
+  type Row,
+  uploadRequestsPerMinute,
+} from "@pigy/core";
 import { sql } from "drizzle-orm";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
 import { uploadUses } from "../db/schema.ts";
@@ -38,4 +43,13 @@ export async function countUploads(
     })
     .returning({ count: uploadUses.count });
   return (use?.count ?? 0) <= uploadRequestsPerMinute;
+}
+
+/** The app and API count pending and ready files of each kind together. */
+export function storageRefusal(kind: Row<"media">["kind"], bytes: number) {
+  const video = kind === "video";
+  if (bytes <= (video ? maxWorkspaceVideoBytes : maxWorkspaceMediaBytes))
+    return;
+  const files = video ? "videos" : "images";
+  return `The workspace holds as many ${files} as it can. Delete drafts with ${files} that you no longer need, or wait until 30 days after a post was sent for its ${files} to expire.`;
 }

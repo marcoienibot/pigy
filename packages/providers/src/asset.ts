@@ -1,10 +1,10 @@
-import { type Fetch, imageTypes } from "@pigy/core";
+import { type Fetch, imageTypes, videoTypes } from "@pigy/core";
 import { askableUrl } from "./host.ts";
 import { following, redirects, timeLimit } from "./http.ts";
 
 /**
  * Fetches the file at an address that a request of the public API names
- * as an image of a post, `image.url` of an asset, and hands its bytes on
+ * as an attachment of a post, and hands its bytes on
  * as they come. The address is anybody's, and so is what answers at it,
  * so the request is guarded as the one for the card of a link is, card.ts:
  *
@@ -22,7 +22,7 @@ import { following, redirects, timeLimit } from "./http.ts";
  *   refused before anything is read, and a body that goes beyond it is
  *   given up there.
  * - **What it is.** Not decided here, and never by the type that the
- *   answer names: the caller reads the bytes, `scanImage` of @pigy/core.
+ *   answer names: the caller reads the bytes, `scanImage` or `scanVideo` of @pigy/core.
  *
  * Whatever goes wrong at the other end is an `AssetRefused`, whose
  * message says what in words for whoever named the address, and holds
@@ -48,6 +48,8 @@ export class AssetRefused extends Error {
 
 /** What `fetchAsset` can be told besides the address. */
 export type AssetOptions = {
+  /** Selects the Accept header only. Link cards always request images. */
+  kind?: "image" | "video";
   /**
    * The hosts of pigy itself, as `URL.host` writes them, which are never
    * asked, at first or where an answer sends the request on: see
@@ -72,12 +74,12 @@ export async function fetchAsset(
   address: string,
   limits: AssetLimits,
   sink: (piece: Uint8Array) => Promise<void>,
-  { ownHosts = [], signal: gone }: AssetOptions = {},
+  { kind = "image", ownHosts = [], signal: gone }: AssetOptions = {},
 ): Promise<number> {
   const start = askableUrl(address, ownHosts);
   if (start === null) {
     throw new AssetRefused(
-      "pigy fetches an image only at an HTTPS address of a public host, without a port.",
+      "pigy fetches a file only at an HTTPS address of a public host, without a port.",
     );
   }
   gone?.throwIfAborted();
@@ -87,7 +89,7 @@ export async function fetchAsset(
     : deadline.signal;
   const late = () =>
     new AssetRefused(
-      `The image did not arrive within ${limits.timeoutMs / 1000} seconds.`,
+      `The ${kind} did not arrive within ${limits.timeoutMs / 1000} seconds.`,
     );
   /** What failed on the way, as the other end's or as it is. */
   const failed = (cause: unknown) => {
@@ -110,8 +112,8 @@ export async function fetchAsset(
           response = await fetch(at, {
             method: "GET",
             headers: {
-              Accept: imageTypes.join(", "),
-              "User-Agent": "pigy (image)",
+              Accept: (kind === "video" ? videoTypes : imageTypes).join(", "),
+              "User-Agent": `pigy (${kind})`,
             },
             // Followed by `following`, which looks at each address.
             redirect: "manual",
@@ -162,7 +164,7 @@ export async function fetchAsset(
             // A broken stream can name the address in any kind of error.
             // Keep only an abort from our side, never the reader's error.
             if (signal.aborted) throw failed(signal.reason);
-            throw new AssetRefused("The image did not arrive in full.");
+            throw new AssetRefused(`The ${kind} did not arrive in full.`);
           }
           if (read.done) break;
           bytes += read.value.byteLength;

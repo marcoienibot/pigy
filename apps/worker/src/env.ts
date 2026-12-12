@@ -107,9 +107,8 @@ export type AppDependencies = {
    */
   simulatedPush: SimulatedPush | undefined;
   /**
-   * How long the way to an image at an address that a request of the
-   * public API names may take, in milliseconds: `assetLimits.timeoutMs`
-   * of @pigy/core/api unless a test says otherwise.
+   * Override the image and video deadlines of `assetLimits` in a test.
+   * In milliseconds, including redirects and reading the response body.
    */
   assetTimeoutMs?: number | undefined;
   /**
