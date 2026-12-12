@@ -114,18 +114,26 @@ export const webImages = {
 /** The silent, four-second H.264 example on the sandbox web. */
 export const webVideo = "https://example.test/videos/ferry.mp4";
 
-// An original animation encoded independently of the test video writer.
-// Bundle it with the Worker so the sandbox never needs a network fetch.
-const ferry = Uint8Array.from(
-  atob(ferryUrl.slice(ferryUrl.indexOf(",") + 1)),
-  (character) => character.charCodeAt(0),
-);
+// Original artwork for pigy, with no external footage or separate license.
+// We drew 96 frames on a canvas and encoded them with FFmpeg as silent
+// H.264 at 320 × 240, 24 fps, with fast start and no edit lists.
+// Decode the bundled data URL only on the first request for the clip.
+let ferry: Uint8Array | undefined;
 
 // What answers at each of them, with the type that the answer names.
 const attachments: Readonly<
   Record<string, { body: Uint8Array | string; type: string }>
 > = {
-  [webVideo]: { body: ferry, type: "video/mp4" },
+  [webVideo]: {
+    type: "video/mp4",
+    get body() {
+      ferry ??= Uint8Array.from(
+        atob(ferryUrl.slice(ferryUrl.indexOf(",") + 1)),
+        (character) => character.charCodeAt(0),
+      );
+      return ferry;
+    },
+  },
   [webImages.image]: { body: sunset, type: "image/png" },
   [webImages.notAnImage]: {
     body: "<!doctype html><title>Not an image</title>",

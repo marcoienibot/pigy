@@ -399,5 +399,9 @@ test("a key uploads a video and adds another by URL in a second part", async ({
       video.load();
     });
   }, `/api/workspaces/${workspace.id}/media/${id}/original`);
-  if (played) expect(played).toEqual([320, 240, 2]);
+  test.skip(
+    played === null,
+    "This browser has no H.264 decoder for the sandbox video",
+  );
+  expect(played).toEqual([320, 240, 2]);
 });
