@@ -1070,10 +1070,12 @@ describe("a LinkedIn video", () => {
   });
 
   it("stops before posting when processing failed, without quoting the response", async () => {
+    let refused = 0;
     const context = await withChannel("live", {
       interceptNetwork: (network) => (input, init) => {
         const path = new URL(urlOf(input)).pathname;
         if (!path.startsWith("/rest/videos/")) return network(input, init);
+        refused++;
         return Promise.resolve(
           Response.json({
             id: decodeURIComponent(path.slice("/rest/videos/".length)),
@@ -1088,6 +1090,7 @@ describe("a LinkedIn video", () => {
       status: "error",
       error: "LinkedIn could not process the video.",
     });
+    expect(refused).toBe(2);
     expect(context.asked()).toBe(0);
     expect(
       JSON.stringify(await eventsOf(context.workspace, target.id)),

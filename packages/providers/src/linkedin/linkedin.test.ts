@@ -1528,6 +1528,28 @@ describe("videos", () => {
     expect(error.message).toBe("LinkedIn refused the request (HTTP 400).");
   });
 
+  it("replaces a video that LinkedIn could not process and only posts the replacement", async () => {
+    const test = await movie();
+    let failed = false;
+    test.hooks.intercept = (request) => {
+      if (request.method !== "GET" || failed) return;
+      failed = true;
+      return Response.json({
+        id: decodeURIComponent(
+          new URL(request.url).pathname.split("/").at(-1) ?? "",
+        ),
+        status: "PROCESSING_FAILED",
+      });
+    };
+    const restart = await test.run(await test.run());
+    expect(test.safe(restart)).toBe(true);
+    const ready = await test.run(await test.run(restart));
+    expect((await test.run(ready)).done).toBe(true);
+    expect(test.requests.filter((r) => r.method === "PUT")).toHaveLength(2);
+    expect(test.requests.filter(posts)).toHaveLength(1);
+    expect(published(test)).toEqual(["A pier"]);
+  });
+
   it("starts over for a missing upload once and never tries to publish it", async () => {
     const test = await movie();
     test.hooks.intercept = (request) =>
@@ -1608,13 +1630,20 @@ describe("videos", () => {
         progress = await test.run(restart);
       }
     }
-    await expect(test.run(progress)).rejects.toMatchObject({ kind: "fail" });
+    await expect(test.run(progress)).rejects.toMatchObject({ kind: "retry" });
     expect(test.requests.filter(posts)).toHaveLength(14);
     expect(test.requests.filter((r) => r.method === "PUT")).toHaveLength(2);
     expect(published(test)).toEqual([]);
     const again = await test.run(progress, false, 2);
     expect(again.waitSeconds).toBe(30);
     expect(again.state).toMatchObject({ waits: 1, restarts: 0 });
+    // The automatic workflow retry retains the replacement and can
+    // succeed once LinkedIn finishes processing it.
+    test.world.advance(60_000);
+    delete test.hooks.intercept;
+    expect((await test.run(progress)).done).toBe(true);
+    expect(test.requests.filter((r) => r.method === "PUT")).toHaveLength(2);
+    expect(published(test)).toEqual(["A pier"]);
   });
 
   it("does not mistake a denied status read for a denied upload or post", async () => {

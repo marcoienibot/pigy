@@ -853,11 +853,14 @@ export function createLinkedInProvider({
             "fail",
             "LinkedIn answered for a different video.",
           );
-        if (found.status === "PROCESSING_FAILED")
+        if (found.status === "PROCESSING_FAILED") {
+          if (notes.restarts < maxRestarts)
+            return stepped({ ...freshNotes, restarts: notes.restarts + 1 });
           throw new ProviderError(
             "fail",
             "LinkedIn could not process the video.",
           );
+        }
         if (found.status === "AVAILABLE") return stepped(ready);
         return stepped(
           { ...notes, waits: notes.waits + 1 },
@@ -1001,7 +1004,7 @@ export function createLinkedInProvider({
         if (notes.restarts < maxRestarts)
           return stepped({ ...freshNotes, restarts: notes.restarts + 1 });
         throw new ProviderError(
-          "fail",
+          "retry",
           "LinkedIn still refused the video after pigy uploaded it again.",
           { status },
         );
