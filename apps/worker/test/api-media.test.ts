@@ -50,6 +50,7 @@ import {
 } from "../src/workspace/store.ts";
 import { type ApiClient, apiClient, makeKey, startedApi } from "./api.ts";
 import {
+  connectBlueskyInSandbox,
   connectInSandbox,
   connectLinkedInInSandbox,
   connectThreadsInSandbox,
@@ -1194,16 +1195,28 @@ it("requires the requested kind, including when a URL is named twice", async () 
   expect(await kept(workspace)).toEqual([]);
 });
 
-it("fetches a video in a sandbox only from its own web and publishes the edited draft", async () => {
-  const { test, api, channel } = await ready("sandbox");
+it("fetches a video in a sandbox only from its own web and publishes the edited draft to all four networks", async () => {
+  const { test, api, channel, browser, workspace } = await ready("sandbox");
+  const channelIds = [channel];
+  for (const connect of [
+    connectBlueskyInSandbox,
+    connectLinkedInInSandbox,
+    connectThreadsInSandbox,
+  ]) {
+    const { channel } = await connect(browser, workspace);
+    if (!channel) throw new Error("Missing simulated channel");
+    channelIds.push(channel);
+  }
   const post = await api.create({
     text: "Ferry",
-    channelIds: [channel],
+    channelIds,
     saveToDraft: true,
   });
   const patch = (url: string) => ({
     method: "PATCH",
-    json: { assets: [{ video: { url } }] },
+    json: {
+      assets: [{ video: { url, metadata: { altText: "A ferry crossing" } } }],
+    },
   });
   const url = sandboxVideo;
   const path = `/posts/${post.id}`;
@@ -1221,6 +1234,24 @@ it("fetches a video in a sandbox only from its own web and publishes the edited 
     json: { text: "", assets: read.assets, mode: "shareNow" },
   });
   expect(await api.ended(post.id)).toMatchObject({ status: "sent" });
+  const response = await browser.fetch("/api/sandbox/feed?marks=1");
+  const { accounts } = sandboxFeedSchema.parse(await response.json());
+  const sent = accounts.flatMap(({ network, posts }) =>
+    posts.map(({ video }) => ({ network, video })),
+  );
+  expect(sent.map(({ network }) => network).sort()).toEqual([
+    "bluesky",
+    "linkedin",
+    "mastodon",
+    "threads",
+  ]);
+  for (const { network, video } of sent) {
+    expect(video).toMatchObject({
+      width: 320,
+      height: 240,
+      alt: network === "linkedin" ? "" : "A ferry crossing",
+    });
+  }
   expect(test.network.requests).toEqual([]);
 });
 
