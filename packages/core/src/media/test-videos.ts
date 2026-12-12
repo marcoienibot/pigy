@@ -372,8 +372,9 @@ export function videoFile(options: VideoFileOptions = {}): Uint8Array {
         handler: "vide",
         entry: visualEntry(videoFormat, width, height),
         samples: placedVideo,
-        timescale: frameRate * 1000,
-        delta: 1000,
+        // Below one frame per second, count ticks per frame instead.
+        timescale: frameRate < 1 ? 1000 : frameRate * 1000,
+        delta: frameRate < 1 ? Math.round(1000 / frameRate) : 1000,
         created,
         width,
         height,

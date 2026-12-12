@@ -207,8 +207,8 @@ export type VideoFacts = {
   /** How long it plays, in milliseconds. */
   duration: number;
   /**
-   * Frames a second, on average over the track, to a thousandth, or null
-   * where the track does not say how long it is.
+   * Frames a second, on average over the track. Rounded to a thousandth
+   * unless that would give zero. Null when the track gives no duration.
    */
   frameRate: number | null;
   videoCodec: VideoCodec;
@@ -225,6 +225,7 @@ export type VideoRefusal =
   /** It begins as one and is not laid out as one. */
   | "damaged"
   | "too_large"
+  | "header_too_large"
   /** It is laid out as a video, in a way or with codecs that pigy does not take. */
   | "unsupported";
 
@@ -984,7 +985,7 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
           if (movie) throw damaged("it has two movie headers");
           if (box.end - box.body > maxMovieBytes) {
             throw new VideoRefused(
-              "too_large",
+              "header_too_large",
               `The header of the video is larger than the ${maxMovieBytes / 1024 / 1024} MB that pigy reads.`,
             );
           }
@@ -1104,10 +1105,8 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
     throw damaged("it does not say how long it plays");
   }
   const videoLength = seconds(video.duration, video.timescale);
-  const frameRate =
-    videoLength > 0 && video.sampleCount > 0
-      ? Math.round((video.sampleCount / videoLength) * 1000) / 1000
-      : null;
+  const rate = videoLength > 0 ? video.sampleCount / videoLength : 0;
+  const frameRate = rate > 0 ? Math.round(rate * 1000) / 1000 || rate : null;
   let width = video.width || video.codedWidth;
   let height = video.height || video.codedHeight;
   if (width === 0 || height === 0) throw damaged("its picture has no size");

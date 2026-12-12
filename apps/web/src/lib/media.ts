@@ -15,6 +15,7 @@ import {
   type MutatorName,
   maxImageBytes,
   maxImagesPerPart,
+  maxMovieBytes,
   maxVideoBytes,
   mediaFilePath,
   mediaLimitsOf,
@@ -363,6 +364,10 @@ async function readVideo(
     switch (error.code) {
       case "not_a_video":
         return { refused: `${notAnImage}, or an MP4 or QuickTime video` };
+      case "header_too_large":
+        return {
+          refused: `has a video header larger than the ${maxMovieBytes / 1024 / 1024} MB that pigy reads`,
+        };
       case "too_large":
         return {
           refused: `is larger than ${maxVideoBytes / 1024 / 1024} MB, which is the most that pigy takes of a video`,

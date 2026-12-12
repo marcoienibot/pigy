@@ -6,7 +6,15 @@ import {
   maxImagesPerPart,
   maxWorldVideoBytes,
 } from "@pigy/core";
-import { jpegFile, pngFile, videoFile } from "@pigy/core/test-images";
+import {
+  be,
+  box,
+  concat,
+  jpegFile,
+  pngFile,
+  utf8,
+  videoFile,
+} from "@pigy/core/test-images";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { previewsOf, visiblePreviews } from "@/lib/markup";
 import {
@@ -474,6 +482,21 @@ describe("videos", () => {
       await readFile(file(videoFile({ videoFormat: "mp4v" }), "old.mp4")),
     ).toEqual({
       refused: expect.stringMatching(/^is a video that pigy does not take: /),
+    });
+  });
+
+  it("distinguishes a large movie header from a large file", async () => {
+    const head = concat(
+      box("ftyp", utf8("isom"), be(0, 4), utf8("isom")),
+      be(8 + 17 * 1024 * 1024, 4),
+      utf8("moov"),
+    );
+    const large = new File(
+      [head as Uint8Array<ArrayBuffer>, new Uint8Array(17 * 1024 * 1024)],
+      "large.mp4",
+    );
+    expect(await readFile(large)).toEqual({
+      refused: expect.stringMatching(/header.*16 MB/),
     });
   });
 

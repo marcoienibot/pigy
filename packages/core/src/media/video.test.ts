@@ -1,4 +1,6 @@
 import { describe, expect, test } from "vitest";
+import { uuidv7 } from "../id.ts";
+import { mutators } from "../sync/mutators.ts";
 import {
   be,
   box,
@@ -85,6 +87,21 @@ async function refusal(bytes: Uint8Array | VideoBytes) {
 }
 
 describe("what a video is", () => {
+  test("a single frame in an hour gives both upload mutations a positive frame rate", async () => {
+    const file = videoFile({
+      frames: 1,
+      frameRate: 1 / 3600,
+      audioFormat: null,
+    });
+    const { facts } = await scan(file);
+    expect(facts.duration).toBe(3_600_000);
+    expect(facts.frameRate).toBe(1 / 3600);
+    const ready = { id: uuidv7(new Date()), ...facts };
+    const create = { ...ready, kind: "video", name: "still.mp4" };
+    expect(mutators["media.create"].schema.parse(create)).toEqual(create);
+    expect(mutators["media.ready"].schema.parse(ready)).toEqual(ready);
+  });
+
   test("an MP4 of a phone, with its header after the media", async () => {
     const { facts } = await scan(videoFile());
     expect(facts).toEqual({
@@ -465,7 +482,7 @@ describe("hostile files", () => {
         return out;
       },
     });
-    expect(error.code).toBe("too_large");
+    expect(error.code).toBe("header_too_large");
     expect(20 * 1024 * 1024).toBeGreaterThan(maxMovieBytes);
     // Nothing more than a window was asked for.
     expect(largest).toBeLessThanOrEqual(64 * 1024);
