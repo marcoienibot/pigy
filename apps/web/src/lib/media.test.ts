@@ -8,6 +8,7 @@ import {
 } from "@pigy/core";
 import { jpegFile, pngFile, videoFile } from "@pigy/core/test-images";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { previewsOf, visiblePreviews } from "@/lib/markup";
 import {
   attachFiles,
   contentImage,
@@ -589,6 +590,41 @@ describe("videos", () => {
       contentImagesOf(new Map([[text.id, [aVideo()]]])),
     );
     expect(alone).toMatchObject({ blocked: null, emptyParts: [] });
+  });
+
+  it("skips a pending video before counting the eight Bluesky previews", () => {
+    const draft = post();
+    const parts = Array.from({ length: 10 }, (_, position) =>
+      part(draft.id, { position, text: `https://example.test/${position}` }),
+    );
+    const { media: video } = aVideo({ status: "uploading" });
+    const attachments = selectPartImages(
+      tablesOf({
+        post: [draft],
+        post_part: parts,
+        media: [video],
+        part_media: [partMedia(parts[1]?.id ?? "", video.id)],
+      }),
+    );
+    const cards = previewsOf(
+      parts.map(({ text }) => text),
+      ["bluesky", "linkedin"],
+    );
+    const shown = visiblePreviews(
+      cards,
+      parts.map(({ id }) => imagesOf(attachments, id).length > 0),
+    );
+
+    // LinkedIn joins the parts, so even the first link loses its
+    // LinkedIn preview. Only the video part loses its Bluesky preview.
+    expect(shown[0]).toEqual([
+      { link: "https://example.test/0", networks: ["bluesky"] },
+    ]);
+    expect(shown[1]).toEqual([]);
+    expect(shown[8]).toEqual([
+      { link: "https://example.test/8", networks: ["bluesky"] },
+    ]);
+    expect(shown[9]).toEqual([]);
   });
 
   it("does not promise a video in place of a link card on LinkedIn, where the video is refused", () => {

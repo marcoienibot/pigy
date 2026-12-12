@@ -3,6 +3,7 @@ import {
   detectEntities,
   type Fetch,
   linkCardResponseSchema,
+  memoryBytes,
   mentionsResponseSchema,
   type Network,
   previewsPerMinute,
@@ -11,8 +12,9 @@ import {
   sandboxFeedSchema,
   sandboxImagePath,
   sandboxLink,
+  scanVideo,
 } from "@pigy/core";
-import { jpegFile } from "@pigy/core/test-images";
+import { jpegFile, videoFile } from "@pigy/core/test-images";
 import { webImages } from "@pigy/simulators/web";
 import { entitiesOf, feed } from "@pigy/simulators/world";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -1162,6 +1164,60 @@ describe("the picture of a link card", () => {
       });
     },
   );
+
+  it("keeps a Bluesky video and the next part’s card picture separate", async () => {
+    let uploads = 0;
+    const { test, browser, client, workspace, channel } = await withChannel(
+      "bluesky",
+      "live",
+      {
+        interceptNetwork: (next) => async (input, init) => {
+          const response = await next(input, init);
+          // Count accepted uploads only. The PDS asks for a nonce first.
+          if (
+            response.ok &&
+            urlOf(input).endsWith("com.atproto.repo.uploadBlob")
+          )
+            uploads++;
+          return response;
+        },
+      },
+    );
+    // Both links lead to the same page with a picture. Only the second
+    // part has room for a card, so even the redirect should go unread.
+    const redirect = "https://example.test/moved";
+    const draft = await writeDraft(client, workspace, redirect, link);
+    const video = await upload(browser, client, workspace, videoFile());
+    await attach(client, draft.partIds[0] ?? "", video.id, "Waves");
+    await publishTo(client, draft.postId, channel);
+    expect(await ended(client, draft.postId)).toMatchObject({ status: "sent" });
+
+    const { requests, world } = test.network;
+    expect(requests).not.toContain(`GET ${redirect}`);
+    expect(
+      requests.filter((request) => request === `GET ${webImages.image}`),
+    ).toHaveLength(1);
+    expect(uploads).toBe(1);
+    const [first, second] = feed(world, ["bluesky"]).map(({ post }) => post);
+    expect(first).toMatchObject({
+      text: redirect,
+      card: null,
+      video: { alt: "Waves", type: "video/mp4" },
+    });
+    expect(first?.images).toBeUndefined();
+    expect(second).toMatchObject({
+      text: link,
+      card: { url: link, title: "The first post" },
+    });
+    expect(second?.images).toBeUndefined();
+    expect(second?.video).toBeUndefined();
+    // Read both blobs to catch a reference to the wrong file.
+    const clip = world.blobs.get(first?.video?.blob ?? "");
+    const thumbnail = world.blobs.get(second?.card?.picture ?? "");
+    if (!clip || !thumbnail) throw new Error("Missing video or card picture");
+    expect((await scanVideo(memoryBytes(clip))).facts.duration).toBe(1000);
+    expect((await factsOf(thumbnail)).type).toBe("image/jpeg");
+  });
 
   it.each([
     [

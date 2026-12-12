@@ -22,6 +22,7 @@ import {
 } from "../app.ts";
 import { expect, type Locator, type Page, test } from "../fixtures.ts";
 import { file, png } from "../images.ts";
+import { mp4 } from "../videos.ts";
 
 // What a text has besides its words: the editor marks its links, mentions
 // and hashtags as the accounts that get it will take them, previews the
@@ -692,14 +693,14 @@ test("each network is said to show the card of the link that it leads with, and 
   await expect(first).toContainText(picture);
   // An attachment in another part replaces only LinkedIn's card.
   await page
-    .getByLabel("Image files for part 2")
+    .getByLabel("Image or video files for part 2")
     .setInputFiles(file("boats.png", png(320, 240)));
   await expect(first).toContainText("Bluesky shows this with the post.");
   await expect(first).not.toContainText("LinkedIn");
   await expect(first).toContainText(picture);
   await expect(second).toHaveCount(0);
   await page
-    .getByLabel("Image files for part 1")
+    .getByLabel("Image or video files for part 1")
     .setInputFiles(file("gulls.png", png(240, 320)));
   await expect(first).toHaveCount(0);
   await expect(page.locator("[data-image-notes]").first()).toContainText(
@@ -708,6 +709,16 @@ test("each network is said to show the card of the link that it leads with, and 
   await page.getByRole("button", { name: "Remove image 1 of part 1" }).click();
   await expect(first).toContainText(picture);
   await expect(first).not.toContainText("LinkedIn");
+
+  // The same link loses its picture offer again when a video takes
+  // the place of the card on Bluesky.
+  await page
+    .getByLabel("Image or video files for part 1")
+    .setInputFiles(file("waves.mp4", mp4(640, 360), "video/mp4"));
+  await expect(page.locator("[data-image-notes]").first()).toContainText(
+    "Bluesky shows the video and no card for the link",
+  );
+  await expect(first).toHaveCount(0);
   expect(await overflowOf(page)).toBeLessThanOrEqual(0);
 });
 
