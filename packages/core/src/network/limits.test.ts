@@ -682,6 +682,23 @@ describe("validateContent with a video", () => {
     }
   });
 
+  it("checks the width divided by height for Threads video, including tall portraits", () => {
+    for (const [width, height] of [
+      [16, 1600],
+      [1000, 100],
+    ] as const) {
+      expect(validateContent(threads, with_({ width, height }))).toEqual([]);
+    }
+    for (const [width, height] of [
+      [16, 1601],
+      [1001, 100],
+    ] as const) {
+      expect(validateContent(threads, with_({ width, height }))).toMatchObject([
+        { rule: "shape" },
+      ]);
+    }
+  });
+
   it("checks the frame rate, width and description for Threads", () => {
     expect(
       validateContent(

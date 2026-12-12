@@ -597,7 +597,7 @@ describe("videos", () => {
     ]);
     expect(ofLinkedIn?.refuses).toEqual([]);
     expect(composed(aVideo({ size: 74_999 })).choices[2]?.refuses).toEqual([
-      "The video of the post is 74999 bytes, and LinkedIn takes 75000 bytes at least.",
+      "The video of the post is 74,999 bytes, and LinkedIn takes 75,000 bytes at least.",
     ]);
     const uploading = composed(aVideo({ status: "uploading" }));
     expect(uploading.choices[0]?.refuses.join(" ")).toContain(

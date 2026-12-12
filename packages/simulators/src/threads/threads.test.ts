@@ -937,6 +937,26 @@ describe("images and videos", () => {
   });
 
   it.each([
+    [16, 1600, "FINISHED"],
+    [16, 1601, "ERROR"],
+    [1000, 100, "FINISHED"],
+    [1001, 100, "ERROR"],
+  ] as const)(
+    "checks the video aspect ratio at %i by %i",
+    async (width, height, status) => {
+      const url = "https://pigy.example/movie";
+      const sim = withWeb({
+        [url]: videoFile({ moovFirst: true, width, height }),
+      });
+      const token = await tokenFor(sim);
+      const id = String(
+        await container(sim, token, { media_type: "VIDEO", video_url: url }),
+      );
+      expect(await statusOf(sim, token, id)).toMatchObject({ status });
+    },
+  );
+
+  it.each([
     ["a trailing movie header", videoFile()],
     ["a picture edit list", videoFile({ moovFirst: true, editList: "video" })],
     ["a sound edit list", videoFile({ moovFirst: true, editList: "audio" })],

@@ -499,7 +499,7 @@ it("checks the file against LinkedIn and Threads before sending it", async () =>
   expect(await ended(client, draft.postId)).toMatchObject({ status: "error" });
   expect(targetOf(client, toLinkedIn)).toMatchObject({
     status: "error",
-    error: expect.stringContaining("LinkedIn takes 75000 bytes at least"),
+    error: expect.stringContaining("LinkedIn takes 75,000 bytes at least"),
   });
   expect(targetOf(client, toThreads)).toMatchObject({
     status: "error",

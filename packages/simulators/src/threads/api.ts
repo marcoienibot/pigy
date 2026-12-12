@@ -213,10 +213,7 @@ export const maxImageBytes = 8 * 1024 * 1024;
 /** How much longer one side of an image may be: documented, ten to one. */
 const maxAspectRatio = 10;
 
-/**
- * The longest description of an image. GUESS: Threads documents
- * `alt_text` and not how long it may be.
- */
+/** Threads publishing reference, alt_text for an image or a video. */
 export const maxAltLength = 1000;
 
 /** How many items a carousel has: documented, 20 at most. GUESS: 2 at least. */
@@ -298,7 +295,8 @@ function videoOf(
     bytes.length > 1_000_000_000 ||
     duration > 300_000 ||
     width > 1920 ||
-    Math.max(width, height) > maxAspectRatio * Math.min(width, height) ||
+    width * 100 < height ||
+    width > maxAspectRatio * height ||
     (frameRate !== null && (frameRate < 23 || frameRate > 60))
   ) {
     return { error: "The video is outside the limits of Threads." };

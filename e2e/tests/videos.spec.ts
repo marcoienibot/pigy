@@ -235,7 +235,7 @@ test("a part takes a video or images, never both, and LinkedIn refuses a short c
 
   // Both the duration and the byte count are too small for LinkedIn.
   await expect(publishPanel(page)).toContainText(
-    "LinkedIn takes 75000 bytes at least",
+    "LinkedIn takes 75,000 bytes at least",
   );
   await expect(
     publishPanel(page).getByRole("button", { name: "Publish now" }),

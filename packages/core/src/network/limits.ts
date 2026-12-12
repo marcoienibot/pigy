@@ -57,7 +57,7 @@ export const videoLimitsSchema = z.strictObject({
    * network keeps none: the editor then says that it is not sent.
    */
   maxAltLength: z.number().int().positive().nullable(),
-  /** As for an image: how much longer one side may be than the other. */
+  /** Maximum width divided by height. Threads allows taller portraits. */
   maxAspectRatio: z.number().positive().nullable(),
 });
 
@@ -190,8 +190,8 @@ const megabyte = 1024 * 1024;
  *   8 MB is what its upload took in practice. A thread is one post there,
  *   so the 20 are of all its parts together: `validateContent`.
  * - Threads: the documentation of its API has JPEG and PNG, 8 MB, a
- *   shape of ten to one at most and 20 items in a carousel. GUESS: the
- *   1000 characters of a description, which it does not document.
+ *   shape of ten to one at most and 20 items in a carousel. The
+ *   publishing reference allows 1000 characters for a description.
  */
 export const defaultMediaLimits: {
   readonly [Name in Limits["network"]]: MediaLimits;
@@ -261,7 +261,8 @@ const minute = 60 * 1000;
  *   a video but no alternative text.
  * - Threads: the documentation of its API: MOV or MP4 of a
  *   gigabyte, five minutes, H.264 or HEVC with AAC, 23 to 60 frames a
- *   second, 1920 pixels across at most and a shape of ten to one.
+ *   second, 1920 pixels across at most and a width to height ratio
+ *   from 0.01 to 10.
  */
 export const defaultVideoLimits: {
   readonly [Name in Limits["network"]]: VideoLimits;
@@ -425,7 +426,7 @@ export function videoRefusals(
   if (service === "linkedin" && video.size < linkedInMinVideoBytes) {
     refusals.push({
       rule: "bytes",
-      message: `is ${video.size} bytes, and LinkedIn takes ${linkedInMinVideoBytes} bytes at least`,
+      message: `is ${video.size.toLocaleString("en-US")} bytes, and LinkedIn takes ${linkedInMinVideoBytes.toLocaleString("en-US")} bytes at least`,
     });
   }
   if (!limits) return refusals;
@@ -486,12 +487,12 @@ export function videoRefusals(
     });
   }
   if (limits.maxAspectRatio !== null) {
-    const ratio =
-      Math.max(video.width, video.height) / Math.min(video.width, video.height);
-    if (ratio > limits.maxAspectRatio) {
+    const ratio = video.width / video.height;
+    const minRatio = service === "threads" ? 0.01 : 1 / limits.maxAspectRatio;
+    if (ratio < minRatio || ratio > limits.maxAspectRatio) {
       refusals.push({
         rule: "shape",
-        message: `is too long for its width, or too wide for its height: ${network} takes ${limits.maxAspectRatio} to 1 at most`,
+        message: `has a width to height ratio outside the range ${network} takes, from ${minRatio}:1 to ${limits.maxAspectRatio}:1`,
       });
     }
   }
