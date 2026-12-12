@@ -75,6 +75,13 @@ export const maxShareBody = maxSharedFiles * maxSharedFileBytes + 1024 * 1024;
 // The draft itself is limited to maxPartTextLength of @pigy/core.
 export const maxSharedText = 10_000;
 
+/** URLs and drafts count UTF-16 code units. Keep the last pair together. */
+export function limitSharedText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const last = text.charCodeAt(limit - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
+
 /**
  * The files of one share. `owner` and `tooLarge` are optional: a service
  * worker of a version before them writes neither.
@@ -387,7 +394,7 @@ export async function receiveShare(
   for (const name of ["title", "text", "url"]) {
     const value = form?.get(name);
     if (typeof value === "string" && value !== "")
-      query.set(name, value.slice(0, maxSharedText));
+      query.set(name, limitSharedText(value, maxSharedText));
   }
   const files = (form?.getAll(sharedFilesField) ?? []).filter(
     (value): value is File => typeof value !== "string" && value.size > 0,

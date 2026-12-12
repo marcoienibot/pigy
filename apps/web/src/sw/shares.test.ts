@@ -62,6 +62,19 @@ describe("receiveShare", () => {
     expect(store.all()).toEqual([]);
   });
 
+  it("keeps the redirect from cutting a shared emoji in half", async () => {
+    const { shareTools } = tools();
+    const prefix = "x".repeat(maxSharedText - 1);
+    const response = await receiveShare(
+      share({ text: `${prefix}🌊` }),
+      origin,
+      shareTools,
+    );
+    const query = new URL(await whereTo(response), origin).searchParams;
+    expect(query.get("text")?.slice(-2)).toBe("xx");
+    expect(query.get("text")).toHaveLength(prefix.length);
+  });
+
   it("keeps a bounded text fallback when the shared video exceeds the file limit", async () => {
     const { store, shareTools } = tools();
     const text = "t".repeat(maxPartTextLength + 1);

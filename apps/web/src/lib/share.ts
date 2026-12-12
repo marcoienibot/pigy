@@ -3,6 +3,7 @@ import {
   indexedDbShares,
   type KeptShare,
   keptShareMs,
+  limitSharedText,
   maxSharedFileBytes,
   maxSharedFiles,
   type ShareStore,
@@ -50,7 +51,7 @@ export function sharedText(shared: Shared): string {
   if (text) parts.push(text);
   if (url && !text.includes(url) && !title.includes(url)) parts.push(url);
   // No longer than a part of a post may be: the mutator would refuse it.
-  return parts.join("\n\n").slice(0, maxPartTextLength);
+  return limitSharedText(parts.join("\n\n"), maxPartTextLength);
 }
 
 /**

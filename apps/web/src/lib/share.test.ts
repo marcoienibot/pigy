@@ -48,6 +48,14 @@ it.each([
   expect(sharedText(shared)).toBe(text);
 });
 
+it("keeps whole characters when the combined title and URL reach the draft limit", () => {
+  const url = "https://a.test/";
+  const title = "x".repeat(maxPartTextLength - 3 - url.length);
+  const text = sharedText({ title, url: `${url}🌊` });
+  expect(text.endsWith(url)).toBe(true);
+  expect(text).toHaveLength(maxPartTextLength - 1);
+});
+
 it("cuts what is longer than a part of a post may be", () => {
   const text = sharedText({ text: "a".repeat(maxPartTextLength + 5) });
 

@@ -85,7 +85,12 @@ export function indexedDbFiles(userId: string): FileStore {
       try {
         await new Promise<void>((resolve, reject) => {
           tx.oncomplete = () => resolve();
-          tx.onabort = () => reject(tx.error);
+          tx.onabort = () =>
+            reject(
+              tx.error ??
+                signal?.reason ??
+                new DOMException("The transfer was aborted", "AbortError"),
+            );
           try {
             for (const [key, file] of entries) files.put(file, key);
           } catch (error) {
