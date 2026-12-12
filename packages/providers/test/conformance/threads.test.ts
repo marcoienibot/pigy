@@ -6,6 +6,7 @@ import {
   createThreadsProvider,
   type ThreadsCredentials,
 } from "../../src/threads/index.ts";
+import { memoryMedia } from "../media.ts";
 import { describeProvider, shownIn } from "./spec.ts";
 import { threadsLiveHarness } from "./threads-live.ts";
 
@@ -40,8 +41,10 @@ function simulated() {
     read: async () => {
       throw new Error("Threads takes no bytes");
     },
-    stream: async () => {
-      throw new Error("Threads takes no bytes");
+    stream: async (id, range) => {
+      if (!range || !("offset" in range))
+        throw new Error("Threads checks only the video header");
+      return memoryMedia(images).stream(id, range);
     },
     link: async (id) => {
       const bytes = images.get(id);

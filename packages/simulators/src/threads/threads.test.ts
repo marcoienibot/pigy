@@ -892,7 +892,11 @@ describe("images and videos", () => {
 
   it("fetches a video once, waits for processing and publishes its description", async () => {
     const url = "https://pigy.example/movie?signature=secret";
-    const file = videoFile({ brand: "qt  ", videoFormat: "hvc1" });
+    const file = videoFile({
+      brand: "qt  ",
+      videoFormat: "hvc1",
+      moovFirst: true,
+    });
     const sim = withWeb({ [url]: file });
     const token = await tokenFor(sim);
     sim.simulator.arm({ kind: "slow-processing", operation: "container" });
@@ -932,15 +936,36 @@ describe("images and videos", () => {
     expect(sim.world.blobs.get(video?.blob ?? "")).toEqual(file);
   });
 
+  it.each([
+    ["a trailing movie header", videoFile()],
+    ["a picture edit list", videoFile({ moovFirst: true, editList: "video" })],
+    ["a sound edit list", videoFile({ moovFirst: true, editList: "audio" })],
+  ] as const)("refuses a video with %s", async (_, bytes) => {
+    const url = "https://pigy.example/movie";
+    const sim = withWeb({ [url]: bytes });
+    const token = await tokenFor(sim);
+    const id = String(
+      await container(sim, token, { media_type: "VIDEO", video_url: url }),
+    );
+    expect(await statusOf(sim, token, id)).toMatchObject({ status: "ERROR" });
+    expect((await publishOf(sim, token, id)).status).toBe(400);
+    expect(feed(sim.world)).toEqual([]);
+  });
+
   it("refuses a video it cannot fetch or process without repeating its link", async () => {
     const sim = withWeb({
       "https://pigy.example/gone?signature=secret": 404,
       "https://pigy.example/image?signature=secret": jpegFile(32, 32),
       "https://pigy.example/fast?signature=secret": videoFile({
+        moovFirst: true,
         frameRate: 90,
       }),
-      "https://pigy.example/wide?signature=secret": videoFile({ width: 2000 }),
+      "https://pigy.example/wide?signature=secret": videoFile({
+        width: 2000,
+        moovFirst: true,
+      }),
       "https://pigy.example/codec?signature=secret": videoFile({
+        moovFirst: true,
         videoFormat: "av01",
       }),
     });

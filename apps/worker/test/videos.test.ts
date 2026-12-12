@@ -428,7 +428,7 @@ it("plays the same video in the LinkedIn and Threads feeds across a LinkedIn upl
   const client = new SyncClient();
   await client.connect(browser, workspace);
   const draft = await writeDraft(client, workspace, "A pier");
-  const file = clip({ frames: 90, frameBytes: 50_000 });
+  const file = clip({ frames: 90, frameBytes: 50_000, moovFirst: true });
   const video = await upload(browser, client, workspace, file);
   await attach(client, draft.partIds[0] ?? "", video.id, "Waves");
   const targets = await publishTo(

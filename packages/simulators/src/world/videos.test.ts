@@ -8,6 +8,8 @@ describe("videoInfo", () => {
       videoInfo(videoFile({ width: 640, height: 360, frames: 60 })),
     ).toEqual({
       type: "video/mp4",
+      moovFirst: false,
+      hasEditList: false,
       width: 640,
       height: 360,
       duration: 2000,

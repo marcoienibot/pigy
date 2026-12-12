@@ -1,7 +1,7 @@
 /**
  * Video files for the tests of videos, made here: the tests import no code
  * of the application. Each is an MP4 laid out as a phone writes one, the
- * movie header after the media data, with H.264 for its picture and no
+ * movie header before the media data, with H.264 for its picture and no
  * sound. Its frames hold no picture, so a browser does not play it: what
  * pigy does with a video is read from its boxes, which these have.
  */
@@ -76,68 +76,69 @@ export function mp4(
     be(0xffff, 2),
     box("avcC", be(1, 4)),
   );
-  const trak = box(
-    "trak",
-    fullBox(
-      "tkhd",
-      3,
-      created,
-      created,
-      be(1, 4),
-      be(0, 4),
-      be(frames * 1000, 4),
-      be(0, 8),
-      be(0, 8),
-      identity,
-      be(width * 0x10000, 4),
-      be(height * 0x10000, 4),
-    ),
+  const track = (headerSize: number) =>
     box(
-      "mdia",
+      "trak",
       fullBox(
-        "mdhd",
-        0,
+        "tkhd",
+        3,
         created,
         created,
-        be(rate * 1000, 4),
-        be(frames * 1000, 4),
-        be(0x55c4, 2),
-        be(0, 2),
-      ),
-      fullBox(
-        "hdlr",
-        0,
+        be(1, 4),
         be(0, 4),
-        Buffer.from("vide", "latin1"),
-        be(0, 12),
-        Buffer.from("e2e\0", "latin1"),
+        be(frames * 1000, 4),
+        be(0, 8),
+        be(0, 8),
+        identity,
+        be(width * 0x10000, 4),
+        be(height * 0x10000, 4),
       ),
       box(
-        "minf",
-        fullBox("vmhd", 1, be(0, 8)),
-        box("dinf", fullBox("dref", 0, be(1, 4), fullBox("url ", 1))),
+        "mdia",
+        fullBox(
+          "mdhd",
+          0,
+          created,
+          created,
+          be(rate * 1000, 4),
+          be(frames * 1000, 4),
+          be(0x55c4, 2),
+          be(0, 2),
+        ),
+        fullBox(
+          "hdlr",
+          0,
+          be(0, 4),
+          Buffer.from("vide", "latin1"),
+          be(0, 12),
+          Buffer.from("e2e\0", "latin1"),
+        ),
         box(
-          "stbl",
-          fullBox("stsd", 0, be(1, 4), avc1),
-          fullBox("stts", 0, be(1, 4), be(frames, 4), be(1000, 4)),
-          fullBox("stsc", 0, be(1, 4), be(1, 4), be(1, 4), be(1, 4)),
-          fullBox(
-            "stsz",
-            0,
-            be(0, 4),
-            be(frames, 4),
-            ...samples.map((sample) => be(sample.length, 4)),
-          ),
-          fullBox(
-            "stco",
-            0,
-            be(frames, 4),
-            ...offsets.map((offset) => be(offset, 4)),
+          "minf",
+          fullBox("vmhd", 1, be(0, 8)),
+          box("dinf", fullBox("dref", 0, be(1, 4), fullBox("url ", 1))),
+          box(
+            "stbl",
+            fullBox("stsd", 0, be(1, 4), avc1),
+            fullBox("stts", 0, be(1, 4), be(frames, 4), be(1000, 4)),
+            fullBox("stsc", 0, be(1, 4), be(1, 4), be(1, 4), be(1, 4)),
+            fullBox(
+              "stsz",
+              0,
+              be(0, 4),
+              be(frames, 4),
+              ...samples.map((sample) => be(sample.length, 4)),
+            ),
+            fullBox(
+              "stco",
+              0,
+              be(frames, 4),
+              ...offsets.map((offset) => be(offset + headerSize, 4)),
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
   const mvhd = fullBox(
     "mvhd",
     0,
@@ -152,5 +153,7 @@ export function mp4(
     be(0, 24),
     be(2, 4),
   );
-  return Buffer.concat([ftyp, mdat, box("moov", mvhd, trak)]);
+  // Fast start for Threads. The offsets count the movie header too.
+  const movie = (size: number) => box("moov", mvhd, track(size));
+  return Buffer.concat([ftyp, movie(movie(0).length), mdat]);
 }

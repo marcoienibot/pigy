@@ -16,6 +16,8 @@ export type SimVideoType = "video/mp4" | "video/quicktime";
 /** What a network finds in the bytes of a video. */
 export type SimVideoInfo = {
   type: SimVideoType;
+  moovFirst: boolean;
+  hasEditList: boolean;
   /** As it is shown: the sides of a picture that is turned a quarter are swapped. */
   width: number;
   height: number;
@@ -97,13 +99,20 @@ function readVideo(bytes: Uint8Array): SimVideoInfo | null {
     : view.getUint32(mvhd.body + 16);
   let seconds = timescale > 0 ? length / timescale : 0;
 
-  let picture: Omit<SimVideoInfo, "type" | "duration" | "audioFormat"> | null =
-    null;
+  let picture: Pick<
+    SimVideoInfo,
+    "width" | "height" | "frameRate" | "videoFormat"
+  > | null = null;
   let audioFormat: string | null = null;
+  let hasEditList = false;
   for (const trak of boxes(bytes, moov.body, moov.end) ?? []) {
     if (trak.type !== "trak") continue;
-    const tkhd = child(bytes, trak, "tkhd");
-    const mdia = child(bytes, trak, "mdia");
+    const children = boxes(bytes, trak.body, trak.end) ?? [];
+    for (const box of children) {
+      if (box.type === "edts" && child(bytes, box, "elst")) hasEditList = true;
+    }
+    const tkhd = children.find(({ type }) => type === "tkhd");
+    const mdia = children.find(({ type }) => type === "mdia");
     const hdlr = child(bytes, mdia, "hdlr");
     const mdhd = child(bytes, mdia, "mdhd");
     const stbl = child(bytes, child(bytes, mdia, "minf"), "stbl");
@@ -152,6 +161,9 @@ function readVideo(bytes: Uint8Array): SimVideoInfo | null {
   }
   return {
     type: brand === "qt  " ? "video/quicktime" : "video/mp4",
+    moovFirst:
+      moov.start < (top.find(({ type }) => type === "mdat")?.start ?? 0),
+    hasEditList,
     ...picture,
     duration,
     audioFormat,

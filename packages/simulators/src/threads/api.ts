@@ -286,7 +286,8 @@ function videoOf(
 ): SimVideo | { error: string } {
   const info = videoInfo(bytes);
   if (
-    !info ||
+    !info?.moovFirst ||
+    info.hasEditList ||
     !["avc1", "avc3", "hvc1", "hev1"].includes(info.videoFormat) ||
     (info.audioFormat !== null && info.audioFormat !== "mp4a")
   ) {

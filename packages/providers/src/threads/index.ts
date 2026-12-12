@@ -4,7 +4,10 @@ import {
   type ContentVideo,
   type Fetch,
   type Limits,
+  scanVideo,
   threadsMaxCharacters,
+  VideoRefused,
+  type VideoScan,
 } from "@pigy/core";
 import { z } from "zod";
 import { forGood, ProviderError, quotable, understanding } from "../errors.ts";
@@ -116,6 +119,8 @@ const stateSchema = z.strictObject({
    * from before pigy posted images.
    */
   items: z.array(idSchema).optional(),
+  /** This part already got a fresh set of links after a processing error. */
+  replaced: z.boolean().optional(),
   /** How often in a row the container was found not to be ready. */
   polls: z.number().int().nonnegative(),
   /**
@@ -164,7 +169,7 @@ const mediaSchema = z.object({
   media_type: z.string().optional(),
   is_quote_post: z.boolean().optional(),
   poll_attachment: z.unknown().optional(),
-  alt_text: z.string().optional(),
+  alt_text: z.string().nullish(),
   children: z
     .object({
       data: z.array(
@@ -347,8 +352,13 @@ const shaped = (
   if (media.is_quote_post === true || media.poll_attachment != null) {
     return false;
   }
+  // An omitted description still leaves a possible match. Only a
+  // different description rules one out. `find` settles missing ones.
   if (video)
-    return media.media_type === "VIDEO" && (media.alt_text ?? "") === video.alt;
+    return (
+      media.media_type === "VIDEO" &&
+      (media.alt_text == null || media.alt_text === video.alt)
+    );
   const [one] = images;
   if (!one) return media.media_type === "TEXT_POST";
   if (images.length === 1) {
@@ -365,6 +375,47 @@ const shaped = (
     )
   );
 };
+
+/**
+ * Meta requires the movie header before the media and no edit lists.
+ * The layout is not in the media row. Read the clean copy in the same
+ * bounded windows as at intake. Moving boxes or dropping edits here
+ * could change what the person sees or hears.
+ */
+async function checkVideo(media: MediaSource, video: ContentVideo) {
+  let scan: VideoScan;
+  try {
+    scan = await scanVideo({
+      size: video.size,
+      async read(offset, length) {
+        const { body, size } = await media.stream(video.id, { offset, length });
+        if (size !== length) {
+          await body.cancel();
+          throw new ProviderError(
+            "fail",
+            "pigy could not read the video for Threads.",
+          );
+        }
+        return new Uint8Array(await new Response(body).arrayBuffer());
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof VideoRefused)) throw error;
+    throw new ProviderError(
+      "fail",
+      "pigy could not read the video for Threads. Export it again and attach the new file.",
+    );
+  }
+  if (!scan.moovFirst || scan.hasEditList) {
+    const problem = scan.hasEditList
+      ? "This video has an edit list."
+      : "This video has its movie header at the end.";
+    throw new ProviderError(
+      "fail",
+      `${problem} For Threads, export the video with fast start (the movie header at the front) and no edit lists, then attach the new file.`,
+    );
+  }
+}
 
 /**
  * What Threads says without the signed link. A container of an image
@@ -865,7 +916,7 @@ export function createThreadsProvider({
       const attached = !!video || images.length > 0;
       const before = parts[index - 1];
 
-      /** Where the images are read from: at a link, for Threads to fetch. */
+      /** The clean files and the links that Threads fetches them at. */
       const source = (): MediaSource => {
         if (!media) {
           throw new ProviderError(
@@ -917,8 +968,10 @@ export function createThreadsProvider({
         if (!single) {
           id = await make({ media_type: "TEXT", text, ...reply });
         } else if (video || images.length === 1) {
+          const files = source();
+          if (video) await checkVideo(files, video);
           // A link is made for this one request and is never recorded.
-          const link = await source().link(single.id);
+          const link = await files.link(single.id);
           id = await make(
             {
               ...(video
@@ -942,7 +995,13 @@ export function createThreadsProvider({
           parts,
           done: false,
           waitSeconds: 0,
-          state: { container: id, after, polls: 0, looks: 0 } satisfies State,
+          state: {
+            container: id,
+            after,
+            polls: 0,
+            looks: 0,
+            ...(state?.replaced && { replaced: true }),
+          } satisfies State,
         };
       };
 
@@ -988,6 +1047,24 @@ export function createThreadsProvider({
           `Threads could not prepare the post${quoted ? `: ${quoted}` : "."}`,
         );
       };
+
+      /** Start the part over, keeping where the delivery began. */
+      const restart = (
+        after: State["after"],
+        replaced = state?.replaced,
+      ): PublishProgress => ({
+        parts,
+        done: false,
+        waitSeconds: 0,
+        state: {
+          container: null,
+          ...(images.length >= 2 && { items: [] }),
+          after,
+          polls: 0,
+          looks: 0,
+          ...(replaced && { replaced }),
+        } satisfies State,
+      });
 
       /** The progress with the part in it. */
       const published = (part: PublishedPart): PublishProgress => {
@@ -1079,6 +1156,7 @@ export function createThreadsProvider({
             state: {
               container: null,
               items: [...items, await item(next)],
+              ...(state?.replaced && { replaced: true }),
               after,
               polls: 0,
               looks: 0,
@@ -1098,19 +1176,10 @@ export function createThreadsProvider({
           // Expired, or no longer known: the items are made anew. No
           // post was made of them, so the part begins anew.
           if (status === "EXPIRED" || status === "GONE") {
-            return {
-              parts,
-              done: false,
-              waitSeconds: 0,
-              state: {
-                container: null,
-                items: [],
-                after,
-                polls: 0,
-                looks: 0,
-              } satisfies State,
-            };
+            return restart(after);
           }
+          if (status === "ERROR" && !state?.replaced)
+            return restart(after, true);
           throw unprepared(error_message);
         }
         if (!ready) {
@@ -1128,6 +1197,7 @@ export function createThreadsProvider({
             state: {
               container: null,
               items,
+              ...(state?.replaced && { replaced: true }),
               after,
               polls: polls + 1,
               looks: 0,
@@ -1138,6 +1208,22 @@ export function createThreadsProvider({
       }
       const container = state.container;
       const part = content.parts.length > 1 ? `part ${index + 1}` : "the post";
+
+      /** An unreadable reply still might be ours, even if the lookup failed. */
+      const videoDescription = async (id: string) => {
+        try {
+          const answer = await call(`/${version}/${id}`, {
+            token,
+            params: { fields: "id,media_type,alt_text" },
+          });
+          const detail = understood(mediaSchema, answer, "Threads");
+          if (detail.id === id && detail.media_type === "VIDEO")
+            return detail.alt_text;
+        } catch (error) {
+          if (!(error instanceof ProviderError)) throw error;
+        }
+        return null;
+      };
 
       /**
        * The posts that read like the part, oldest last, among what the
@@ -1152,7 +1238,7 @@ export function createThreadsProvider({
        */
       const find = async (): Promise<readonly PublishedPart[] | "unknown"> => {
         const fields = `id,text,permalink,timestamp,is_reply_owned_by_me,${
-          video
+          video && !before
             ? `${plainFields},alt_text`
             : images.length > 0
               ? imageFields
@@ -1183,24 +1269,42 @@ export function createThreadsProvider({
               },
             );
         if (listedPosts === undefined || unreadable) return "unknown";
-        const candidates = listedPosts.filter(
-          (media) =>
-            // A post of images says no text where it has none.
-            (media.text ?? "").trim() === text.trim() &&
-            shaped(media, images, video) &&
-            // A post of the second in which the delivery began that was
-            // there before it: the times of Threads do not tell it from
-            // one that came after.
-            !since?.ids?.includes(media.id) &&
-            (!before || media.is_reply_owned_by_me === true),
-        );
-        // That second had more posts than the step noted, and one of it
-        // reads like the part: from before the delivery, or its own.
-        if (
-          since?.ids === null &&
-          candidates.some(({ timestamp }) => timeOf(timestamp) === sinceTime)
-        ) {
-          return "unknown";
+        const candidates: Media[] = [];
+        for (const media of listedPosts) {
+          // A post of media can omit its text. Skip posts we already
+          // saw in the second in which the delivery began.
+          if (
+            (media.text ?? "").trim() !== text.trim() ||
+            !shaped(media, images, video) ||
+            since?.ids?.includes(media.id)
+          )
+            continue;
+          if (before && media.is_reply_owned_by_me !== true) {
+            // A possible video reply without an owner must neither be
+            // claimed as ours nor ruled out as somebody else's.
+            if (video && media.is_reply_owned_by_me === undefined)
+              return "unknown";
+            continue;
+          }
+          // We could not note every post of that second.
+          if (since?.ids === null && timeOf(media.timestamp) === sinceTime)
+            return "unknown";
+          candidates.push(media);
+        }
+        // Meta lists no alt_text field for replies. Read at most one
+        // individual video, only when it is the sole plausible reply.
+        // A missing description can never justify another publication.
+        if (video && candidates.some((media) => media.alt_text == null)) {
+          const [candidate] = candidates;
+          if (before && candidate && candidates.length === 1) {
+            const alt = await videoDescription(candidate.id);
+            if (alt != null)
+              return alt === video.alt ? [partOf(candidate)] : [];
+          }
+          throw new ProviderError(
+            "uncertain",
+            `Threads has a video with the words of ${part}. pigy could not read its description and will not post it again. Look at the account.`,
+          );
         }
         return candidates.map(partOf);
       };
@@ -1333,29 +1437,25 @@ export function createThreadsProvider({
        * post. Where that cannot be told, a new container would be a
        * second post if the first one is there.
        */
-      const mayBePublished = async (): Promise<PublishProgress> => {
+      const mayBePublished = async (
+        processingFailed = false,
+      ): Promise<PublishProgress> => {
         const found = await find();
         if (found === "unknown") throw cannotTell();
         const own = which(found, false);
         if (own === "ambiguous") throw lookalike(false);
         if (own) return published(own);
-        // The items of a carousel have expired with it, or are gone: they
-        // are made anew first.
-        if (images.length >= 2) {
-          return {
-            parts,
-            done: false,
-            waitSeconds: 0,
-            state: {
-              container: null,
-              items: [],
-              after: state.after,
-              polls: 0,
-              looks: 0,
-            } satisfies State,
-          };
-        }
+        // ERROR can come after a refused publish in this very step.
+        // Record the one retry before making another write.
+        if (processingFailed) return restart(state.after, true);
+        if (images.length >= 2) return restart(state.after);
         return contain(state.after);
+      };
+
+      /** Give failed media one fresh link after ruling out a lost publish. */
+      const processingError = (message: string | undefined) => {
+        if (!attached || state.replaced) throw unprepared(message);
+        return mayBePublished(true);
       };
 
       /** Waits for a container that Threads is still preparing. */
@@ -1375,6 +1475,7 @@ export function createThreadsProvider({
             after: state.after,
             polls: state.polls + 1,
             looks: state.looks,
+            ...(state.replaced && { replaced: true }),
           } satisfies State,
         };
       };
@@ -1382,6 +1483,9 @@ export function createThreadsProvider({
       /** What Threads says of the container of the part. */
       const statusNow = () => statusOf(container);
 
+      // Even if Threads later forgets a container, a previous look
+      // already established that it was published.
+      if (state.looks > 0) return wasPublished();
       const status = await statusNow();
       switch (status.status) {
         case "FINISHED": {
@@ -1406,6 +1510,8 @@ export function createThreadsProvider({
             const after = await statusNow();
             if (after.status === "PUBLISHED") return wasPublished();
             if (after.status === "IN_PROGRESS") return waiting();
+            if (after.status === "ERROR")
+              return processingError(after.error_message);
             throw refusal;
           }
           const { id } = understood(createdSchema, answer.json, "Threads");
@@ -1438,6 +1544,8 @@ export function createThreadsProvider({
         case "EXPIRED":
         case "GONE":
           return mayBePublished();
+        case "ERROR":
+          return processingError(status.error_message);
         default:
           throw unprepared(status.error_message);
       }

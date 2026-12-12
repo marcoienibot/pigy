@@ -277,6 +277,9 @@ type Blank = { from: number; to: number };
 /** What `scanVideo` found, with what `cleanVideo` changes of the file. */
 export type VideoScan = {
   facts: VideoFacts;
+  /** Layout of the copy, checked at publication and never saved in a media row. */
+  moovFirst: boolean;
+  hasEditList: boolean;
   /** @internal The changes of the copy, in the order of the file. */
   readonly plan: { edits: readonly Edit[]; blanks: readonly Blank[] };
 };
@@ -437,6 +440,7 @@ type Track = {
   /** What its own boxes change in the copy, if it is kept. */
   plan: Plan;
   handler: string;
+  hasEditList: boolean;
   enabled: boolean;
   /** As the track header says, in pixels, before it is turned. */
   width: number;
@@ -484,6 +488,7 @@ function readTrack(
     box: trak,
     plan,
     handler: "",
+    hasEditList: false,
     enabled: false,
     width: 0,
     height: 0,
@@ -597,6 +602,8 @@ function readTrack(
           box.end,
           counter,
         )) {
+          if (box.type === "edts" && child.type === "elst")
+            track.hasEditList = true;
           if (!keep.includes(child.type)) leaveOut(plan, child);
         }
         break;
@@ -1116,6 +1123,8 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
   if (video.quarterTurned) [width, height] = [height, width];
 
   return {
+    moovFirst: movie.end <= (media[0]?.from ?? 0),
+    hasEditList: video.hasEditList || audio?.hasEditList === true,
     facts: {
       type,
       width,

@@ -494,6 +494,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
     async function videoOf(alt: string, silent = false): Promise<TestVideo> {
       const number = ++videoCount;
       const bytes = videoFile({
+        moovFirst: true,
         width: 320 + number * 16,
         height: 240,
         frames: 90,

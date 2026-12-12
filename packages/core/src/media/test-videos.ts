@@ -79,6 +79,8 @@ export type VideoFileOptions = {
   rotation?: 0 | 90 | 180 | 270;
   /** Where the movie header is: after the media data, as phones write it. */
   moovFirst?: boolean;
+  /** One edit that plays the whole track, in edts/elst. */
+  editList?: "video" | "audio";
   /**
    * A place, as a phone writes it, in ISO 6709: into `udta/©xyz` of the
    * movie and of the track of the picture, and into `meta` of the movie.
@@ -300,6 +302,7 @@ export function videoFile(options: VideoFileOptions = {}): Uint8Array {
     audioFormat = "mp4a",
     rotation = 0,
     moovFirst = false,
+    editList,
     location,
     xmp,
     metadataTrack,
@@ -341,6 +344,18 @@ export function videoFile(options: VideoFileOptions = {}): Uint8Array {
     ...metadataSamples,
   );
   const mdatHeader = largeSizes ? 16 : 8;
+  const edits = box(
+    "edts",
+    fullBox(
+      "elst",
+      0,
+      0,
+      be(1, 4),
+      be(Math.round((frames / frameRate) * 1000), 4),
+      be(0, 4),
+      be(0x10000, 4),
+    ),
+  );
 
   const moovOf = (mediaStart: number) => {
     let at = mediaStart + hiddenBytes.length;
@@ -380,7 +395,10 @@ export function videoFile(options: VideoFileOptions = {}): Uint8Array {
         height,
         rotation,
         wide: largeSizes,
-        extra: location ? [udta] : [],
+        extra: [
+          ...(editList === "video" ? [edits] : []),
+          ...(location ? [udta] : []),
+        ],
       }),
     ];
     if (audioFormat !== null) {
@@ -394,6 +412,7 @@ export function videoFile(options: VideoFileOptions = {}): Uint8Array {
           delta: Math.round((48000 * frames) / frameRate / audioSamples.length),
           created,
           wide: largeSizes,
+          extra: editList === "audio" ? [edits] : [],
         }),
       );
     }

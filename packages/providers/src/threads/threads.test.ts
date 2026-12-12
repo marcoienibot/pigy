@@ -18,6 +18,7 @@ import {
   type SimToken,
 } from "@pigy/simulators/world";
 import { describe, expect, it } from "vitest";
+import { memoryMedia } from "../../test/media.ts";
 import { ProviderError } from "../errors.ts";
 import type { MediaSource, PublishProgress } from "../provider.ts";
 import { createThreadsProvider, type ThreadsCredentials } from "./index.ts";
@@ -1136,12 +1137,17 @@ describe("images and videos", () => {
       images.push(image);
       bytesOf.set(image.id, bytes);
     }
+    const files = memoryMedia(bytesOf);
+    const ranges: { offset: number; length: number }[] = [];
     const media: MediaSource = {
       read: async () => {
         throw new Error("Threads takes no bytes");
       },
-      stream: async () => {
-        throw new Error("Threads takes no bytes");
+      stream: async (id, range) => {
+        if (!range || !("offset" in range))
+          throw new Error("A video must be checked in ranges");
+        ranges.push(range);
+        return files.stream(id, range);
       },
       // A link of the form of pigy's: a time at which it ends and a
       // signature of 256 bits.
@@ -1184,6 +1190,7 @@ describe("images and videos", () => {
       fetched,
       images,
       bytesOf,
+      ranges,
       media,
       imageStep,
       all,
@@ -1218,22 +1225,162 @@ describe("images and videos", () => {
     ]);
   });
 
-  async function withVideo() {
+  async function withVideo(
+    bytes = videoFile({ moovFirst: true }),
+    reply = false,
+  ) {
     const test = await withImages();
-    const bytes = videoFile();
     test.bytesOf.set("movie", bytes);
     const { facts } = await scanVideo(memoryBytes(bytes));
     const video = { id: "movie", alt: "Waves", ...facts };
+    const parts: PostContent["parts"] = [
+      ...(reply ? [{ text: "First" }] : []),
+      { text: "Images", video },
+    ];
     const videoStep = (progress: PublishProgress | null) =>
       test.provider.publishStep({
         credentials: test.credentials,
-        content: { parts: [{ text: "Images", video }] },
+        content: { parts },
         key: "video",
         progress,
         media: test.media,
       });
     return { ...test, videoStep };
   }
+
+  it.each([
+    ["a trailing movie header", videoFile(), "fast start"],
+    [
+      "an edit on the picture",
+      videoFile({ moovFirst: true, editList: "video" }),
+      "edit list",
+    ],
+    [
+      "an edit on the sound",
+      videoFile({ moovFirst: true, editList: "audio" }),
+      "edit list",
+    ],
+  ] as const)(
+    "refuses %s before handing a link to Threads",
+    async (_, file, reason) => {
+      const test = await withVideo(file);
+      const refused = await failure(() => test.videoStep(null));
+      expect(refused.kind).toBe("fail");
+      expect(refused.message).toContain(reason);
+      expect(test.links).toEqual([]);
+      expect(test.requests.filter(contains)).toHaveLength(0);
+    },
+  );
+
+  it("checks the movie header in bounded reads only when making the container", async () => {
+    const test = await withVideo(
+      videoFile({ moovFirst: true, frameBytes: 100_000 }),
+    );
+    const made = await test.videoStep(null);
+    const checked = test.ranges.slice();
+    expect(checked.length).toBeGreaterThan(0);
+    expect(checked.reduce((sum, range) => sum + range.length, 0)).toBeLessThan(
+      128 * 1024,
+    );
+    expect((await test.videoStep(made)).done).toBe(true);
+    expect(test.ranges).toEqual(checked);
+  });
+
+  it("replaces a failed video container once, keeping the start of the delivery", async () => {
+    const test = await withVideo();
+    await postByHand(test, test.credentials, "Already there");
+    test.hooks.unreachable = true;
+    const made = await test.videoStep(null);
+    test.hooks.unreachable = false;
+    test.world.advance(60_000);
+    const restart = await test.videoStep(made);
+    const replacement = await test.videoStep(restart);
+    expect(test.requests.filter(publishes)).toHaveLength(0);
+    expect(new Set(test.links).size).toBe(2);
+    expect(test.fetched).toEqual(test.links);
+    expect(replacement.state).toMatchObject({
+      after: (made.state as { after: unknown }).after,
+    });
+    expect(JSON.stringify(replacement)).not.toContain("signature=");
+    expect((await test.videoStep(replacement)).done).toBe(true);
+    expect(published(test)).toEqual(["Already there", "Images"]);
+    expect(test.requests.filter(publishes)).toHaveLength(1);
+  });
+
+  it("handles a processing error reported after a refused publish without making two writes in one step", async () => {
+    const test = await withVideo();
+    const made = await test.videoStep(null);
+    let refused = false;
+    test.hooks.intercept = (request) => {
+      if (publishes(request)) {
+        refused = true;
+        return Response.json({ error: { code: 100 } }, { status: 400 });
+      }
+      if (refused && request.url.includes("fields=status")) {
+        return Response.json({ status: "ERROR" });
+      }
+    };
+    const restart = await test.videoStep(made);
+    expect(test.requests.filter(contains)).toHaveLength(1);
+    delete test.hooks.intercept;
+    const replacement = await test.videoStep(restart);
+    expect(test.requests.filter(contains)).toHaveLength(2);
+    expect((await test.videoStep(replacement)).done).toBe(true);
+    expect(published(test)).toEqual(["Images"]);
+  });
+
+  it("stops after the second processing error even across waits and saved progress", async () => {
+    const test = await withVideo();
+    test.hooks.unreachable = true;
+    const made = await test.videoStep(null);
+    test.simulator.arm({ kind: "slow-processing", operation: "container" });
+    const restart = await test.videoStep(made);
+    const next = await test.videoStep(restart);
+    const waiting = await test.videoStep(next);
+    expect(waiting.waitSeconds).toBe(2);
+    test.world.advance(slowProcessingMs);
+    await expect(
+      test.videoStep(JSON.parse(JSON.stringify(waiting))),
+    ).rejects.toMatchObject({
+      kind: "fail",
+      message: expect.stringContaining("could not prepare"),
+    });
+    expect(test.links).toHaveLength(2);
+    expect(test.requests.filter(publishes)).toHaveLength(0);
+  });
+
+  it("keeps the video container for the workflow retry after fifteen waits", async () => {
+    const test = await withVideo();
+    test.simulator.arm({ kind: "slow-processing", operation: "container" });
+    let progress = await test.videoStep(null);
+    // Keep the clock still until the workflow tries the last step again.
+    for (const seconds of [2, 5, 10, 30, ...Array(11).fill(60)]) {
+      progress = await test.videoStep(progress);
+      expect(progress.waitSeconds).toBe(seconds);
+    }
+    await expect(test.videoStep(progress)).rejects.toMatchObject({
+      kind: "retry",
+    });
+    expect(test.requests.filter(publishes)).toHaveLength(0);
+    test.world.advance(slowProcessingMs);
+    expect((await test.videoStep(progress)).done).toBe(true);
+    expect(test.requests.filter(contains)).toHaveLength(1);
+    expect(test.requests.filter(publishes)).toHaveLength(1);
+  });
+
+  it("replaces an image and the items of a carousel that Threads could not fetch", async () => {
+    const test = await withImages("Pier", "Beach");
+    test.hooks.unreachable = true;
+    const first = await test.imageStep(null);
+    test.hooks.unreachable = false;
+    await test.all(first);
+    expect(new Set(test.links).size).toBe(4);
+    expect(test.requests.filter(publishes)).toHaveLength(1);
+    expect(feed(test.world)[0]?.post.images?.map(({ alt }) => alt)).toEqual([
+      "Pier",
+      "Beach",
+    ]);
+  });
 
   it("discards a transport error that echoes the signed video form", async () => {
     const test = await withVideo();
@@ -1296,6 +1443,147 @@ describe("images and videos", () => {
     expect(JSON.stringify([made, replacement, sent])).not.toContain(
       "signature=",
     );
+  });
+
+  it.each(["PUBLISHED", "EXPIRED", "GONE", "ERROR"])(
+    "does not repost a video with an omitted description when its container is %s",
+    async (status) => {
+      const test = await withVideo();
+      const made = await test.videoStep(null);
+      test.simulator.arm({ kind: "lost-response", operation: "publish" });
+      await expect(test.videoStep(made)).rejects.toMatchObject({
+        kind: "retry",
+      });
+      const own = feed(test.world)[0]?.post;
+      test.hooks.intercept = (request) => {
+        if (request.url.includes("fields=status"))
+          return status === "GONE"
+            ? Response.json(
+                { error: { code: 100, error_subcode: 33 } },
+                { status: 400 },
+              )
+            : Response.json({ status });
+        if (
+          request.method === "GET" &&
+          new URL(request.url).pathname.endsWith("/me/threads")
+        ) {
+          return Response.json({
+            data: [{ id: own?.id, text: own?.text, media_type: "VIDEO" }],
+          });
+        }
+      };
+      await expect(test.videoStep(made)).rejects.toMatchObject({
+        kind: "uncertain",
+      });
+      expect(test.requests.filter(contains)).toHaveLength(1);
+      expect(test.requests.filter(publishes)).toHaveLength(1);
+    },
+  );
+
+  it("reads a video reply by ID when the replies list cannot say what it shows", async () => {
+    const test = await withVideo(undefined, true);
+    const first = await test.videoStep(await test.videoStep(null));
+    const made = await test.videoStep(first);
+    test.simulator.arm({ kind: "lost-response", operation: "publish" });
+    await expect(test.videoStep(made)).rejects.toMatchObject({ kind: "retry" });
+    const reply = feed(test.world)[1]?.post;
+    const look = await test.videoStep(made);
+    test.world.advance(10_000);
+    expect(await test.videoStep(look)).toMatchObject({
+      done: true,
+      parts: [{ id: first.parts[0]?.id }, { id: reply?.id }],
+    });
+    const lists = test.requests.filter((r) =>
+      new URL(r.url).pathname.endsWith("/replies"),
+    );
+    expect(lists.length).toBeGreaterThan(0);
+    for (const list of lists) expect(list.url).not.toContain("alt_text");
+    expect(
+      test.requests.filter(
+        (r) =>
+          new URL(r.url).pathname.endsWith(`/${reply?.id}`) &&
+          r.url.includes("alt_text"),
+      ),
+    ).toHaveLength(2);
+    expect(test.requests.filter(publishes)).toHaveLength(2);
+  });
+
+  it.each(["missing description", "unknown owner", "lost lookup"])(
+    "stops on an inconclusive video reply after expiry (%s)",
+    async (reason) => {
+      const test = await withVideo(undefined, true);
+      const first = await test.videoStep(await test.videoStep(null));
+      const made = await test.videoStep(first);
+      test.simulator.arm({ kind: "lost-response", operation: "publish" });
+      await expect(test.videoStep(made)).rejects.toMatchObject({
+        kind: "retry",
+      });
+      const reply = feed(test.world)[1]?.post;
+      test.hooks.intercept = (request) => {
+        const { pathname } = new URL(request.url);
+        if (request.url.includes("fields=status"))
+          return Response.json({ status: "EXPIRED" });
+        if (pathname.endsWith("/replies"))
+          return Response.json({
+            data: [
+              {
+                id: reply?.id,
+                text: "Images",
+                media_type: "VIDEO",
+                is_reply_owned_by_me:
+                  reason === "unknown owner" ? undefined : true,
+              },
+            ],
+          });
+        if (pathname.endsWith(`/${reply?.id}`)) {
+          if (reason === "lost lookup") throw new TypeError("Connection lost");
+          return Response.json({ id: reply?.id, media_type: "VIDEO" });
+        }
+      };
+      await expect(test.videoStep(made)).rejects.toMatchObject({
+        kind: "uncertain",
+      });
+      expect(test.requests.filter(contains)).toHaveLength(2);
+      expect(test.requests.filter(publishes)).toHaveLength(2);
+    },
+  );
+
+  it("makes a new container when only an explicitly different description is listed after expiry", async () => {
+    const test = await withVideo();
+    const made = await test.videoStep(null);
+    test.world.advance(day);
+    test.hooks.intercept = (request) =>
+      request.method === "GET" &&
+      new URL(request.url).pathname.endsWith("/me/threads")
+        ? Response.json({
+            data: [
+              {
+                id: "123",
+                text: "Images",
+                media_type: "VIDEO",
+                alt_text: "Boats",
+              },
+            ],
+          })
+        : undefined;
+    expect((await test.videoStep(made)).done).toBe(false);
+    expect(test.requests.filter(contains)).toHaveLength(2);
+    expect(test.requests.filter(publishes)).toHaveLength(0);
+  });
+
+  it("never replaces a container already seen published even if its status later changes to ERROR", async () => {
+    const test = await withVideo();
+    const made = await test.videoStep(null);
+    test.simulator.arm({ kind: "lost-response", operation: "publish" });
+    await expect(test.videoStep(made)).rejects.toMatchObject({ kind: "retry" });
+    const look = await test.videoStep(made);
+    test.hooks.intercept = (request) =>
+      request.url.includes("fields=status")
+        ? Response.json({ status: "ERROR" })
+        : undefined;
+    expect((await test.videoStep(look)).done).toBe(true);
+    expect(test.requests.filter(contains)).toHaveLength(1);
+    expect(test.requests.filter(publishes)).toHaveLength(1);
   });
 
   it("makes a carousel of a part with several images: an item in a step each, then the carousel of them", async () => {
@@ -1382,6 +1670,7 @@ describe("images and videos", () => {
     const error = await failure(() => test.all());
     expect(error.kind).toBe("fail");
     expect(error.message).toContain("Threads could not prepare the post");
+    expect(test.links).toHaveLength(2);
     for (const link of test.links) {
       expect(error.message).not.toContain(link);
     }

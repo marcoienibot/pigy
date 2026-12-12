@@ -593,7 +593,7 @@ describe("publishing to Threads", () => {
       browser,
       client,
       workspace,
-      videoFile({ brand: "qt  ", location: gpsText }),
+      videoFile({ brand: "qt  ", location: gpsText, moovFirst: true }),
     );
     await attach(client, draft.partIds[0] ?? "", media.id, "Waves");
     await arm(context, "live", "slow-processing", "container");
@@ -628,6 +628,31 @@ describe("publishing to Threads", () => {
     );
   });
 
+  it.each([
+    ["fast start", videoFile()],
+    ["edit list", videoFile({ moovFirst: true, editList: "audio" })],
+  ] as const)(
+    "checks the clean video for %s before making a container",
+    async (reason, file) => {
+      const context = await withChannel("live");
+      const { client, workspace, browser } = context;
+      const draft = await writeDraft(client, workspace, "Waves");
+      const media = await upload(browser, client, workspace, file);
+      await attach(client, draft.partIds[0] ?? "", media.id);
+      const [target = ""] = await publishTo(
+        client,
+        draft.postId,
+        context.channel,
+      );
+      expect(await ended(client, draft.postId)).toMatchObject({
+        status: "error",
+      });
+      expect(targetOf(client, target).error).toContain(reason);
+      expect(context.asked(containerRequest)).toBe(0);
+      expect(context.asked(publishRequest)).toBe(0);
+    },
+  );
+
   it("ends a video that Threads could not process without quoting the signed link", async () => {
     let link = "";
     const context = await withChannel("live", {
@@ -646,7 +671,12 @@ describe("publishing to Threads", () => {
     });
     const { client, workspace, browser } = context;
     const draft = await writeDraft(client, workspace, "Waves");
-    const media = await upload(browser, client, workspace, videoFile());
+    const media = await upload(
+      browser,
+      client,
+      workspace,
+      videoFile({ moovFirst: true }),
+    );
     await attach(client, draft.partIds[0] ?? "", media.id);
     const [target = ""] = await publishTo(
       client,
@@ -659,6 +689,7 @@ describe("publishing to Threads", () => {
     expect(link).toContain("signature=");
     const signature = new URL(link).searchParams.get("signature") ?? "";
     expect(targetOf(client, target).error).toContain("could not prepare");
+    expect(context.asked(containerRequest)).toBe(2);
     expect(targetOf(client, target).error).not.toContain(signature);
     expect(JSON.stringify(await eventsOf(workspace, target))).not.toContain(
       signature,
