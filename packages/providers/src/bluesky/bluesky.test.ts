@@ -2442,9 +2442,7 @@ describe("publishing a video", () => {
       }
     });
     expect(refused).toMatchObject({ kind: "retry" });
-    expect(refused.message).toBe(
-      "Bluesky is still working on the video of this post.",
-    );
+    expect(refused.message).toBe("Bluesky is still preparing the video.");
     // Longer and longer, up to a minute, for about twelve minutes.
     expect(waits.slice(0, 5)).toEqual([2, 5, 10, 30, 60]);
     expect(waits.reduce((sum, seconds) => sum + seconds, 0)).toBeGreaterThan(

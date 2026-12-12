@@ -23,6 +23,7 @@ import {
   type PublishProgress,
   publishProgressSchema,
 } from "../provider.ts";
+import { videoWait } from "../video.ts";
 import {
   claims,
   didDocumentSchema,
@@ -399,12 +400,6 @@ const jobAnswerSchema = z.union([
 
 /** What `com.atproto.server.getServiceAuth` answers with: a secret. */
 const serviceAuthSchema = z.object({ token: z.string().min(1) });
-
-// How long a step waits for the video service before it asks again, in
-// seconds, by how often it has waited, and how often it asks: about
-// twelve minutes, as for an image on Mastodon.
-const videoWaitSeconds = [2, 5, 10, 30, 60];
-const videoWaits = 15;
 
 // How much longer than for an answer an upload of a video is given,
 // besides a second for every megabyte that it sends.
@@ -1761,20 +1756,12 @@ export function createBlueskyProvider({
           });
         }
         const waited = notes.video.waited ?? 0;
-        if (waited >= videoWaits) {
-          throw new ProviderError(
-            "retry",
-            "Bluesky is still working on the video of this post.",
-          );
-        }
         return {
           ...stepped(parts, {
             ...notes,
             video: { jobId: notes.video.jobId, waited: waited + 1 },
           }),
-          waitSeconds:
-            videoWaitSeconds[Math.min(waited, videoWaitSeconds.length - 1)] ??
-            60,
+          waitSeconds: videoWait("Bluesky", waited),
         };
       }
       const images = part.media ?? [];
