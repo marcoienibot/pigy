@@ -233,6 +233,9 @@ export function utf8Range(
   };
 }
 
+/** How many eligible pages pigy reads for one delivery, in part order. */
+export const maxCardsPerDelivery = 8;
+
 /**
  * Who makes the card of a link on each network: pigy, which then has to
  * read the page and send what it found with the post, or the network,

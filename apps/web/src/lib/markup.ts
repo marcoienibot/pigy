@@ -3,6 +3,7 @@ import {
   cardMaker,
   detectEntities,
   lookedUpMentions,
+  maxCardsPerDelivery,
   maxLookedUpMentions,
   type Network,
   type TextEntity,
@@ -353,6 +354,35 @@ export function previewsOf(
     }
   }
   return previews;
+}
+
+/** Show only the cards that fit after attachments take precedence. */
+export function visiblePreviews(
+  cards: Preview[][],
+  attached: readonly boolean[],
+): Preview[][] {
+  const anyAttached = attached.some(Boolean);
+  const used = new Map<Network, number>();
+  return cards.map((ofPart, index) =>
+    ofPart.flatMap(({ link, networks }) => {
+      // With no account chosen the editor still previews the page.
+      if (!networks.length) return [{ link, networks }];
+      const shown = networks.filter((network) => {
+        if (cardMaker[network] === "network") return true;
+        if (
+          networkInfo[network].thread === "joined"
+            ? anyAttached
+            : attached[index]
+        )
+          return false;
+        const count = used.get(network) ?? 0;
+        if (count >= maxCardsPerDelivery) return false;
+        used.set(network, count + 1);
+        return true;
+      });
+      return shown.length ? [{ link, networks: shown }] : [];
+    }),
+  );
 }
 
 /**

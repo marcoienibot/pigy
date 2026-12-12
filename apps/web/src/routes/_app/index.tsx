@@ -60,6 +60,7 @@ import {
   marksOf,
   type Preview,
   previewsOf,
+  visiblePreviews,
 } from "@/lib/markup";
 import {
   attachAgain,
@@ -790,21 +791,7 @@ function Editor({
     ),
   );
   const attached = parts.map(({ id }) => imagesOf(partImages, id).length > 0);
-  const anyAttached = attached.some(Boolean);
-  // With no account chosen the editor still previews the page.
-  const cardsShown =
-    !anyAttached || networks.length === 0
-      ? cards
-      : cards.map((ofPart, index) =>
-          ofPart.flatMap(({ link, networks }) => {
-            const shown = networks.filter(
-              (network) =>
-                cardMaker[network] === "network" ||
-                (networkInfo[network].thread !== "joined" && !attached[index]),
-            );
-            return shown.length ? [{ link, networks: shown }] : [];
-          }),
-        );
+  const cardsShown = visiblePreviews(cards, attached);
   const previews = cardsShown.map((ofPart) => JSON.stringify(ofPart));
   const [answers] = useState<EditorAnswers>(() => ({
     cards: new Answers({ lasts: (card) => (card === null ? noLastsMs : null) }),

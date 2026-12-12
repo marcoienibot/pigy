@@ -4,6 +4,7 @@ import {
   type Fetch,
   ImageRefused,
   type LinkCard,
+  maxCardsPerDelivery,
   scanImage,
 } from "@pigy/core";
 import { fetchCardPicture } from "@pigy/providers/card";
@@ -34,7 +35,6 @@ import {
  * which is ten seconds, whatever the pages are. A thread with more links
  * than this goes out with cards for the first of them.
  */
-export const maxCardsPerDelivery = 8;
 export const cardsAtOnce = 4;
 
 /**
@@ -135,7 +135,7 @@ const maxPictureBytes = 1_000_000;
  * picture can be drawn and puts a bound on what comes back from Images.
  * Both networks take this, including the million-byte external thumb.
  */
-async function pictureOf(
+async function convertPicture(
   bytes: Uint8Array,
   transformer: ImageTransformer,
   signal: AbortSignal,
@@ -197,7 +197,7 @@ export async function readCardPicture(
   const { signal } = controller;
   const read = async () => {
     const bytes = await fetchCardPicture(fetch, card, ownHosts, signal);
-    return bytes && pictureOf(bytes, transformer, signal);
+    return bytes && convertPicture(bytes, transformer, signal);
   };
   const { passed, clear } = deadline(cardsDeadlineMs);
   try {

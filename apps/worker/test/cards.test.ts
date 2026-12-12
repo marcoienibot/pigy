@@ -1,10 +1,9 @@
-import type { LinkCard } from "@pigy/core";
+import { type LinkCard, maxCardsPerDelivery } from "@pigy/core";
 import { describe, expect, it } from "vitest";
 import {
   cardsAtOnce,
   cardsDeadlineMs,
   type Deadline,
-  maxCardsPerDelivery,
   readCardPicture,
   readCards,
 } from "../src/publish/cards.ts";

@@ -8,6 +8,7 @@ import {
   marksOf,
   previewsOf,
   segmentsOf,
+  visiblePreviews,
 } from "./markup.ts";
 
 // The detection of `@pigy/core` itself, watched: how often the editor
@@ -223,6 +224,25 @@ describe("what the editor asks the server about", () => {
     expect(
       previewsOf(["https://one.example", "https://two.example"], ["linkedin"]),
     ).toEqual([[{ link: "https://one.example", networks: ["linkedin"] }], []]);
+  });
+
+  it("counts only eligible cards towards each delivery's eight previews", () => {
+    const links = Array.from(
+      { length: 10 },
+      (_, n) => `https://example.test/${n}`,
+    );
+    const cards = previewsOf(links, ["bluesky", "linkedin", "mastodon"]);
+    const shown = visiblePreviews(
+      cards,
+      links.map((_, n) => n === 1),
+    );
+    expect(shown[0]?.[0]?.networks).toEqual(["bluesky", "mastodon"]);
+    expect(shown[1]?.[0]?.networks).toEqual(["mastodon"]);
+    expect(shown[8]?.[0]?.networks).toEqual(["bluesky", "mastodon"]);
+    expect(shown[9]?.[0]?.networks).toEqual(["mastodon"]);
+    expect(visiblePreviews(previewsOf(links, ["bluesky"]), [])[8]).toEqual([]);
+    const unchosen = previewsOf(links, []);
+    expect(visiblePreviews(unchosen, [true])).toEqual(unchosen);
   });
 
   it("asks Bluesky about each handle once, in the order of the text, as a post looks them up", () => {
