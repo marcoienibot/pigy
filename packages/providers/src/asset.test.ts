@@ -329,11 +329,17 @@ describe("fetchAsset", () => {
           reject(init.signal?.reason),
         );
       });
-    expect(
-      await fetched(silent, "https://silent.example/a.png", {
-        limits: { ...limits, timeoutMs: 50 },
-      }),
-    ).toBe("The image did not arrive within 0.05 seconds.");
+    await expect(
+      fetchAsset(
+        silent,
+        "https://silent.example/a.png",
+        { ...limits, timeoutMs: 50 },
+        async () => {},
+      ),
+    ).rejects.toMatchObject({
+      message: "The image did not arrive within 0.05 seconds.",
+      retryable: true,
+    });
     expect(await fetched(web({}).fetch, "https://gone.example/a.png")).toBe(
       "The address could not be reached.",
     );

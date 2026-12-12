@@ -311,7 +311,7 @@ export function addressesOf(
       const field = `${base}.${index}.${kind}.url`;
       // Count the initial request as fetchAsset sends it, including
       // the query but without the fragment. Leave invalid addresses
-      // for takeAddresses, after the replay check.
+      // for checkAddresses, after the replay check.
       const initial = askableUrl(url) ?? url;
       let address = found.get(initial);
       if (address && address.kind !== kind) {
@@ -353,6 +353,21 @@ export function addressesOf(
   return { addresses: [...found.values()], weight };
 }
 
+/** Refuse the whole request before charging or fetching any file. */
+export function checkAddresses(
+  addresses: readonly Address[],
+  ownHosts: readonly string[],
+): void {
+  for (const { url, field } of addresses) {
+    if (askableUrl(url, ownHosts) === null) {
+      throw new AddressRefused(
+        field,
+        `${field}: pigy fetches a file only at an HTTPS address of a public host, without a port.`,
+      );
+    }
+  }
+}
+
 /**
  * Fetches the files of a post by their addresses, with `fetch`,
  * and takes each in. An address that is named twice is fetched once, and
@@ -368,17 +383,6 @@ export async function takeAddresses(
   ownHosts: readonly string[],
 ): Promise<TakenFile[]> {
   const files: TakenFile[] = [];
-  // What no request is sent for is refused before any is: an address
-  // that pigy would not ask, as `fetchAsset` would refuse it.
-  for (const { url, field } of addresses) {
-    if (askableUrl(url, ownHosts) === null) {
-      throw new AddressRefused(
-        field,
-        `${field}: pigy fetches a file only at an HTTPS address of a public host, without a port.`,
-      );
-    }
-  }
-
   let refusal: HTTPException | undefined;
   let failure: { error: unknown } | undefined;
   const fetchOne = async ({ url, field, id, kind }: Address) => {

@@ -55,6 +55,7 @@ import { type ApiKeyAuth, ownerWithoutAccess, verifyApiKey } from "./keys.ts";
 import {
   AddressRefused,
   addressesOf,
+  checkAddresses,
   dropFiles,
   FileRefused,
   type Intake,
@@ -287,11 +288,12 @@ function withFiles(
     },
     take: async (intake) => {
       // Only a new call fetches files.
-      await countedUploads(c, now(), weight);
       const ownHosts = [new URL(c.req.url).host];
       if (c.env.APP_URL && URL.canParse(c.env.APP_URL)) {
         ownHosts.push(new URL(c.env.APP_URL).host);
       }
+      checkAddresses(addresses, ownHosts);
+      await countedUploads(c, now(), weight);
       const files = await takeAddresses(
         intake,
         reachOf(c.var.api.workspace, c.env, fetch).fetch,

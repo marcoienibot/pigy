@@ -327,6 +327,24 @@ function chosenChannel(db: DrizzleSqliteDODatabase, id: string) {
   return channel;
 }
 
+const modeOf = (post: Row<"post">): ApiMode | null => {
+  if (post.mode === "custom") return "customScheduled";
+  if (post.mode === "queue") return "addToQueue";
+  return post.status === "draft" ? null : "shareNow";
+};
+
+/**
+ * Intake and the final write must agree on whether to check recipients.
+ * Editing a scheduled post keeps its mode unless the request changes it.
+ */
+function requestedMode(
+  { mode, saveToDraft }: Pick<PostIntake, "mode" | "saveToDraft">,
+  before?: Row<"post">,
+): ApiMode | null {
+  if (saveToDraft) return null;
+  return mode ?? (before?.status === "scheduled" ? modeOf(before) : null);
+}
+
 function checkedTargets<T extends { channelId: string }>(
   db: DrizzleSqliteDODatabase,
   targets: T[],
@@ -380,10 +398,11 @@ export function checkPostIntake(db: DrizzleSqliteDODatabase, post: PostIntake) {
   const targets =
     post.channelIds?.map((channelId) => ({ channelId })) ??
     (before ? findRows(db, "post_target", "postId", before.id) : []);
-  const publish =
-    !post.saveToDraft &&
-    (post.mode !== undefined || before?.status === "scheduled");
-  const chosen = checkedTargets(db, targets, publish);
+  const chosen = checkedTargets(
+    db,
+    targets,
+    requestedMode(post, before) !== null,
+  );
   for (const service of post.services) {
     if (!chosen.some(({ channel }) => channel.network === service)) {
       throw noChannelFor(service);
@@ -449,12 +468,6 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
         ...("maxBytes" in limits && { maxBytes: limits.maxBytes }),
       },
     };
-  };
-
-  const modeOf = (post: Row<"post">): ApiMode | null => {
-    if (post.mode === "custom") return "customScheduled";
-    if (post.mode === "queue") return "addToQueue";
-    return post.status === "draft" ? null : "shareNow";
   };
 
   /** The attachments of the part `partId`, in their order. */
@@ -1015,9 +1028,8 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
         if (!own) continue;
         customize(postId, service, own, { id: firstId, text: body.text });
       }
-      if (!body.saveToDraft && body.mode) {
-        share(postId, body.mode, timeOf(body.dueAt));
-      }
+      const mode = requestedMode(body);
+      if (mode) share(postId, mode, timeOf(body.dueAt));
       return ok(postResource(postOf(db, postId)), 201);
     }
 
@@ -1044,17 +1056,14 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
       const time = timeOf(body.dueAt);
       const said =
         before.dueAt === null ? null : Math.min(before.dueAt, maxApiTime);
+      const mode = requestedMode(body, before);
       const keepsPlace =
-        scheduled &&
-        before.mode === "queue" &&
-        !body.saveToDraft &&
-        (body.mode === undefined || body.mode === "addToQueue");
+        scheduled && before.mode === "queue" && mode === "addToQueue";
       const keepsTime =
         scheduled &&
         before.mode === "custom" &&
-        !body.saveToDraft &&
-        (body.mode === undefined ||
-          (body.mode === "customScheduled" && time === said));
+        mode === "customScheduled" &&
+        (body.mode === undefined || time === said);
       // What the inbox says of a post that is held, and the push messages
       // that wait, to leave both as they are if the post is held still.
       const notice =
@@ -1107,9 +1116,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
         customize(id, service, own, { id: first.id, text });
       }
 
-      if (body.saveToDraft) {
-        // A draft from here on, which the lines above have seen to.
-      } else if (keepsPlace) {
+      if (keepsPlace) {
         if (edits) {
           // Back into the queue, at its place.
           share(id, "addToQueue", undefined);
@@ -1124,8 +1131,8 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
           // does not say as it is: `apiTime`.
           share(id, "customScheduled", before.dueAt ?? undefined);
         }
-      } else if (body.mode) {
-        share(id, body.mode, time);
+      } else if (mode) {
+        share(id, mode, time);
       }
 
       // A post that was held and is held still, at the time that it had,

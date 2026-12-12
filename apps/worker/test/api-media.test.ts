@@ -28,6 +28,7 @@ import {
   type ApiAsset,
   type ApiPost,
   apiAssetWeight,
+  apiChannelListSchema,
   apiMediaSchema,
   apiPostListSchema,
   apiPostSchema,
@@ -985,14 +986,140 @@ it.each(["same", "different"])(
   },
 );
 
-it.each([408, 429, 503, "unreachable", "interrupted"] as const)(
+it("refuses an unsafe video address without charging for any of the URLs", async () => {
+  const { test, api, workspace } = await ready("live");
+  const request = {
+    method: "POST",
+    headers: { "Idempotency-Key": "bad-address" },
+    json: {
+      text: "A link",
+      saveToDraft: true,
+      assets: [{ image: { url: sandboxImage } }],
+      metadata: {
+        thread: [
+          {
+            text: "A video",
+            assets: [{ video: { url: "http://example.test/clip.mp4" } }],
+          },
+        ],
+      },
+    },
+  };
+  const error = await api.refused("/posts", request, 400);
+  expect(error.field).toBe("metadata.thread.0.assets.0.video.url");
+  const replay = await api.call("/posts", request);
+  expect(replay.status).toBe(400);
+  expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
+  expect(await replay.json()).toEqual(error);
+  expect(asked(test, "example.test")).toHaveLength(0);
+  expect(await intakes(workspace)).toEqual([]);
+  expect(await drizzle(env.DB).select().from(uploadUses)).toEqual([]);
+});
+
+it("does not keep a URL refusal that arrived as the client disconnected", async () => {
+  const gone = new AbortController();
+  let requests = 0;
+  const { test, api, workspace, secret } = await ready("live", {
+    interceptNetwork: answerAt("files.example.com", () => {
+      if (++requests > 1)
+        return new Response(videoFile() as Uint8Array<ArrayBuffer>);
+      gone.abort();
+      return new Response(null, { status: 404 });
+    }),
+  });
+  const json = {
+    text: "Crossing",
+    saveToDraft: true,
+    assets: [{ video: { url: "https://files.example.com/ferry.mp4" } }],
+  };
+  const headers = { "Idempotency-Key": "client-gone" };
+  const result = await test.browser().send(
+    new Request("https://pigy.test/api/v1/posts", {
+      method: "POST",
+      headers: {
+        ...headers,
+        Authorization: `Bearer ${secret}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(json),
+      signal: gone.signal,
+    }),
+  );
+  expect(result.status).toBe(408);
+  expect(await intakes(workspace)).toEqual([]);
+  await api.create(json, headers);
+  expect(requests).toBe(2);
+});
+
+it.each([
+  ["draft", {}, 200],
+  ["draft", { mode: "addToQueue" }, 400],
+  ["draft", { mode: "shareNow" }, 400],
+  ["scheduled", {}, 400],
+  ["scheduled", { mode: "addToQueue" }, 400],
+  ["scheduled", { saveToDraft: true }, 200],
+] as const)(
+  "checks recipients of a %s edit (%j) before fetching as it does at commit",
+  async (status, edit, expected) => {
+    const { test, api, channel, workspace } = await ready("live");
+    const post = await api.create({
+      text: "First",
+      channelIds: [channel],
+      ...(status === "draft"
+        ? { saveToDraft: true }
+        : {
+            mode: "customScheduled",
+            dueAt: new Date(
+              test.clock.time.getTime() + 3_600_000,
+            ).toISOString(),
+          }),
+    });
+    const [listed] = apiChannelListSchema.parse(
+      await api.ok("/channels"),
+    ).channels;
+    await env.WORKSPACE.getByName(workspace).mutate(
+      await identityOf(test, workspace),
+      "channel.lapse",
+      { id: channel, connectedAt: Date.parse(listed?.connectedAt ?? "") },
+    );
+    const answer = await api.call(`/posts/${post.id}`, {
+      method: "PATCH",
+      json: { ...edit, assets: [{ image: { url: sandboxImage } }] },
+    });
+    const body: unknown = await answer.json();
+    expect(answer.status, JSON.stringify(body)).toBe(expected);
+    if (expected === 400) {
+      expect(body).toMatchObject({
+        field: "channelIds",
+        message: expect.stringContaining("connected again"),
+      });
+    } else {
+      expect(body).toMatchObject({ status: "draft" });
+    }
+    expect(asked(test, "example.test")).toHaveLength(expected === 400 ? 0 : 1);
+  },
+);
+
+it.each([408, 429, 503, "unreachable", "interrupted", "timeout"] as const)(
   "can retry a temporary URL failure (%s) with the same key",
   async (failure) => {
     let requests = 0;
     const { api } = await ready("live", {
-      interceptNetwork: answerAt("files.example.com", (url) => {
+      assetTimeoutMs: 200,
+      interceptNetwork: answerAt("files.example.com", (url, signal) => {
         if (++requests > 1)
           return new Response(videoFile() as Uint8Array<ArrayBuffer>);
+        if (failure === "timeout") {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                signal?.addEventListener("abort", () =>
+                  controller.error(signal.reason),
+                );
+              },
+            }),
+          );
+        }
         if (failure === "unreachable") throw new TypeError(url);
         if (failure === "interrupted") {
           return new Response(
