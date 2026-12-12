@@ -14,8 +14,8 @@
  * after `keptShareMs`, whoever looks first. One share is kept at a time:
  * the next one deletes it, so that a site that posts the form again and
  * again fills the device with one share at most. The form reader gets
- * at most `maxShareBody` bytes. A share is nobody's when
- * it comes, before anybody was asked, as a text in an address is. It is
+ * at most `maxShareBody` bytes. A share is nobody's when it comes,
+ * before anybody was asked, as a text in an address is. It is
  * the person's whom the share screen first shows it to, `owner`, and
  * nobody else's from then on: an address of the share screen in the
  * history of the browser leads the next person on the device to nothing.
@@ -136,6 +136,9 @@ export function indexedDbShares(factory: IDBFactory): ShareStore {
         // Whoever deletes the database is not kept waiting.
         db.onversionchange = () => {
           db.close();
+          opened = undefined;
+        };
+        db.onclose = () => {
           opened = undefined;
         };
         resolve(db);

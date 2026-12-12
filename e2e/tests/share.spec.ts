@@ -475,6 +475,26 @@ test("the share screen that a share is sent on to has the policy of the app, wit
   await screen.close();
 });
 
+test("two forms posted together leave only one share in IndexedDB", async ({
+  ownPage: page,
+  context,
+}) => {
+  await serviceWorkerAnswersFor(page);
+  const origin = new URL(page.url()).origin;
+  const screens = await Promise.all(
+    ["first.png", "second.png"].map((name) =>
+      postShare(context, origin, {}, [file(name, png(36, 24))]),
+    ),
+  );
+  for (const screen of screens)
+    await expect(screen).toHaveURL(/\/share\?files=/);
+  // Both redirects came after the service worker finished storing the
+  // files. Which form arrived last is up to the browser.
+  expect(await waitingShares(page)).toBe(1);
+  await expect(draftRows(page)).toHaveCount(0);
+  for (const screen of screens) await screen.close();
+});
+
 test("a share cannot be saved while its files are being checked and can still be discarded", async ({
   ownPage: page,
   context,

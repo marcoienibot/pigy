@@ -165,12 +165,18 @@ export function showingFiles(id: string | undefined): void {
   shown = id;
 }
 
-/** Where the files of shares wait, or undefined without IndexedDB. */
-function shares(): ShareStore | undefined {
+// One connection per page. The store opens it on demand and can open
+// it again if the database is closed.
+let shares: ShareStore | undefined;
+
+/** Without storage the screen still offers the text that was shared. */
+async function withShares<T>(
+  use: (store: ShareStore) => Promise<T>,
+): Promise<T | undefined> {
   try {
-    return typeof indexedDB === "undefined"
-      ? undefined
-      : indexedDbShares(indexedDB);
+    if (typeof indexedDB === "undefined") return undefined;
+    shares ??= indexedDbShares(indexedDB);
+    return await use(shares);
   } catch {
     return undefined;
   }
@@ -183,16 +189,12 @@ function shares(): ShareStore | undefined {
  * over, they are somebody else's, whom a share screen of this device
  * showed them to before, or the name is not one of this device's.
  */
-export async function sharedFiles(
+export function sharedFiles(
   id: string,
   userId: string,
   now = Date.now(),
 ): Promise<KeptShare | undefined> {
-  try {
-    return await shares()?.claim(id, userId, now - keptShareMs);
-  } catch {
-    return undefined;
-  }
+  return withShares((store) => store.claim(id, userId, now - keptShareMs));
 }
 
 /**
@@ -200,12 +202,8 @@ export async function sharedFiles(
  * and what was shared to them goes with the rest of what the device holds
  * of them.
  */
-export async function forgetAllShares(): Promise<void> {
-  try {
-    await shares()?.clear();
-  } catch {
-    // Nothing is kept where nothing can be.
-  }
+export function forgetAllShares(): Promise<void> {
+  return withShares((store) => store.clear());
 }
 
 /**
@@ -214,21 +212,13 @@ export async function forgetAllShares(): Promise<void> {
  * screen has shown yet stays: it came while nobody was signed in, and
  * waits for whoever signs in, `keepShared`.
  */
-export async function forgetSharesOfOthers(userId: string): Promise<void> {
-  try {
-    await shares()?.dropOthers(userId);
-  } catch {
-    // Nothing is kept where nothing can be.
-  }
+export function forgetSharesOfOthers(userId: string): Promise<void> {
+  return withShares((store) => store.dropOthers(userId));
 }
 
 /** Deletes the files of the share `id` from the device. */
-export async function forgetFiles(id: string): Promise<void> {
-  try {
-    await shares()?.delete(id);
-  } catch {
-    // Gone with the database, or gone by their time.
-  }
+export function forgetFiles(id: string): Promise<void> {
+  return withShares((store) => store.delete(id));
 }
 
 /**
@@ -236,12 +226,8 @@ export async function forgetFiles(id: string): Promise<void> {
  * that no share screen took up: one that was never shown, because nobody
  * signed in, or whose tab was closed on it.
  */
-export async function forgetOldShares(now = Date.now()): Promise<void> {
-  try {
-    await shares()?.prune(now - keptShareMs);
-  } catch {
-    // Nothing is kept where nothing can be.
-  }
+export function forgetOldShares(now = Date.now()): Promise<void> {
+  return withShares((store) => store.prune(now - keptShareMs));
 }
 
 /** The images of a share that the screen shows, and what it says of the rest. */
