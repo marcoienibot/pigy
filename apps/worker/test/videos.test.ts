@@ -14,7 +14,6 @@ import { pngFile, videoFile } from "@pigy/core/test-images";
 import { feed } from "@pigy/simulators/world";
 import { expect, it } from "vitest";
 import { imagePolicy } from "../src/security-headers.ts";
-import { mutateWorkspace } from "../src/workspace/workspaces.ts";
 import {
   connectBlueskyInSandbox,
   connectBlueskyLive,
@@ -27,13 +26,13 @@ import {
   attach,
   beginUpload,
   completeUpload,
-  createMedia,
   holds,
   kept,
   look,
   mediaOf,
   sendChunk,
   upload,
+  videoOverOldChannelLimit,
 } from "./media.ts";
 import {
   connectAccount,
@@ -393,32 +392,9 @@ it("checks a sandbox channel cached before video against 24 MiB even on the day 
   const { channel = "" } = await connectInSandbox(browser, workspaceId);
   const client = new SyncClient();
   await client.connect(browser, workspaceId);
-  const limits = client.table("channel")[0]?.limits;
-  if (!limits?.media) throw new Error("Missing limits");
-  const { video: _, ...media } = limits.media;
-  expect(
-    await mutateWorkspace(env.WORKSPACE, workspace, "channel.setLimits", {
-      id: channel,
-      limits: { ...limits, media },
-    }),
-  ).toEqual({ ok: true });
-  const draft = await writeDraft(client, workspaceId, "Too large");
-  // Only the row is needed. The workflow must refuse the size before
-  // looking in the bucket or handing any bytes to the simulator.
-  const file = clip();
-  const { facts } = await scanVideo(memoryBytes(file));
-  const size = 24 * 1024 * 1024 + 1;
-  const id = await createMedia(client, file, { size });
-  expect(
-    await mutateWorkspace(env.WORKSPACE, workspace, "media.ready", {
-      ...facts,
-      id,
-      size,
-    }),
-  ).toEqual({ ok: true });
-  await attach(client, draft.partIds[0] ?? "", id);
-  const [target = ""] = await publishTo(client, draft.postId, channel);
-  expect(await ended(client, draft.postId)).toMatchObject({ status: "error" });
+  const postId = await videoOverOldChannelLimit(client, workspace, channel);
+  const [target = ""] = await publishTo(client, postId, channel);
+  expect(await ended(client, postId)).toMatchObject({ status: "error" });
   expect(targetOf(client, target).error).toContain(
     "Mastodon takes 24 MB at most",
   );

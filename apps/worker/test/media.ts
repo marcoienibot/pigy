@@ -4,6 +4,7 @@ import {
   chunksOf,
   type ImageFacts,
   type MutatorArgs,
+  maxWorldVideoBytes,
   mediaFilePath,
   mediaUploadPath,
   memoryBytes,
@@ -14,10 +15,12 @@ import {
   uploadChunks,
   uploadStateSchema,
 } from "@pigy/core";
-import { joined, pngFile } from "@pigy/core/test-images";
+import { joined, pngFile, videoFile } from "@pigy/core/test-images";
 import { expect, vi } from "vitest";
+import type { WorkspaceIdentity } from "../src/workspace/store.ts";
+import { mutateWorkspace } from "../src/workspace/workspaces.ts";
 import type { Browser } from "./helpers.ts";
-import { follow, patience } from "./publishing.ts";
+import { follow, patience, writeDraft } from "./publishing.ts";
 import { newId, objectOf, type SyncClient } from "./sync-client.ts";
 
 /**
@@ -106,6 +109,51 @@ export async function createMedia(
   } as MutatorArgs<"media.create">);
   expect(await client.confirmed()).toEqual([]);
   return id;
+}
+
+/**
+ * A sandbox channel last checked before video and a draft one byte over
+ * the sandbox limit. The API and the workflow must both refuse the row
+ * before looking for the file, so no bytes need to go into the bucket.
+ */
+export async function videoOverOldChannelLimit(
+  client: SyncClient,
+  workspace: WorkspaceIdentity,
+  channelId: string,
+) {
+  const limits = client
+    .table("channel")
+    .find(({ id }) => id === channelId)?.limits;
+  if (!limits?.media) throw new Error("Missing limits");
+  const { video: _, ...media } = limits.media;
+  expect(
+    await mutateWorkspace(env.WORKSPACE, workspace, "channel.setLimits", {
+      id: channelId,
+      limits: { ...limits, media },
+    }),
+  ).toEqual({ ok: true });
+
+  const draft = await writeDraft(client, workspace.id, "Too large");
+  const { facts } = await scanVideo(memoryBytes(videoFile()));
+  const size = maxWorldVideoBytes + 1;
+  const id = newId();
+  client.mutate("media.create", {
+    id,
+    kind: "video",
+    name: "video",
+    ...facts,
+    size,
+  });
+  expect(await client.confirmed()).toEqual([]);
+  expect(
+    await mutateWorkspace(env.WORKSPACE, workspace, "media.ready", {
+      ...facts,
+      id,
+      size,
+    }),
+  ).toEqual({ ok: true });
+  await attach(client, draft.partIds[0] ?? "", id);
+  return draft.postId;
 }
 
 /** Begins the upload of an image, or takes it up again. */
