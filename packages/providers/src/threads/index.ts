@@ -388,15 +388,28 @@ async function checkVideo(media: MediaSource, video: ContentVideo) {
     scan = await scanVideo({
       size: video.size,
       async read(offset, length) {
-        const { body, size } = await media.stream(video.id, { offset, length });
-        if (size !== length) {
-          await body.cancel();
+        try {
+          const { body, size } = await media.stream(video.id, {
+            offset,
+            length,
+          });
+          if (size !== length) {
+            await body.cancel();
+            throw new ProviderError(
+              "fail",
+              "pigy could not read the video for Threads.",
+            );
+          }
+          return new Uint8Array(await new Response(body).arrayBuffer());
+        } catch (error) {
+          if (error instanceof ProviderError) throw error;
+          // No container has been requested yet. A storage outage is
+          // safe to retry, without forwarding details from the bucket.
           throw new ProviderError(
-            "fail",
+            "retry",
             "pigy could not read the video for Threads.",
           );
         }
-        return new Uint8Array(await new Response(body).arrayBuffer());
       },
     });
   } catch (error) {

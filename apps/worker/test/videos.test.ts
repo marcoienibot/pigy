@@ -13,6 +13,8 @@ import {
 import { pngFile, videoFile } from "@pigy/core/test-images";
 import { feed } from "@pigy/simulators/world";
 import { expect, it } from "vitest";
+import { contentImageId, mediaKeys } from "../src/media/keys.ts";
+import { mediaSource } from "../src/media/variants.ts";
 import { imagePolicy } from "../src/security-headers.ts";
 import {
   connectBlueskyInSandbox,
@@ -73,6 +75,35 @@ async function sandboxPosts(browser: Browser) {
     posts.map((post) => ({ network, ...post })),
   );
 }
+
+it("keeps the length of an R2 range when the adapter streams it as a request body", async () => {
+  const workspace = newId();
+  const id = newId();
+  const original = mediaKeys(workspace, id).original;
+  const copy = mediaKeys(workspace, newId()).original;
+  await env.MEDIA.put(original, new Uint8Array([0, 1, 2, 3, 4]));
+  const source = mediaSource(
+    env.MEDIA,
+    workspace,
+    undefined,
+    undefined,
+    () => new Date(),
+  );
+  const { body, size } = await source.stream(contentImageId(id, "original"), {
+    offset: 1,
+    length: 3,
+  });
+  expect(size).toBe(3);
+  // R2 refuses a ReadableStream whose length the runtime doesn't know.
+  await env.MEDIA.put(copy, body);
+  const stored = await env.MEDIA.get(copy);
+  if (!stored) throw new Error("Missing range copy");
+  expect(stored.size).toBe(3);
+  expect(new Uint8Array(await stored.arrayBuffer())).toEqual(
+    new Uint8Array([1, 2, 3]),
+  );
+  await env.MEDIA.delete([original, copy]);
+});
 
 it("takes in a video of several chunks, keeps it without where the phone says it was made, and serves it in the ranges that a player asks for", async () => {
   const { browser, workspaces } = await started();

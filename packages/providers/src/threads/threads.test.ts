@@ -1272,6 +1272,22 @@ describe("images and videos", () => {
     },
   );
 
+  it("retries a temporary storage failure before signing the video link", async () => {
+    const test = await withVideo();
+    const read = test.media.stream;
+    test.media.stream = async () => {
+      throw new Error("storage detail");
+    };
+    const error = await failure(() => test.videoStep(null));
+    expect(error.kind).toBe("retry");
+    expect(error.message).not.toContain("storage detail");
+    expect(test.links).toEqual([]);
+    test.media.stream = read;
+    const made = await test.videoStep(null);
+    expect((await test.videoStep(made)).done).toBe(true);
+    expect(test.requests.filter(publishes)).toHaveLength(1);
+  });
+
   it("checks the movie header in bounded reads only when making the container", async () => {
     const test = await withVideo(
       videoFile({ moovFirst: true, frameBytes: 100_000 }),
