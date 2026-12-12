@@ -678,9 +678,10 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
             : "text"
           : `${base}.thread.${part - 1}.text`;
       const content = contentFor(db, postId, target.id);
-      // A part with an image needs no text.
+      // A part with an image or a video needs no text.
       const empty = content.parts.findIndex(
-        ({ text, media }) => text.trim() === "" && !media?.length,
+        ({ text, media, video }) =>
+          text.trim() === "" && !media?.length && !video,
       );
       const issue =
         empty >= 0

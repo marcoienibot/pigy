@@ -15,6 +15,7 @@ import {
   apiPostingScheduleSchema,
   apiPostListSchema,
 } from "@pigy/core/api";
+import { videoFile } from "@pigy/core/test-images";
 import { feed } from "@pigy/simulators/world";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { describe, expect, it } from "vitest";
@@ -23,8 +24,9 @@ import { farthestLookMs } from "../src/workspace/object.ts";
 import { type ApiClient, apiClient, makeKey, startedApi } from "./api.ts";
 import { connectInSandbox, connectLinkedInInSandbox } from "./channels.ts";
 import { type Browser, realMastodonDomain, type TestSetup } from "./helpers.ts";
-import { connectAccount, gate, postStatus } from "./publishing.ts";
-import { identityOf, objectOf, SyncClient } from "./sync-client.ts";
+import { attach, upload } from "./media.ts";
+import { connectAccount, gate, postStatus, writeDraft } from "./publishing.ts";
+import { identityOf, newId, objectOf, SyncClient } from "./sync-client.ts";
 
 /**
  * What the public API does with posts, channels and the posting schedule,
@@ -314,6 +316,29 @@ describe.each(["live", "sandbox"] as const)(
     });
   },
 );
+
+it("shares an editor draft with a video and no text by changing only the mode", async () => {
+  const { browser, workspace, channel, api } = await ready("sandbox");
+  const client = new SyncClient();
+  await client.connect(browser, workspace);
+  const { postId, partIds } = await writeDraft(client, workspace, "");
+  const video = await upload(browser, client, workspace, videoFile());
+  expect(video.status).toBe("ready");
+  await attach(client, partIds[0] ?? "", video.id, "A ferry");
+  client.mutate("target.add", { id: newId(), postId, channelId: channel });
+  expect(await client.confirmed()).toEqual([]);
+
+  await api.ok(`/posts/${postId}`, {
+    method: "PATCH",
+    json: { mode: "shareNow" },
+  });
+  expect((await api.ended(postId)).status).toBe("sent");
+  const response = await browser.fetch("/api/sandbox/feed?marks=1");
+  const { accounts } = sandboxFeedSchema.parse(await response.json());
+  expect(accounts.flatMap(({ posts }) => posts)).toMatchObject([
+    { text: "", video: { alt: "A ferry" } },
+  ]);
+});
 
 it("publishes a post of the API with the card of its link, as a post of the app", async () => {
   const { test, browser, workspaces } = await startedApi();
