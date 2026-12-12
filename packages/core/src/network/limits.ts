@@ -256,10 +256,10 @@ const minute = 60 * 1000;
  *   300 MB of app.bsky.embed.video is for the encoded blob. GUESS:
  *   three minutes and the codecs of a phone, H.264 or HEVC with AAC,
  *   MP3 or Opus.
- * - LinkedIn: GUESS, all of it, for phase 8b: what the Videos API was
- *   said to take, MP4 of 75 KB to 500 MB that plays 3 seconds to 30
- *   minutes.
- * - Threads: the documentation of its API, for phase 8b: MOV or MP4 of a
+ * - LinkedIn: the Videos API, MP4 of 75 KB to 500 MB that plays 3 seconds
+ *   to 30 minutes. GUESS: H.264 and AAC. The Posts API shows a title for
+ *   a video but no alternative text.
+ * - Threads: the documentation of its API: MOV or MP4 of a
  *   gigabyte, five minutes, H.264 or HEVC with AAC, 23 to 60 frames a
  *   second, 1920 pixels across at most and a shape of ten to one.
  */
@@ -324,13 +324,9 @@ export const defaultVideoLimits: {
   },
 };
 
-/**
- * Phase 8b adds video publishing for these networks.
- */
-export const videosNotPublishedTo: readonly Limits["network"][] = [
-  "linkedin",
-  "threads",
-];
+// A rule of every LinkedIn post, including for channels whose cached
+// limits predate video publishing. No new field in the synced limits.
+const linkedInMinVideoBytes = 75_000;
 
 /** What the account of `limits` takes of a video. */
 export function videoLimitsOf(limits: Limits): VideoLimits {
@@ -377,7 +373,7 @@ export function sandboxLimits(limits: Limits): Limits {
  */
 export function videoRefusals(
   limits: VideoLimits | null,
-  network: string,
+  service: Limits["network"],
   video: Pick<
     ContentVideo,
     | "type"
@@ -391,6 +387,7 @@ export function videoRefusals(
   >,
   environment: Environment = "live",
 ): { rule: VideoRule; message: string }[] {
+  const network = networkNames[service];
   const refusals: { rule: VideoRule; message: string }[] = [];
   const megabytes = (bytes: number) =>
     `${Math.round((bytes / megabyte) * 10) / 10} MB`;
@@ -423,6 +420,12 @@ export function videoRefusals(
     refusals.push({
       rule: "bytes",
       message: `is ${howMuch}, and ${network} takes ${limit} at most`,
+    });
+  }
+  if (service === "linkedin" && video.size < linkedInMinVideoBytes) {
+    refusals.push({
+      rule: "bytes",
+      message: `is ${video.size} bytes, and LinkedIn takes ${linkedInMinVideoBytes} bytes at least`,
     });
   }
   if (!limits) return refusals;
@@ -655,8 +658,8 @@ export type ContentIssue = {
       image: number;
       missing: "uploading" | "failed" | "gone";
     }
-  /** The post has a video, and pigy publishes none to this network yet. */
-  | { code: "videos_not_published" }
+  /** Several parts have a video and the network joins them into one post. */
+  | { code: "too_many_videos" }
   /** The video of the part cannot be published as things are. */
   | { code: "video_missing"; missing: "uploading" | "failed" | "gone" }
   /** The part has a video and images: no network takes both in a post. */
@@ -699,19 +702,30 @@ export function validateContent(
   const media = limits && mediaLimitsOf(limits);
   const service = limits?.network ?? account.network;
   const network = networkNames[service];
-  const publishesVideo = !videosNotPublishedTo.includes(service);
   // LinkedIn makes one post of a thread, with the images of every part.
   const together = service === "linkedin";
   const images = content.parts.reduce(
     (count, part) => count + (part.media?.length ?? 0),
     0,
   );
-  if (!publishesVideo && content.parts.some(({ video }) => video)) {
-    issues.push({
-      part: null,
-      code: "videos_not_published",
-      message: `pigy does not publish videos to ${network} yet. Leave this account out, or give it a text of its own without the video.`,
-    });
+  if (together) {
+    const videos = content.parts.filter(({ video }) => video).length;
+    if (videos > 1) {
+      issues.push({
+        part: null,
+        code: "too_many_videos",
+        message:
+          "LinkedIn joins the parts into one post and takes only one video.",
+      });
+    }
+    if (videos && images) {
+      issues.push({
+        part: null,
+        code: "video_with_images",
+        message:
+          "LinkedIn joins the parts into one post and takes a video or images, never both.",
+      });
+    }
   }
   if (together && media && images > media.maxImages) {
     issues.push({
@@ -775,7 +789,7 @@ export function validateContent(
     });
     if (video) {
       const which = `The video of ${subject === "The post" ? "the post" : subject.toLowerCase()}`;
-      if (attached.length > 0) {
+      if (!together && attached.length > 0) {
         issues.push({
           part,
           code: "video_with_images",
@@ -789,11 +803,15 @@ export function validateContent(
           missing: video.missing,
           message: `${which} ${missingVideoMessages[video.missing]}.`,
         });
-      } else if (publishesVideo) {
-        const limitsOfVideo = limits && videoLimitsOf(limits);
+      } else {
+        const limitsOfVideo = limits
+          ? videoLimitsOf(limits)
+          : service === "linkedin" || service === "threads"
+            ? defaultVideoLimits[service]
+            : null;
         for (const { rule, message } of videoRefusals(
           limitsOfVideo,
-          network,
+          service,
           video,
           environment,
         )) {

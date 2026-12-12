@@ -597,8 +597,9 @@ describe("videos", () => {
     expect(ofBluesky?.refuses).toEqual([
       "The video of the post plays 4:00, and Bluesky takes 3:00 at most.",
     ]);
-    expect(ofLinkedIn?.refuses).toEqual([
-      "pigy does not publish videos to LinkedIn yet. Leave this account out, or give it a text of its own without the video.",
+    expect(ofLinkedIn?.refuses).toEqual([]);
+    expect(composed(aVideo({ size: 74_999 })).choices[2]?.refuses).toEqual([
+      "The video of the post is 74999 bytes, and LinkedIn takes 75000 bytes at least.",
     ]);
     const uploading = composed(aVideo({ status: "uploading" }));
     expect(uploading.choices[0]?.refuses.join(" ")).toContain(
@@ -613,6 +614,41 @@ describe("videos", () => {
       contentImagesOf(new Map([[text.id, [aVideo()]]])),
     );
     expect(alone).toMatchObject({ blocked: null, emptyParts: [] });
+  });
+
+  it("checks each part for Threads and all parts together for LinkedIn", () => {
+    const draft = post();
+    const parts = [part(draft.id), part(draft.id)];
+    const channels = [
+      channel({
+        network: "linkedin",
+        limits: { network: "linkedin", maxCharacters: 3000 },
+      }),
+      channel({
+        network: "threads",
+        limits: { network: "threads", maxCharacters: 500 },
+      }),
+    ];
+    const choices = compose(
+      parts,
+      channels,
+      new Set(channels.map(({ id }) => id)),
+      undefined,
+      contentImagesOf(
+        new Map(
+          parts.map(({ id }, index) => [
+            id,
+            [aVideo({ frameRate: index ? 90 : 30 })],
+          ]),
+        ),
+      ),
+    ).choices;
+    expect(choices[0]?.refuses).toEqual([
+      "LinkedIn joins the parts into one post and takes only one video.",
+    ]);
+    expect(choices[1]?.refuses).toEqual([
+      "The video of part 2 has 90 frames a second, and Threads takes 60 at most.",
+    ]);
   });
 
   it("skips a pending video before counting the eight Bluesky previews", () => {
@@ -650,13 +686,14 @@ describe("videos", () => {
     expect(shown[9]).toEqual([]);
   });
 
-  it("does not promise a video in place of a link card on LinkedIn, where the video is refused", () => {
+  it("says that LinkedIn omits the video description and the card", () => {
     const linkedin = limitsSchema.parse({
       network: "linkedin",
       maxCharacters: 3000,
     });
     expect(imageNotes([aVideo()], [linkedin, blueskyLimits], true)).toEqual([
-      "Bluesky shows the video and no card for the link: a post has one or the other there.",
+      "LinkedIn does not receive the video description. Include it in the post text if needed.",
+      "Bluesky and LinkedIn show the video and no card for the link: a post has one or the other there.",
     ]);
   });
 

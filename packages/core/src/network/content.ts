@@ -93,9 +93,7 @@ export type ContentVideo = z.infer<typeof contentVideoSchema>;
  * A part can have images, `media`, in the order they are shown in. Left
  * out for a part without any. Or it can have one video, `video`, which
  * no network takes together with images in a post. A run of a workflow
- * from before phase 8 has no `video`, and an adapter that knows nothing
- * of one is never handed it: `validateContent` keeps a post with a
- * video from a network that pigy publishes no videos to.
+ * from before phase 8 has no `video`.
  */
 export const postContentSchema = z.object({
   parts: z

@@ -30,7 +30,7 @@ import {
   type VideoFacts,
   VideoRefused,
   variantFor,
-  videosNotPublishedTo,
+  videoLimitsOf,
   videoTypes,
 } from "@pigy/core";
 import { fetchImage, uploadRequest } from "@/lib/api";
@@ -170,7 +170,6 @@ export function imageNotes(
   // other. For LinkedIn the link may be in another part.
   const video = images.find(isVideo);
   const noCard = limits
-    .filter(({ network }) => !video || !videosNotPublishedTo.includes(network))
     .map(({ network }) => network)
     .filter(
       (network) =>
@@ -184,6 +183,22 @@ export function imageNotes(
     if (video.alt.trim() === "") {
       notes.push(
         "The video has no description. People who use a screen reader hear nothing of it.",
+      );
+    }
+    const omits = limits.filter(
+      (of) => videoLimitsOf(of).maxAltLength === null,
+    );
+    if (video.alt && omits.length) {
+      notes.push(
+        `${names(omits.map(({ network }) => network))} does not receive the video description. Include it in the post text if needed.`,
+      );
+    }
+    if (
+      post.parts > 1 &&
+      limits.some(({ network }) => network === "linkedin")
+    ) {
+      notes.push(
+        "LinkedIn joins the parts into one post with room for one video and no images.",
       );
     }
     if (noCard.length > 0) {

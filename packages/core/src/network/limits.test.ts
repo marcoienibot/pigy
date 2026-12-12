@@ -620,15 +620,85 @@ describe("validateContent with a video", () => {
     ]);
   });
 
-  it("keeps a post with a video from the networks that pigy publishes no videos to yet, and says so once", () => {
-    for (const network of ["linkedin", "threads"] as const) {
-      const limits = limitsSchema.parse({ network, maxCharacters: 500 });
-      expect(
-        validateContent(limits, with_({ duration: 999_999_999 })).map(
-          ({ code }) => code,
-        ),
-      ).toEqual(["videos_not_published"]);
+  const linkedin = limitsSchema.parse({
+    network: "linkedin",
+    maxCharacters: 3000,
+  });
+  const threads = limitsSchema.parse({
+    network: "threads",
+    maxCharacters: 500,
+  });
+
+  it("checks LinkedIn's minimum and maximum against the stored file, even for an older channel", () => {
+    expect(
+      validateContent(linkedin, with_({ size: 75_000, duration: 3000 })),
+    ).toEqual([]);
+    expect(
+      validateContent(
+        linkedin,
+        with_({ size: 500_000_000, duration: 1_800_000 }),
+      ),
+    ).toEqual([]);
+    for (const size of [74_999, 500_000_001]) {
+      expect(validateContent(linkedin, with_({ size }))).toMatchObject([
+        { code: "video_refused", rule: "bytes" },
+      ]);
     }
+    expect(
+      validateContent(
+        linkedin,
+        with_({ type: "video/quicktime", duration: 2999 }),
+      ),
+    ).toMatchObject([{ rule: "type" }, { rule: "duration" }]);
+  });
+
+  it("keeps one video and no images across all parts only where a thread becomes one post", () => {
+    const another = { text: "", video };
+    const image = {
+      text: "",
+      media: [
+        {
+          id: "image",
+          type: "image/png",
+          size: 1000,
+          width: 10,
+          height: 10,
+          alt: "",
+        } as const,
+      ],
+    };
+    for (const [part, code] of [
+      [another, "too_many_videos"],
+      [image, "video_with_images"],
+    ] as const) {
+      const content = { parts: [part, { text: "middle" }, another] };
+      expect(validateContent(threads, content)).toEqual([]);
+      expect(validateContent(linkedin, content)).toMatchObject([
+        { code, part: null },
+      ]);
+      expect(
+        validateContent({ network: "linkedin", limits: null }, content),
+      ).toMatchObject([{ code, part: null }]);
+    }
+  });
+
+  it("checks the frame rate, width and description for Threads", () => {
+    expect(
+      validateContent(
+        threads,
+        with_({ type: "video/quicktime", videoCodec: "hevc", frameRate: 60 }),
+      ),
+    ).toEqual([]);
+    expect(
+      validateContent(
+        threads,
+        with_({ width: 1921, frameRate: 22, alt: "x".repeat(1001) }),
+      ),
+    ).toMatchObject([
+      { rule: "size" },
+      { rule: "frame_rate" },
+      { code: "video_alt_too_long" },
+    ]);
   });
 
   it("names the part of a thread whose video it is", () => {
