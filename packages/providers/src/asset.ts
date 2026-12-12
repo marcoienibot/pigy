@@ -158,9 +158,11 @@ export async function fetchAsset(
           let read: ReadableStreamReadResult<Uint8Array>;
           try {
             read = await reader.read();
-          } catch (cause) {
-            // A body that breaks off, or takes too long.
-            throw failed(cause);
+          } catch {
+            // A broken stream can name the address in any kind of error.
+            // Keep only an abort from our side, never the reader's error.
+            if (signal.aborted) throw failed(signal.reason);
+            throw new AssetRefused("The image did not arrive in full.");
           }
           if (read.done) break;
           bytes += read.value.byteLength;

@@ -276,6 +276,31 @@ describe("fetchAsset", () => {
     expect(Date.now() - began).toBeLessThan(2000);
   });
 
+  it("keeps a broken response and its address out of the error after bytes have arrived", async () => {
+    const url = "https://files.example/private.png?secret";
+    const { fetch } = web({
+      [url]: () =>
+        file(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array(10));
+            },
+            pull(controller) {
+              controller.error(new Error(`The connection broke at ${url}`));
+            },
+          }),
+        ),
+    });
+    let received = 0;
+    const failure = await fetchAsset(fetch, url, limits, async (piece) => {
+      received += piece.length;
+    }).catch((error: unknown) => error);
+    expect(received).toBe(10);
+    expect(failure).toBeInstanceOf(AssetRefused);
+    expect(String(failure)).not.toContain(url);
+    expect(failure).not.toHaveProperty("cause");
+  });
+
   it("gives up on a host that does not answer in time, and on one that cannot be reached", async () => {
     const silent: Fetch = (_input, init) =>
       new Promise((_resolve, reject) => {
