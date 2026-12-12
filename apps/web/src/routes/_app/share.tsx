@@ -18,7 +18,7 @@ import {
   showingFiles,
 } from "@/lib/share";
 import { environmentLabels } from "@/lib/workspace";
-import { useMutate } from "@/sync/react";
+import { useMutate, useSyncState } from "@/sync/react";
 
 /**
  * Where what another app shares to pigy arrives: the share target of the
@@ -51,9 +51,10 @@ export const Route = createFileRoute("/_app/share")({
 });
 
 function Share() {
-  const { workspace, me } = Route.useRouteContext();
+  const { workspace, me, store } = Route.useRouteContext();
   const navigate = useNavigate();
   const mutate = useMutate();
+  const { unsaved } = useSyncState();
   // From the address as the browser has it: see `sharedFrom`. Read once,
   // when the screen is made, which it is anew in the other workspace when
   // the person changes to that one: the address stays as it is then.
@@ -110,6 +111,8 @@ function Share() {
 
   const save = async () => {
     if (!canSave || transfer.current) return;
+    const controller = new AbortController();
+    transfer.current = controller;
     setSaving(true);
     setStorageFailed(false);
     const pending = files.map((item) => ({
@@ -119,8 +122,6 @@ function Share() {
     if (pending.length) {
       // Do not discard the only copy on the device if the upload
       // store cannot accept it. A reload can then retry this share.
-      const controller = new AbortController();
-      transfer.current = controller;
       try {
         await uploadsFor(me.user.id).keepShared(
           workspace.id,
@@ -143,8 +144,13 @@ function Share() {
     for (const file of pending) {
       attachCheckedFile(file, partId, file.mediaId, mutate);
     }
-    // The uploads keep the files that they need.
+    // Files and draft live in separate databases. Keep the original
+    // share while the workspace retries a failed write, even offline.
+    // Leaving the screen must not redirect a different workspace.
+    await store.whenStored();
+    if (controller.signal.aborted) return;
     if (shared.files !== undefined) await forgetFiles(shared.files);
+    if (controller.signal.aborted) return;
     dropShared();
     keepOnDeviceOnce();
     // In the place of this address, so that going back does not offer
@@ -169,6 +175,12 @@ function Share() {
         )}
         {shared.files === undefined ? null : (
           <SharedAttachments media={media} />
+        )}
+        {saving && unsaved > 0 && (
+          <p role="alert" className="text-sm text-destructive">
+            The draft could not be saved on this device. Free up space and pigy
+            will try again automatically.
+          </p>
         )}
         {storageFailed && (
           <p role="alert" className="text-sm text-destructive">

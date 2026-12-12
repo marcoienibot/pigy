@@ -243,15 +243,21 @@ export class Uploads {
    * all its files in the upload store. Once their rows appear, resume()
    * takes them up just as it does on a reload.
    */
-  keepShared(
+  async keepShared(
     workspaceId: string,
     files: { mediaId: string; file: Blob }[],
     signal: AbortSignal,
   ): Promise<void> {
-    return this.deps.files.put(
-      files.map(({ mediaId, file }) => [fileKey(workspaceId, mediaId), file]),
-      signal,
-    );
+    const entries: [string, Blob][] = files.map(({ mediaId, file }) => [
+      fileKey(workspaceId, mediaId),
+      file,
+    ]);
+    await this.deps.files.put(entries, signal);
+    // A workspace switch can come too late to abort the transaction.
+    // No draft will reference these newly allocated IDs in that case.
+    if (signal.aborted) {
+      await Promise.all(entries.map(([key]) => this.deps.files.delete(key)));
+    }
   }
 
   /**

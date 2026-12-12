@@ -263,6 +263,30 @@ test("an upload asks for nothing until the server has the row of its image, and 
   expect(requests.filter((request) => request.includes("/two/"))).toEqual([]);
 });
 
+test("cancelling a committed share removes only the files of this transfer", async () => {
+  const { api } = server();
+  const files = memoryFiles();
+  const controller = new AbortController();
+  const other = `${workspaceId}/already-uploading`;
+  await files.put([[other, fileOf(12)]]);
+  const { uploads } = uploadsOf(api, {
+    ...files,
+    put: async (entries) => {
+      await files.put(entries);
+      controller.abort();
+    },
+  });
+  await uploads.keepShared(
+    workspaceId,
+    [
+      { mediaId: "first", file: fileOf(7) },
+      { mediaId: "second", file: fileOf(8) },
+    ],
+    controller.signal,
+  );
+  expect(await files.keys()).toEqual([other]);
+});
+
 test("an upload whose file the device could not keep is counted until it ends: signing out would lose it", async () => {
   const { api, completed } = server((request) =>
     // The server does not answer yet, so the upload goes on.

@@ -490,6 +490,116 @@ test("a video share waits for a decision offline and uploads after saving and re
   await screen.close();
 });
 
+test("an offline share survives a failed workspace write after the video was stored", async ({
+  ownPage: page,
+  context,
+}) => {
+  test.slow();
+  await serviceWorkerAnswersFor(page);
+  await context.setOffline(true);
+  const screen = await postShare(
+    context,
+    new URL(page.url()).origin,
+    { text: "Across the sound" },
+    [file("waves.mp4", mp4(640, 360, { seconds: 2 }), "video/mp4")],
+  );
+  const video = screen.getByRole("group", { name: "Video that was shared" });
+  await expect(video).toContainText("waves.mp4");
+  // The files store and the share still work. Only the workspace cannot
+  // commit the draft and its attachments, even on an automatic retry.
+  await screen.evaluate(() => {
+    const { transaction } = IDBDatabase.prototype;
+    IDBDatabase.prototype.transaction = function (names, mode, options) {
+      if (mode === "readwrite" && this.objectStoreNames.contains("outbox"))
+        throw new DOMException("No room left", "QuotaExceededError");
+      return transaction.call(this, names, mode, options);
+    };
+  });
+  await save(screen).click();
+  await expectSync(screen, /Not saved/);
+  await expect(screen.getByRole("alert")).toContainText(
+    "try again automatically",
+  );
+  expect(await waitingShares(screen)).toBe(1);
+  await expect(save(screen)).toBeDisabled();
+  // Reload without giving the in-memory draft a chance to retry.
+  await screen.reload();
+  await expect(video).toContainText("waves.mp4");
+  await save(screen).click();
+  await expect(editor(screen)).toHaveValue("Across the sound");
+  expect(await waitingShares(screen)).toBe(0);
+  await context.setOffline(false);
+  await expectSync(screen, "Synced");
+  await expect(draftRows(page)).toHaveCount(1);
+  await expect(
+    screen.getByRole("list", { name: "Video of the post" }),
+  ).toContainText("0:02");
+  await screen.close();
+});
+
+test("switching workspaces as the upload files commit leaves only the original share", async ({
+  ownPage: page,
+  context,
+}) => {
+  test.slow();
+  await serviceWorkerAnswersFor(page);
+  const screen = await postShare(
+    context,
+    new URL(page.url()).origin,
+    { text: "Another workspace" },
+    [file("pier.png", png(64, 64))],
+  );
+  await expect(pictures(screen)).toHaveCount(1);
+  // Complete the actual transaction first. It is now too late to abort
+  // it, but the share screen has not heard that it can create a draft.
+  await screen.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (this.name === "files") {
+        const tx = this.transaction;
+        const complete = tx.oncomplete;
+        tx.oncomplete = (event) => {
+          document.body.dataset.committed = tx.db.name;
+          window.addEventListener(
+            "finish-transfer",
+            () => complete?.call(tx, event),
+            { once: true },
+          );
+        };
+      }
+      return put.call(this, value, key);
+    };
+  });
+  await save(screen).click();
+  const body = screen.locator("body");
+  await expect(body).toHaveAttribute("data-committed", /\/files$/);
+  await switchTo(screen, "Live");
+  await expect(pictures(screen)).toHaveCount(1);
+  await screen.evaluate(() =>
+    window.dispatchEvent(new Event("finish-transfer")),
+  );
+  const pending = () =>
+    screen.evaluate(
+      () =>
+        new Promise<number>((resolve, reject) => {
+          const open = indexedDB.open(document.body.dataset.committed ?? "");
+          open.onsuccess = () => {
+            const db = open.result;
+            const count = db.transaction("files").objectStore("files").count();
+            count.onsuccess = () => resolve(count.result);
+            count.onerror = () => reject(count.error);
+            db.close();
+          };
+          open.onerror = () => reject(open.error);
+        }),
+    );
+  await expect.poll(pending).toBe(0);
+  expect(await waitingShares(screen)).toBe(1);
+  await expect(draftRows(page)).toHaveCount(0);
+  await expect(pictures(screen)).toHaveCount(1);
+  await screen.close();
+});
+
 test("a failed transfer to upload storage leaves an offline share available after reload", async ({
   ownPage: page,
   context,
