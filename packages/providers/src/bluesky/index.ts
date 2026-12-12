@@ -1417,6 +1417,17 @@ export function createBlueskyProvider({
       };
     },
 
+    canUseCardPicture(progress, index) {
+      // Choosing a record key fixes the whole embed, even when it
+      // has no picture. The parts after it have no key yet.
+      if (index > progress.parts.length) return true;
+      return (
+        index === progress.parts.length &&
+        (progress.state === null ||
+          notesSchema.safeParse(progress.state).data?.rkey === null)
+      );
+    },
+
     async uploadCardPicture(credentials, bytes) {
       const blob = thumbSchema.safeParse(
         await upload(parseCredentials(credentials), bytes, "image/jpeg"),

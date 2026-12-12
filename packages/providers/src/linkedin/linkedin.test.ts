@@ -351,44 +351,65 @@ describe("publishing", () => {
     expect(feed(test.world, ["linkedin"])[0]?.post.card).toEqual(card);
   });
 
-  it("guards both post steps when LinkedIn refuses a thumbnail and takes the article without it", async () => {
-    const test = setup();
-    const { credentials } = await connect(test);
-    const card = {
-      url: "https://example.test/",
-      title: "Article",
-      description: "A page",
-    };
-    const content = { parts: [{ text: card.url, card }] };
-    const thumbnail = await test.provider.uploadCardPicture?.(
-      credentials,
-      jpegFile(64, 48),
-    );
-    expect(thumbnail).toEqual(expect.stringMatching(/^urn:li:image:/));
-    const request = {
-      credentials,
-      content,
-      key: "target",
-      cardPictures: [thumbnail ?? null],
-    };
-    const step = (progress: PublishProgress | null) => {
-      expect(test.provider.stepRepeatsSafely?.({ content, progress })).toBe(
-        false,
+  it.each(["slow", "missing"])(
+    "guards each post while waiting for a %s thumbnail, for a minute at most",
+    async (why) => {
+      const test = setup();
+      const { credentials } = await connect(test);
+      const card = {
+        url: "https://example.test/",
+        title: "Article",
+        description: "A page",
+      };
+      const content = { parts: [{ text: card.url, card }] };
+      if (why === "slow")
+        test.simulator.arm({ kind: "slow-processing", operation: "upload" });
+      const thumbnail = await test.provider.uploadCardPicture?.(
+        credentials,
+        jpegFile(64, 48),
       );
-      return test.provider.publishStep({ ...request, progress });
-    };
-    test.world.table("linkedin", "image").delete(String(thumbnail));
-    const refused = await step(null);
-    expect(refused.done).toBe(false);
-    expect(published(test)).toEqual([]);
-    expect((await step(refused)).done).toBe(true);
-    const sent = await Promise.all(
-      test.requests.filter(posts).map((request) => request.json()),
-    );
-    expect(sent[0]).toHaveProperty("content.article.thumbnail", thumbnail);
-    expect(sent[1]).not.toHaveProperty("content.article.thumbnail");
-    expect(feed(test.world).map(({ post }) => post.card)).toEqual([card]);
-  });
+      expect(thumbnail).toEqual(expect.stringMatching(/^urn:li:image:/));
+      const request = {
+        credentials,
+        content,
+        key: "target",
+        cardPictures: [thumbnail ?? null],
+      };
+      const step = (progress: PublishProgress | null) => {
+        expect(test.provider.stepRepeatsSafely?.({ content, progress })).toBe(
+          false,
+        );
+        return test.provider.publishStep({ ...request, progress });
+      };
+      if (why === "missing")
+        test.world.table("linkedin", "image").delete(String(thumbnail));
+      let progress = await step(null);
+      const waits = why === "slow" ? slowProcessingMs / 10_000 : 6;
+      for (let count = 0; count < waits; count++) {
+        expect(progress).toMatchObject({ done: false, waitSeconds: 10 });
+        expect(published(test)).toEqual([]);
+        test.world.advance(progress.waitSeconds * 1000);
+        progress = await step(progress);
+      }
+      if (why === "missing") {
+        expect(progress).toMatchObject({ done: false, waitSeconds: 0 });
+        progress = await step(progress);
+      }
+      expect(progress.done).toBe(true);
+      const sent = await Promise.all(
+        test.requests.filter(posts).map((request) => request.json()),
+      );
+      expect(sent).toHaveLength(waits + (why === "missing" ? 2 : 1));
+      for (const attempt of sent.slice(0, waits + 1)) {
+        expect(attempt).toHaveProperty("content.article.thumbnail", thumbnail);
+      }
+      if (why === "missing")
+        expect(sent.at(-1)).not.toHaveProperty("content.article.thumbnail");
+      expect(feed(test.world).map(({ post }) => post.card)).toEqual([
+        why === "slow" ? { ...card, picture: expect.any(String) } : card,
+      ]);
+    },
+  );
 
   it("does not fall back to a second post on an uncertain answer to an article with a thumbnail", async () => {
     const test = setup();

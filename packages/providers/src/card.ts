@@ -1,5 +1,5 @@
 import { type Fetch, type LinkCard, linkCardSchema } from "@pigy/core";
-import { fetchAsset } from "./asset.ts";
+import { AssetRefused, fetchAsset } from "./asset.ts";
 import { ProviderError } from "./errors.ts";
 import { askableUrl } from "./host.ts";
 import { decodeEntities } from "./html.ts";
@@ -685,8 +685,10 @@ export async function fetchCardPicture(
       { ownHosts, signal },
     );
     return bytes.subarray(0, at);
-  } catch {
-    // Even the cause of an error from fetch can name the address.
-    return null;
+  } catch (error) {
+    if (error instanceof AssetRefused || signal.aborted) return null;
+    // The caller records a diagnostic without the exception: even
+    // the cause of an error from fetch can name the address.
+    throw error;
   }
 }

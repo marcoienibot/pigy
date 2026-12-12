@@ -11,7 +11,7 @@ import {
   type PostContent,
   validateContent,
 } from "@pigy/core";
-import { pngFile } from "@pigy/core/test-images";
+import { jpegFile, pngFile } from "@pigy/core/test-images";
 import {
   entitiesOf,
   feed,
@@ -102,8 +102,8 @@ export type Shown = {
   text: string;
   /** Each link, mention and hashtag: its kind, and how it is written. */
   entities: [kind: string, written: string][];
-  /** The address and the title of the card, or null without one. */
-  card: { url: string; title: string } | null;
+  /** The card and any uploaded picture the network shows with it. */
+  card: { url: string; title: string; picture?: string } | null;
   /** Its images, in order: what each is said to show, and how large it is. */
   images: { alt: string; width: number; height: number }[];
 };
@@ -113,7 +113,13 @@ export function shownIn(world: SimWorld, network: Network): Shown[] {
   return feed(world, [network]).map(({ post }) => ({
     text: post.text,
     entities: entitiesOf(post).map(([kind, written]) => [kind, written]),
-    card: post.card ? { url: post.card.url, title: post.card.title } : null,
+    card: post.card
+      ? {
+          url: post.card.url,
+          title: post.card.title,
+          ...(post.card.picture && { picture: post.card.picture }),
+        }
+      : null,
     images: (post.images ?? []).map(({ alt, width, height }) => ({
       alt,
       width,
@@ -311,6 +317,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
         key?: string;
         /** The card that comes with each part, by its place. */
         cards?: (LinkCard | undefined)[];
+        cardPictures?: Json[];
         /** The images of each part, by its place: see `imagesOf`. */
         images?: (TestImage[] | undefined)[];
       } = {},
@@ -374,6 +381,7 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
           ...accessOf(harness),
           content,
           key,
+          ...(options.cardPictures && { cardPictures: options.cardPictures }),
           ...(options.images && { media }),
         },
         runner,
@@ -711,6 +719,35 @@ export function describeProvider(name: string, setup: () => Promise<Harness>) {
               ? "As pigy read the page"
               : // What the page of the simulated web says of itself.
                 "The example page",
+        });
+      });
+
+      it("shows an uploaded JPEG on the card of a link", async ({ skip }) => {
+        const harness = await setup();
+        const { simulation, provider } = harness;
+        if (!simulation || cardMaker[provider.network] !== "pigy")
+          return skip("This takes a simulated network that accepts cards");
+        const upload = provider.uploadCardPicture;
+        if (!upload)
+          throw new Error("The provider cannot upload a card picture");
+        const picture = await withAccess(harness, (credentials) =>
+          upload(credentials, jpegFile(120, 80)),
+        );
+        const url = "https://example.test/";
+        const card = {
+          url,
+          title: "Illustrated",
+          description: "",
+          hasPicture: true as const,
+        };
+        await publishParts(harness, [`${harness.tag} ${url}`], {
+          cards: [card],
+          cardPictures: [picture],
+        });
+        expect(simulation.shown()[0]?.card).toEqual({
+          url,
+          title: card.title,
+          picture: expect.any(String),
         });
       });
 

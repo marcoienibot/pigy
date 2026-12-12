@@ -984,19 +984,25 @@ export async function deliver(
     // inserting a numbered publish step would move LinkedIn's first
     // post past the note of a run that began before pictures, or one
     // in which the page offered none. Keep only the public reference.
-    const cardPictures: Json[] = [];
+    const cardPictures: Json[] = content.parts.map(() => null);
     const upload = provider.uploadCardPicture;
     if (upload) {
       for (const [index, { card }] of content.parts.entries()) {
         if (!card?.hasPicture) continue;
+        if (
+          prepared.progress &&
+          provider.canUseCardPicture?.(prepared.progress, index) === false
+        )
+          continue;
         const name = `card-picture-${index + 1}`;
-        cardPictures[index] = await tried(name, async () => {
+        const reference = await tried(name, async () => {
           const picture = await readCardPicture(
             reach.fetch,
             card,
             ownHosts,
             imagesTransformer(env.IMAGES),
             deadline,
+            { ...where, step: name },
           );
           if (!picture) return null;
           try {
@@ -1007,8 +1013,12 @@ export async function deliver(
             // Nothing has posted. Even a lost upload leaves the text
             // card. An error may quote the upload, so log none of it.
             if (error instanceof Ended || error instanceof Unasked) throw error;
-            if (!(error instanceof ProviderError)) {
-              log.warn("delivery", "The picture of a card was not uploaded", {
+            if (error instanceof ProviderError) {
+              // Keep the rate limit in the result for replay. Old
+              // results are references (strings or objects) or null.
+              if (error.status === 429) return false;
+            } else {
+              log.error("delivery", "The picture of a card was not uploaded", {
                 ...where,
                 step: name,
               });
@@ -1016,6 +1026,8 @@ export async function deliver(
             return null;
           }
         });
+        if (reference === false) break;
+        cardPictures[index] = reference;
       }
     }
     await publish(

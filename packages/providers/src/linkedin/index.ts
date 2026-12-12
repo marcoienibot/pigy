@@ -641,6 +641,11 @@ export function createLinkedInProvider({
       return { network: "linkedin", maxCharacters: linkedInMaxCharacters };
     },
 
+    canUseCardPicture(progress) {
+      const notes = notesOf(progress.state);
+      return progress.parts.length === 0 && !!notes && !notes.withoutThumbnail;
+    },
+
     async uploadCardPicture(credentials, bytes) {
       const urn = await upload(
         parseCredentials(credentials),
@@ -893,23 +898,17 @@ export function createLinkedInProvider({
           );
         }
       }
-      // GUESS: LinkedIn names the URN or the thumbnail field when
-      // refusing an article for its image. Only a clear refusal gets a
-      // second post step, guarded by sendingOnce like the first.
-      if (
-        thumbnail &&
-        ![401, 403, 426, 429].includes(status) &&
-        (message.includes(thumbnail) || /\bthumbnail\b/i.test(message))
-      ) {
-        return stepped({ ...notes, withoutThumbnail: true });
-      }
       // A refusal for an image of the post: one that LinkedIn is still
       // working on, or one that it no longer has. Nothing was posted. The
       // statuses that say something else go their own way: an access, a
       // version, a limit.
+      // GUESS: for a thumbnail LinkedIn names its URN or the field.
+      const thumbnailRefused =
+        thumbnail &&
+        (message.includes(thumbnail) || /\bthumbnail\b/i.test(message));
       if (
         ![401, 403, 426, 429].includes(status) &&
-        notes.images.some((urn) => message.includes(urn))
+        (thumbnailRefused || notes.images.some((urn) => message.includes(urn)))
       ) {
         const refusedSince = notes.refusedSince ?? now().getTime();
         if (notes.waits < maxImageWaits) {
@@ -918,6 +917,11 @@ export function createLinkedInProvider({
             imageWaitSeconds,
           );
         }
+        // A thumbnail is optional. Give it the same minute as an
+        // attachment, then send the article without it. Each post is
+        // a separate step, guarded by sendingOnce like the first.
+        if (thumbnailRefused)
+          return stepped({ ...notes, withoutThumbnail: true });
         if (notes.restarts < maxRestarts) {
           return stepped({
             images: [],

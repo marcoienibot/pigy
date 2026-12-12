@@ -13,8 +13,10 @@ import {
   sandboxLink,
 } from "@pigy/core";
 import { jpegFile } from "@pigy/core/test-images";
+import { webImages } from "@pigy/simulators/web";
 import { entitiesOf, feed } from "@pigy/simulators/world";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { providerOf } from "../src/network/providers.ts";
 import { cardsAtOnce } from "../src/publish/cards.ts";
 import { lostTrackMessage } from "../src/publish/delivery.ts";
 import {
@@ -27,6 +29,7 @@ import {
   connectThreadsInSandbox,
   connectThreadsLive,
 } from "./channels.ts";
+import { deployment } from "./clock.ts";
 import {
   type Browser,
   entriesOf,
@@ -930,6 +933,12 @@ describe("the picture of a link card", () => {
       expect(await ended(client, draft.postId)).toMatchObject({
         status: "sent",
       });
+      // LinkedIn lost the answer to initializeUpload, Bluesky to uploadBlob.
+      // A failure before either would leave the same text card.
+      const { world } = test.network;
+      expect(
+        world.table(network, network === "linkedin" ? "image" : "blob").all(),
+      ).toHaveLength(1);
       expect(
         feed(test.network.world, [network]).map(({ post }) => post.card),
       ).toEqual([
@@ -942,6 +951,157 @@ describe("the picture of a link card", () => {
       ]);
     },
   );
+
+  it.each([true, false])(
+    "does not fetch or upload a picture on retry for a saved Bluesky embed (picture: %s)",
+    async (withPicture) => {
+      let refuse = true;
+      const { test, client, workspace, channel } = await withChannel(
+        "bluesky",
+        "live",
+        {
+          interceptNetwork: (next) => async (input, init) => {
+            const url = urlOf(input);
+            if (
+              refuse &&
+              !withPicture &&
+              url.endsWith("com.atproto.repo.uploadBlob")
+            )
+              return new Response(null, { status: 400 });
+            if (refuse && url.endsWith("com.atproto.repo.createRecord")) {
+              refuse = false;
+              return Response.json(
+                { error: "InvalidRequest", message: "Not now" },
+                { status: 400 },
+              );
+            }
+            return next(input, init);
+          },
+        },
+      );
+      const draft = await writeDraft(client, workspace, link);
+      const [targetId = ""] = await publishTo(client, draft.postId, channel);
+      await ended(client, draft.postId);
+      expect(targetOf(client, targetId).status).toBe("error");
+      const pictures = () =>
+        test.network.requests.filter(
+          (request) =>
+            request === `GET ${webImages.image}` ||
+            request.endsWith("com.atproto.repo.uploadBlob"),
+        );
+      const before = pictures();
+      expect(before).toContain(`GET ${webImages.image}`);
+      expect(before.some((request) => request.endsWith("uploadBlob"))).toBe(
+        true,
+      );
+      await retry(client, targetId);
+      expect(await ended(client, draft.postId)).toMatchObject({
+        status: "sent",
+      });
+      expect(pictures()).toEqual(before);
+      const card = feed(test.network.world, ["bluesky"])[0]?.post.card;
+      expect(card?.url).toBe(link);
+      expect(Boolean(card?.picture)).toBe(withPicture);
+    },
+  );
+
+  it("does not fetch or upload another picture after LinkedIn's fallback to a text card", async () => {
+    let refuse = true;
+    const { test, client, workspace, channel } = await withChannel(
+      "linkedin",
+      "live",
+      {
+        interceptNetwork: (next) => async (input, init) => {
+          if (urlOf(input).endsWith("/rest/posts")) {
+            if (String(init?.body).includes('"thumbnail"'))
+              return Response.json(
+                { message: "Invalid thumbnail" },
+                { status: 422 },
+              );
+            // Fail the post after the adapter has recorded the fallback.
+            if (refuse) {
+              refuse = false;
+              return Response.json({ message: "Not now" }, { status: 400 });
+            }
+          }
+          return next(input, init);
+        },
+      },
+    );
+    const draft = await writeDraft(client, workspace, link);
+    const [targetId = ""] = await publishTo(client, draft.postId, channel);
+    await ended(client, draft.postId);
+    expect(targetOf(client, targetId).status).toBe("error");
+    expect(refuse).toBe(false);
+    await retry(client, targetId);
+    expect(await ended(client, draft.postId)).toMatchObject({ status: "sent" });
+    const { requests, world } = test.network;
+    expect(
+      requests.filter((request) => request === `GET ${webImages.image}`),
+    ).toHaveLength(1);
+    expect(
+      requests.filter((request) => request.includes("initializeUpload")),
+    ).toHaveLength(1);
+    const card = feed(world, ["linkedin"])[0]?.post.card;
+    expect(card?.url).toBe(link);
+    expect(card?.picture).toBeUndefined();
+  });
+
+  it("stops uploading after a 429 and sends the remaining cards without pictures", async () => {
+    let uploads = 0;
+    const { test, client, workspace, channel, workflows } = await withChannel(
+      "bluesky",
+      "live",
+      {
+        interceptNetwork: (next) => async (input, init) => {
+          if (
+            urlOf(input).endsWith("com.atproto.repo.uploadBlob") &&
+            ++uploads === 1
+          )
+            return new Response(null, { status: 429 });
+          return next(input, init);
+        },
+      },
+    );
+    // See the part slots as publishStep receives them. A sparse array
+    // would look the same as explicit nulls after JSON serialization.
+    let pictures: unknown;
+    deployment.providerOf = (...args) => {
+      const connection = providerOf(...args);
+      const { publishStep } = connection.provider;
+      connection.provider.publishStep = (request) => {
+        pictures = request.cardPictures;
+        return publishStep(request);
+      };
+      return connection;
+    };
+    const draft = await writeDraft(
+      client,
+      workspace,
+      "Intro",
+      link,
+      `Also ${link}`,
+    );
+    await publishTo(client, draft.postId, channel);
+    expect(await ended(client, draft.postId)).toMatchObject({ status: "sent" });
+    expect(pictures).toStrictEqual([null, null, null]);
+    expect(uploads).toBe(1);
+    // A replay must see the rate limit even when it runs no upload.
+    const [run] = await workflows.get();
+    expect(await run?.waitForStepResult({ name: "card-picture-2" })).toEqual({
+      value: false,
+    });
+    expect(
+      test.network.requests.filter(
+        (request) => request === `GET ${webImages.image}`,
+      ),
+    ).toHaveLength(1);
+    const cards = feed(test.network.world, ["bluesky"]).flatMap(({ post }) =>
+      post.card ? [post.card] : [],
+    );
+    expect(cards.map((card) => card.url)).toEqual([link, link]);
+    expect(cards.some((card) => card.picture)).toBe(false);
+  });
 
   it.each(["bluesky", "linkedin"] as const)(
     "skips even the page for a card that an attachment replaces on %s",
@@ -984,10 +1144,17 @@ describe("the picture of a link card", () => {
     [
       "a broken connection",
       () => {
-        throw new Error(picture);
+        throw new TypeError(picture);
       },
     ],
-  ] as const)("leaves the text card alone for %s", async (_, answer) => {
+    [
+      "an internal failure",
+      () => {
+        throw new Error(`The file at ${picture} contains private bytes`);
+      },
+    ],
+  ] as const)("leaves the text card alone for %s", async (why, answer) => {
+    const errors = expectErrors();
     const { test, client, workspace, channel } = await withChannel(
       "bluesky",
       "live",
@@ -1006,6 +1173,17 @@ describe("the picture of a link card", () => {
     await publishTo(client, draft.postId, channel);
     expect(await ended(client, draft.postId)).toMatchObject({ status: "sent" });
     expect(test.network.requests.join(" ")).not.toContain("uploadBlob");
+    expect(test.network.requests).toContain(`GET ${picture}`);
+    const entries = entriesOf(errors);
+    if (why === "an internal failure") {
+      expect(entries).toEqual([
+        expect.objectContaining({ kind: "delivery", step: "card-picture-1" }),
+      ]);
+      expect(entries[0]).not.toHaveProperty("error");
+      expect(JSON.stringify(entries)).not.toMatch(/pictures\.example|private/);
+    } else {
+      expect(entries).toEqual([]);
+    }
     expect(feed(test.network.world, ["bluesky"])[0]?.post.card).toEqual({
       url: link,
       title: "Article",

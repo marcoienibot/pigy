@@ -2,12 +2,17 @@ import {
   chunksOf,
   cleanImage,
   type Fetch,
+  ImageRefused,
   type LinkCard,
   scanImage,
 } from "@pigy/core";
 import { fetchCardPicture } from "@pigy/providers/card";
 import { type LogContext, log } from "../log.ts";
-import { type ImageTransformer, makeVariant } from "../media/transform.ts";
+import {
+  type ImageTransformer,
+  makeVariant,
+  VariantFailed,
+} from "../media/transform.ts";
 
 /**
  * What the step `cards` of the publishing workflow does: it reads the
@@ -118,6 +123,11 @@ export async function readCards(
   return [...cards];
 }
 
+const maxSourceSide = 8192;
+const maxSourcePixels = 16_000_000;
+const pictureSide = 1200;
+const maxPictureBytes = 1_000_000;
+
 /**
  * A page chooses the file, so be stricter than for an attachment. Check
  * the layout and strip metadata before the decoder sees it. Always make
@@ -133,9 +143,9 @@ async function pictureOf(
   const file = new Blob([bytes]);
   const facts = await scanImage(chunksOf(file.stream()));
   if (
-    facts.width > 8192 ||
-    facts.height > 8192 ||
-    facts.width * facts.height > 16_000_000
+    facts.width > maxSourceSide ||
+    facts.height > maxSourceSide ||
+    facts.width * facts.height > maxSourcePixels
   )
     return null;
   const pieces: Uint8Array[] = [];
@@ -143,7 +153,6 @@ async function pictureOf(
     pieces.push(piece);
   });
   const clean = new Blob(pieces);
-  const side = 1200;
   const picture = await makeVariant(
     transformer,
     async () => {
@@ -151,13 +160,22 @@ async function pictureOf(
       return clean.stream();
     },
     {
-      width: Math.min(side, facts.width),
-      height: Math.min(side, facts.height),
+      width: Math.min(pictureSide, facts.width),
+      height: Math.min(pictureSide, facts.height),
     },
-    { type: "image/jpeg", maxBytes: 1_000_000, maxPixels: side * side },
+    {
+      type: "image/jpeg",
+      maxBytes: maxPictureBytes,
+      maxPixels: pictureSide * pictureSide,
+    },
   );
   const { type, width, height, animated } = picture.facts;
-  if (type !== "image/jpeg" || animated || width > side || height > side)
+  if (
+    type !== "image/jpeg" ||
+    animated ||
+    width > pictureSide ||
+    height > pictureSide
+  )
     return null;
   return picture.bytes;
 }
@@ -173,6 +191,7 @@ export async function readCardPicture(
   ownHosts: readonly string[],
   transformer: ImageTransformer,
   deadline: Deadline,
+  where: LogContext = {},
 ): Promise<Uint8Array | null> {
   const controller = new AbortController();
   const { signal } = controller;
@@ -183,7 +202,14 @@ export async function readCardPicture(
   const { passed, clear } = deadline(cardsDeadlineMs);
   try {
     return await Promise.race([read(), passed.then(() => null)]);
-  } catch {
+  } catch (error) {
+    if (!(error instanceof ImageRefused || error instanceof VariantFailed)) {
+      log.error(
+        "delivery",
+        "The picture of a card could not be read or converted",
+        where,
+      );
+    }
     return null;
   } finally {
     controller.abort();

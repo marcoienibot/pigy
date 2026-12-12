@@ -494,12 +494,22 @@ export type Provider = {
   mentionable?(names: readonly string[]): Promise<string[]>;
 
   /**
+   * On a new attempt, whether a picture for the part at `index` can
+   * still be used. Only the adapter knows what it has already decided
+   * in its progress. A false answer spares the download and the upload.
+   */
+  canUseCardPicture?(progress: PublishProgress, index: number): boolean;
+
+  /**
    * Uploads a still JPEG for the card of one link. One repeatable step
    * of its own, like a media upload, which never posts. The result is a
    * public reference only, checked again in publishStep. A failure leaves
    * the card without a picture. Only providers that need one have this.
    */
-  uploadCardPicture?(credentials: Json, bytes: Uint8Array): Promise<Json>;
+  uploadCardPicture?(
+    credentials: Json,
+    bytes: Uint8Array,
+  ): Promise<string | { [key: string]: Json } | null>;
 
   /**
    * Takes the publishing of a post one step further and returns how far it

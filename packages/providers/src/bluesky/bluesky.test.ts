@@ -1402,6 +1402,10 @@ describe("publishing", () => {
       refs: Json[];
     };
     const old: PublishProgress = { ...chosen, state: { did, rkey, refs } };
+    // Even the absence of an embed is settled once the key is chosen.
+    // The part after it can still take a picture.
+    expect(test.provider.canUseCardPicture?.(old, 0)).toBe(false);
+    expect(test.provider.canUseCardPicture?.(old, 1)).toBe(true);
     // That pigy wrote the part as the text that it is, and never heard
     // the answer: the PDS has it under the key.
     const uri = `at://${test.ada.id}/app.bsky.feed.post/${String(rkey)}`;
@@ -1427,6 +1431,7 @@ describe("publishing", () => {
     const taken = await step(old);
     expect(taken.parts.map(({ id }) => id)).toEqual([uri]);
     expect(written).toBe(0);
+    expect(test.provider.canUseCardPicture?.(taken, 1)).toBe(true);
     // The thread goes on: the next step chooses the key of the second
     // part, and notes what this pigy marks in it.
     test.intercept(undefined);
