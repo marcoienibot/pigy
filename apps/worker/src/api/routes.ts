@@ -3,6 +3,7 @@ import {
   idSchema,
   maxImageBytes,
   maxUploading,
+  networks,
   uploadChunks,
   uuidv7,
 } from "@pigy/core";
@@ -12,7 +13,6 @@ import {
   apiOperations,
   apiRateLimit,
   apiTime,
-  type CreatePostRequest,
   createPostRequestSchema,
   fileArrivalMs,
   idempotencyKeySchema,
@@ -22,7 +22,6 @@ import {
   movePostRequestSchema,
   openApiDocument,
   putPostingScheduleRequestSchema,
-  type UpdatePostRequest,
   updatePostRequestSchema,
 } from "@pigy/core/api";
 import { drizzle } from "drizzle-orm/d1";
@@ -38,7 +37,12 @@ import { log } from "../log.ts";
 import { imagesTransformer } from "../media/transform.ts";
 import { countUploads } from "../media/uses.ts";
 import { reachOf } from "../network/reach.ts";
-import type { ApiAnswer, ApiCall, TakenFile } from "../workspace/api.ts";
+import type {
+  ApiAnswer,
+  ApiCall,
+  PostIntake,
+  TakenFile,
+} from "../workspace/api.ts";
 import type { ApiRepeat } from "../workspace/store.ts";
 import {
   abandonIntake,
@@ -49,6 +53,7 @@ import {
 import { docsPage } from "./docs.ts";
 import { type ApiKeyAuth, ownerWithoutAccess, verifyApiKey } from "./keys.ts";
 import {
+  AddressRefused,
   addressesOf,
   dropFiles,
   FileRefused,
@@ -236,6 +241,7 @@ function postsQuery(c: ApiContext) {
 /** Reserve all the IDs before taking any of their files into the bucket. */
 type FileIntake = {
   ids: string[];
+  post?: PostIntake;
   take(intake: Intake): Promise<{
     call: ApiCall;
     /** For a raw file the fingerprint is only available after intake. */
@@ -264,13 +270,21 @@ type CallOf = (
 function withFiles(
   c: ApiContext,
   { fetch, now, assetTimeoutMs }: AppDependencies,
-  body: CreatePostRequest | UpdatePostRequest,
-  call: (files: TakenFile[] | undefined) => ApiCall,
+  call: Extract<ApiCall, { op: "createPost" | "updatePost" }>,
 ): ReturnType<CallOf> {
+  const { body } = call;
   const { addresses, weight } = addressesOf(body, now());
-  if (addresses.length === 0) return call(undefined);
+  if (addresses.length === 0) return call;
   return {
     ids: addresses.map(({ id }) => id),
+    post: {
+      id: call.op === "updatePost" ? call.id : null,
+      channelIds: body.channelIds,
+      mode: body.mode,
+      saveToDraft: body.saveToDraft,
+      services: networks.filter((service) => body.metadata?.[service]),
+      kinds: addresses.map(({ kind }) => kind),
+    },
     take: async (intake) => {
       // Only a new call fetches files.
       await countedUploads(c, now(), weight);
@@ -285,7 +299,7 @@ function withFiles(
         assetTimeoutMs,
         ownHosts,
       );
-      return { call: call(files) };
+      return { call: { ...call, files } };
     },
   };
 }
@@ -324,22 +338,13 @@ const workspaceRoutes = {
   createPost: (c, text, dependencies) => {
     const body = parseBody(text, createPostRequestSchema);
     checkSharing(body, true);
-    return withFiles(c, dependencies, body, (files) => ({
-      op: "createPost",
-      body,
-      files,
-    }));
+    return withFiles(c, dependencies, { op: "createPost", body });
   },
   updatePost: (c, text, dependencies) => {
     const id = idOf(c, "post");
     const body = parseBody(text, updatePostRequestSchema);
     checkSharing(body, false);
-    return withFiles(c, dependencies, body, (files) => ({
-      op: "updatePost",
-      id,
-      body,
-      files,
-    }));
+    return withFiles(c, dependencies, { op: "updatePost", id, body });
   },
   deletePost: (c) => ({ op: "deletePost", id: idOf(c, "post") }),
   movePost: (c, text) => ({
@@ -484,7 +489,7 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
   const withIntake = async (
     c: ApiContext,
     operation: ApiOperation,
-    { ids, take }: FileIntake,
+    { ids, post, take }: FileIntake,
     repeat?: ApiRepeat,
   ) => {
     const { workspace, key } = c.var.api;
@@ -519,6 +524,7 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
         workspace,
         ids,
         repeat,
+        post,
       );
       if (decision === "frozen") {
         c.header("WWW-Authenticate", "Bearer");
@@ -538,8 +544,27 @@ export function apiRoutes(dependencies: AppDependencies): Hono<ApiEnv> {
         // stores the clean copy or the digest is being computed.
         if (intake.signal.aborted) throw interrupted();
       } catch (error) {
-        await abandon();
-        throw error;
+        try {
+          if (!repeat || !(error instanceof AddressRefused)) throw error;
+          if (intake.signal.aborted) throw interrupted();
+          // A concurrent request may have committed while we fetched.
+          // Hand over only the safe field refusal and the reservation IDs.
+          return await callWorkspaceApi(
+            c.env.WORKSPACE,
+            workspace,
+            {
+              op: "refuseFiles",
+              ids,
+              field: error.field,
+              message: error.message,
+            },
+            key.id,
+            repeat,
+          );
+        } finally {
+          // Even a lost reply to a refusal leaves no rows for these files.
+          await abandon();
+        }
       }
       // Once dispatched the call may have committed even if it throws.
       // Only an explicit refusal or repeat lets us delete these files.

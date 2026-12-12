@@ -10,7 +10,7 @@ import type { DrizzleD1Database } from "drizzle-orm/d1";
 import { workspaces } from "../db/schema.ts";
 import type { Bindings } from "../env.ts";
 import { log } from "../log.ts";
-import type { ApiAnswer, ApiCall } from "./api.ts";
+import type { ApiAnswer, ApiCall, PostIntake } from "./api.ts";
 import type {
   ApiRepeat,
   ChannelAccess,
@@ -389,10 +389,11 @@ export async function beginIntake(
   workspace: WorkspaceIdentity,
   ids: string[],
   repeat?: ApiRepeat,
+  post?: PostIntake,
 ): Promise<IntakeDecision> {
   const begun = await namespace
     .getByName(workspace.id)
-    .beginIntake(workspace, ids, repeat);
+    .beginIntake(workspace, ids, repeat, post);
   if (begun === undefined) throw foreign(workspace);
   return begun;
 }

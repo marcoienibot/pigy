@@ -2,12 +2,15 @@ import {
   canonicalTimeZone,
   defaultSettings,
   type ImageFacts,
+  idSchema,
   inReadingOrder,
   type MutatorArgs,
   type MutatorName,
   maxApiTime,
+  mediaKinds,
   type Network,
   networkNames,
+  networkSchema,
   networks,
   ownParts,
   ownTextMutations,
@@ -33,7 +36,9 @@ import {
   apiDays,
   apiMediaSchema,
   apiTime,
+  assetLimits,
   type CreatePostRequest,
+  createPostRequestSchema,
   defaultApiPageSize,
   type ListPostsQuery,
   type MovePostRequest,
@@ -43,6 +48,7 @@ import {
 } from "@pigy/core/api";
 import { and, desc, eq, exists, isNull, ne, sql } from "drizzle-orm";
 import type { DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
+import { z } from "zod";
 import { storageRefusal } from "../media/uses.ts";
 import { contentFor } from "./content.ts";
 import { media, posts, postTargets, workspaceRecord } from "./schema.ts";
@@ -75,6 +81,16 @@ import { findRows, readRow, readRows } from "./synced.ts";
  */
 export type TakenFile = { id: string; facts: ImageFacts | VideoFacts };
 
+/** Enough to check a post before fetching files. No text or addresses. */
+export const postIntakeSchema = createPostRequestSchema
+  .pick({ channelIds: true, mode: true, saveToDraft: true })
+  .extend({
+    id: idSchema.nullable(),
+    services: z.array(networkSchema).max(networks.length),
+    kinds: z.array(z.enum(mediaKinds)).min(1).max(assetLimits.perRequest),
+  });
+export type PostIntake = z.infer<typeof postIntakeSchema>;
+
 /** A call of the API, as the Worker hands it to the object. */
 export type ApiCall =
   | { op: "listChannels" }
@@ -98,6 +114,7 @@ export type ApiCall =
   | { op: "getPostingSchedule" }
   | { op: "putPostingSchedule"; body: PutPostingScheduleRequest }
   | { op: "createMedia"; file: TakenFile }
+  | { op: "refuseFiles"; ids: string[]; field: string; message: string }
   | { op: "getMedia"; id: string };
 
 /**
@@ -118,6 +135,7 @@ const callWrites: Record<ApiCall["op"], boolean> = {
   getPostingSchedule: false,
   putPostingSchedule: true,
   createMedia: true,
+  refuseFiles: true,
   getMedia: false,
 };
 
@@ -160,18 +178,21 @@ type ApiRead = Extract<
 /** The longest message of a refusal that is kept. None is as long. */
 const maxKeptMessageLength = 1000;
 
+/** A refusal fits under its key, including one made before reservation. */
+export function keptRefusal(answer: ApiRefusal["answer"]): KeptApiAnswer {
+  const { status, field } = answer;
+  const message = answer.message.slice(0, maxKeptMessageLength);
+  return {
+    ok: false,
+    status,
+    message,
+    ...(field !== undefined && { field }),
+  };
+}
+
 /** What to keep of the write `call`, which was answered with `answer`. */
 export function keptOf(call: ApiCall, answer: ApiAnswer): KeptApiAnswer {
-  if (!answer.ok) {
-    const { status, field } = answer;
-    const message = answer.message.slice(0, maxKeptMessageLength);
-    return {
-      ok: false,
-      status,
-      message,
-      ...(field !== undefined && { field }),
-    };
-  }
+  if (!answer.ok) return keptRefusal(answer);
   const { status } = answer;
   switch (call.op) {
     case "createPost":
@@ -274,6 +295,105 @@ function statusOf(code: RejectionCode): number {
   }
 }
 
+/** One that was put aside is as good as gone. */
+function postOf(db: DrizzleSqliteDODatabase, id: string): Row<"post"> {
+  const post = readRow(db, "post", id);
+  if (!post || post.trashedAt !== null) {
+    throw new ApiRefusal(404, "There is no such post");
+  }
+  return post;
+}
+
+function editablePost(db: DrizzleSqliteDODatabase, id: string) {
+  const post = postOf(db, id);
+  if (post.status !== "draft" && post.status !== "scheduled") {
+    throw new ApiRefusal(
+      409,
+      "This post has gone out and can no longer be changed",
+    );
+  }
+  return post;
+}
+
+function chosenChannel(db: DrizzleSqliteDODatabase, id: string) {
+  const channel = readRow(db, "channel", id);
+  if (!channel) {
+    throw new ApiRefusal(
+      400,
+      `channelIds: ${id} is not a channel of this workspace`,
+      "channelIds",
+    );
+  }
+  return channel;
+}
+
+function checkedTargets<T extends { channelId: string }>(
+  db: DrizzleSqliteDODatabase,
+  targets: T[],
+  publish: boolean,
+) {
+  if (publish && !targets.length) {
+    throw new ApiRefusal(
+      400,
+      "channelIds: Choose at least one channel to publish to",
+      "channelIds",
+    );
+  }
+  return targets.map((target) => {
+    const channel = chosenChannel(db, target.channelId);
+    if (publish && channel.status === "needs_reconnect") {
+      throw new ApiRefusal(
+        400,
+        `channelIds: ${channel.handle} has to be connected again in the app first`,
+        "channelIds",
+      );
+    }
+    return { target, channel };
+  });
+}
+
+const noChannelFor = (service: Network) =>
+  new ApiRefusal(
+    400,
+    `metadata.${service}: The post goes to no ${networkNames[service]} channel`,
+    `metadata.${service}`,
+  );
+
+function checkStorage(
+  db: DrizzleSqliteDODatabase,
+  adds: Record<Row<"media">["kind"], number>,
+) {
+  for (const kind of mediaKinds) {
+    if (!adds[kind]) continue;
+    const full = storageRefusal(kind, heldBytes(db, kind) + adds[kind]);
+    if (full) throw new ApiRefusal(413, full);
+  }
+}
+
+/**
+ * Check what the workspace already knows before the Worker counts or
+ * fetches any files. Each will take at least one byte. The transaction
+ * that makes the post checks again with the actual sizes and content.
+ */
+export function checkPostIntake(db: DrizzleSqliteDODatabase, post: PostIntake) {
+  const before = post.id === null ? undefined : editablePost(db, post.id);
+  const targets =
+    post.channelIds?.map((channelId) => ({ channelId })) ??
+    (before ? findRows(db, "post_target", "postId", before.id) : []);
+  const publish =
+    !post.saveToDraft &&
+    (post.mode !== undefined || before?.status === "scheduled");
+  const chosen = checkedTargets(db, targets, publish);
+  for (const service of post.services) {
+    if (!chosen.some(({ channel }) => channel.network === service)) {
+      throw noChannelFor(service);
+    }
+  }
+  const minimum = { image: 0, video: 0 };
+  for (const kind of post.kinds) minimum[kind]++;
+  checkStorage(db, minimum);
+}
+
 /** Carries out `call`, or throws an `ApiRefusal`. */
 export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
   const { db } = bench;
@@ -302,15 +422,6 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     name: Name,
     args: MutatorArgs<Name>,
   ): void => run({ name, args });
-
-  /** The post with this ID. One that was put aside is as good as gone. */
-  const postOf = (id: string): Row<"post"> => {
-    const post = readRow(db, "post", id);
-    if (!post || post.trashedAt !== null) {
-      throw new ApiRefusal(404, "There is no such post");
-    }
-    return post;
-  };
 
   const targetsOf = (postId: string) =>
     findRows(db, "post_target", "postId", postId).sort((a, b) =>
@@ -512,19 +623,6 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     });
   };
 
-  /** The channel `id`, which a request has named in `channelIds`. */
-  const chosenChannel = (id: string): Row<"channel"> => {
-    const channel = readRow(db, "channel", id);
-    if (!channel) {
-      throw new ApiRefusal(
-        400,
-        `channelIds: ${id} is not a channel of this workspace`,
-        "channelIds",
-      );
-    }
-    return channel;
-  };
-
   /**
    * Resolve every reference before comparing it with the attachments a
    * part already has. Even an unchanged ID must name the requested kind
@@ -594,11 +692,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     for (const { facts } of taken) {
       adds["duration" in facts ? "video" : "image"] += facts.size;
     }
-    for (const kind of ["image", "video"] as const) {
-      if (!adds[kind]) continue;
-      const full = storageRefusal(kind, heldBytes(db, kind) + adds[kind]);
-      if (full) throw new ApiRefusal(413, full);
-    }
+    checkStorage(db, adds);
     for (const { id, facts } of taken) {
       mutate(
         "media.create",
@@ -610,37 +704,93 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     }
   };
 
+  type Metadata = NonNullable<CreatePostRequest["metadata"]>;
+  type PartEdit = { text: string; attachments: Attachment[] | undefined };
+
+  const threadEdits = (field: string, thread: Metadata["thread"]) =>
+    thread?.map(({ text, assets }, index) => ({
+      text,
+      attachments:
+        assets && attachmentsNamed(`${field}.${index}.assets`, assets),
+    }));
+
   /**
-   * Gives the channels of `service` that the post goes to the text
-   * `texts` in place of the post's own, as "Customize" does in the editor,
-   * with the attachments of each part. A text that they had
-   * before is replaced.
+   * Match each part by position, both for the post and for an account's
+   * own text. Missing attachments leave that part alone. An empty list
+   * removes them, and a new part gets only what the request names.
+   */
+  const editParts = (
+    channelId: string | null,
+    [first, ...further]: Row<"post_part">[],
+    start: PartEdit,
+    thread: PartEdit[] | undefined,
+  ) => {
+    if (!first) throw new Error("Missing first part of a post");
+    const edit = (part: Row<"post_part">, { text, attachments }: PartEdit) => {
+      if (part.text !== text) mutate("part.setText", { id: part.id, text });
+      if (attachments) replaceAttachments(part.id, attachments);
+    };
+    edit(first, start);
+    if (!thread) return;
+    let afterId = first.id;
+    thread.forEach((wanted, index) => {
+      const part = further[index];
+      if (part) {
+        edit(part, wanted);
+        afterId = part.id;
+      } else {
+        const id = newId();
+        mutate("part.add", {
+          id,
+          postId: first.postId,
+          channelId,
+          afterId,
+          mustFollow: true,
+          text: wanted.text,
+        });
+        attach(id, wanted.attachments ?? []);
+        afterId = id;
+      }
+    });
+    for (const part of further.slice(thread.length)) {
+      mutate("part.remove", { id: part.id });
+    }
+  };
+
+  /**
+   * A service replaces the first part, inheriting omitted fields from
+   * the post. Each account keeps its own attachments on later parts.
    */
   const customize = (
     postId: string,
     service: Network,
-    texts: string[],
-    attachments: Attachment[][],
+    own: NonNullable<Metadata[Network]>,
+    base: { id: string; text: string },
   ) => {
+    const field = `metadata.${service}`;
+    const first = {
+      text: own.text ?? base.text,
+      attachments:
+        own.assets === undefined
+          ? attachmentsOfPart(base.id)
+          : attachmentsNamed(`${field}.assets`, own.assets),
+    };
+    const thread = threadEdits(`${field}.thread`, own.thread) ?? [];
     const chosen = targetsOf(postId).filter(
       ({ channelId }) => readRow(db, "channel", channelId)?.network === service,
     );
-    if (chosen.length === 0) {
-      throw new ApiRefusal(
-        400,
-        `metadata.${service}: The post goes to no ${networkNames[service]} channel`,
-        `metadata.${service}`,
-      );
-    }
+    if (!chosen.length) throw noChannelFor(service);
     for (const { id, channelId } of chosen) {
-      mutate("target.followPost", { postId, channelId });
-      // In as many steps as a client would take for a text of this length.
-      ownTextMutations(postId, channelId, texts, newId).forEach(run);
-      // Match the attachments to the new parts in reading order.
-      const parts = partsFor(findRows(db, "post_part", "postId", postId), id);
-      parts.forEach((part, index) => {
-        attach(part.id, attachments[index] ?? []);
-      });
+      const current = () =>
+        inReadingOrder(findRows(db, "post_part", "targetId", id));
+      let parts = current();
+      if (!parts.length) {
+        // A new override begins in as many steps as a client would take.
+        const texts = [first.text, ...thread.map((part) => part.text)];
+        ownTextMutations(postId, channelId, texts, newId).forEach(run);
+        parts = current();
+      }
+      editParts(channelId, parts, first, thread);
     }
   };
 
@@ -654,30 +804,13 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
    * The refusal names the field of the request that the text came from.
    */
   const publishable = (postId: string): void => {
-    const targets = targetsOf(postId);
-    if (targets.length === 0) {
-      throw new ApiRefusal(
-        400,
-        "channelIds: Choose at least one channel to publish to",
-        "channelIds",
-      );
-    }
+    const chosen = checkedTargets(db, targetsOf(postId), true);
     const workspace = db
       .select({ environment: workspaceRecord.environment })
       .from(workspaceRecord)
       .get();
     const parts = findRows(db, "post_part", "postId", postId);
-    for (const target of targets) {
-      const channel = readRow(db, "channel", target.channelId);
-      // A target of a post that has not gone out has its channel.
-      if (!channel) continue;
-      if (channel.status === "needs_reconnect") {
-        throw new ApiRefusal(
-          400,
-          `channelIds: ${channel.handle} has to be connected again in the app first`,
-          "channelIds",
-        );
-      }
+    for (const { target, channel } of chosen) {
       const customized = parts.some((part) => part.targetId === target.id);
       const base = customized ? `metadata.${channel.network}` : "metadata";
       const fieldOf = (part: number | null) =>
@@ -827,10 +960,10 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     }
 
     case "getPost":
-      return ok(postResource(postOf(call.id)));
+      return ok(postResource(postOf(db, call.id)));
 
     case "getPostTarget": {
-      const post = postOf(call.id);
+      const post = postOf(db, call.id);
       const target = targetsOf(post.id).find(
         ({ channelId }) => channelId === call.channelId,
       );
@@ -874,47 +1007,23 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
         partId = id;
       }
       for (const channelId of body.channelIds ?? []) {
-        chosenChannel(channelId);
+        chosenChannel(db, channelId);
         mutate("target.add", { id: newId(), postId, channelId });
       }
       for (const service of networks) {
         const own = body.metadata?.[service];
         if (!own) continue;
-        customize(
-          postId,
-          service,
-          [
-            own.text ?? body.text,
-            ...(own.thread ?? []).map(({ text }) => text),
-          ],
-          [
-            own.assets === undefined
-              ? attachmentsOfPart(firstId)
-              : attachmentsNamed(`metadata.${service}.assets`, own.assets),
-            ...(own.thread ?? []).map((part, index) =>
-              attachmentsNamed(
-                `metadata.${service}.thread.${index}.assets`,
-                part.assets ?? [],
-              ),
-            ),
-          ],
-        );
+        customize(postId, service, own, { id: firstId, text: body.text });
       }
       if (!body.saveToDraft && body.mode) {
         share(postId, body.mode, timeOf(body.dueAt));
       }
-      return ok(postResource(postOf(postId)), 201);
+      return ok(postResource(postOf(db, postId)), 201);
     }
 
     case "updatePost": {
       const { id, body } = call;
-      const before = postOf(id);
-      if (before.status !== "draft" && before.status !== "scheduled") {
-        throw new ApiRefusal(
-          409,
-          "This post has gone out and can no longer be changed",
-        );
-      }
+      const before = editablePost(db, id);
       const edits =
         body.text !== undefined ||
         body.assets !== undefined ||
@@ -958,47 +1067,19 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
       }
 
       makeFiles(call.files ?? []);
-      const own = () => ownParts(findRows(db, "post_part", "postId", id));
-      const [first, ...further] = own();
+      const parts = ownParts(findRows(db, "post_part", "postId", id));
+      const [first] = parts;
       if (!first) throw new Error(`The post ${id} has no part`);
-      if (body.text !== undefined && body.text !== first.text) {
-        mutate("part.setText", { id: first.id, text: body.text });
-      }
-      if (body.assets !== undefined) {
-        replaceAttachments(first.id, attachmentsNamed("assets", body.assets));
-      }
-      const thread = body.metadata?.thread;
-      if (thread !== undefined) {
-        let afterId = first.id;
-        thread.forEach(({ text, assets }, index) => {
-          const part = further[index];
-          const named =
-            assets &&
-            attachmentsNamed(`metadata.thread.${index}.assets`, assets);
-          if (part) {
-            if (part.text !== text)
-              mutate("part.setText", { id: part.id, text });
-            // Left out, a part that the post keeps keeps its attachments.
-            if (named) replaceAttachments(part.id, named);
-            afterId = part.id;
-          } else {
-            const partId = newId();
-            mutate("part.add", {
-              id: partId,
-              postId: id,
-              channelId: null,
-              afterId,
-              mustFollow: true,
-              text,
-            });
-            attach(partId, named ?? []);
-            afterId = partId;
-          }
-        });
-        for (const part of further.slice(thread.length)) {
-          mutate("part.remove", { id: part.id });
-        }
-      }
+      const text = body.text ?? first.text;
+      editParts(
+        null,
+        parts,
+        {
+          text,
+          attachments: body.assets && attachmentsNamed("assets", body.assets),
+        },
+        threadEdits("metadata.thread", body.metadata?.thread),
+      );
       if (body.channelIds !== undefined) {
         const wanted = new Set(body.channelIds);
         const has = new Set<string>();
@@ -1008,14 +1089,14 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
         }
         for (const channelId of body.channelIds) {
           if (has.has(channelId)) continue;
-          chosenChannel(channelId);
+          chosenChannel(db, channelId);
           mutate("target.add", { id: newId(), postId: id, channelId });
         }
       }
       for (const service of networks) {
-        const text = body.metadata?.[service];
-        if (text === undefined) continue;
-        if (text === null) {
+        const own = body.metadata?.[service];
+        if (own === undefined) continue;
+        if (own === null) {
           for (const { channelId } of targetsOf(id)) {
             if (readRow(db, "channel", channelId)?.network === service) {
               mutate("target.followPost", { postId: id, channelId });
@@ -1023,25 +1104,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
           }
           continue;
         }
-        customize(
-          id,
-          service,
-          [
-            text.text ?? own()[0]?.text ?? "",
-            ...(text.thread ?? []).map((part) => part.text),
-          ],
-          [
-            text.assets === undefined
-              ? attachmentsOfPart(first.id)
-              : attachmentsNamed(`metadata.${service}.assets`, text.assets),
-            ...(text.thread ?? []).map((part, index) =>
-              attachmentsNamed(
-                `metadata.${service}.thread.${index}.assets`,
-                part.assets ?? [],
-              ),
-            ),
-          ],
-        );
+        customize(id, service, own, { id: first.id, text });
       }
 
       if (body.saveToDraft) {
@@ -1072,7 +1135,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
       // are not told a second time, and the inbox is left as it was: read
       // if somebody had read it, without the notification if somebody
       // had dismissed it.
-      const after = postOf(id);
+      const after = postOf(db, id);
       if (before.heldAt !== null && keepsTime && after.heldAt !== null) {
         const anew = readRow(db, "notification", id);
         if (anew && anew.createdAt !== notice?.createdAt) {
@@ -1084,18 +1147,18 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
           }
         }
       }
-      return ok(postResource(postOf(id)));
+      return ok(postResource(postOf(db, id)));
     }
 
     case "deletePost":
-      postOf(call.id);
+      postOf(db, call.id);
       mutate("post.delete", { id: call.id });
       return ok(null, 204);
 
     case "movePost": {
       const { id } = call;
       const { afterId } = call.body;
-      postOf(id);
+      postOf(db, id);
       // The mutator leaves the post where it is when the other one is not
       // in the queue: two devices can reorder at once. A request that
       // names such a post is told so.
@@ -1110,7 +1173,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
         );
       }
       mutate("post.move", { id, afterId });
-      return ok(postResource(postOf(id)));
+      return ok(postResource(postOf(db, id)));
     }
 
     case "getPostingSchedule":
@@ -1119,6 +1182,11 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     case "createMedia":
       makeFiles([call.file]);
       return ok(mediaResource(call.file.id), 201);
+
+    case "refuseFiles":
+      // Roll back the reservation consumption just as for a refusal here.
+      // The Worker releases the places once it has deleted the files.
+      throw new ApiRefusal(400, call.message, call.field);
 
     case "getMedia":
       return ok(mediaResource(call.id));

@@ -16,9 +16,11 @@ import {
   memoryBytes,
   sandboxFeedSchema,
   sandboxImage,
+  sandboxMastodonDomain,
   sandboxVideo,
   scanVideo,
   syncCloseCodes,
+  unattachedMs,
   uploadRequestsPerMinute,
 } from "@pigy/core";
 import {
@@ -70,7 +72,13 @@ import {
   served,
   upload as uploadInApp,
 } from "./media.ts";
-import { connectAccount, patience, writeDraft } from "./publishing.ts";
+import {
+  connectAccount,
+  gate,
+  patience,
+  postStatus,
+  writeDraft,
+} from "./publishing.ts";
 import { identityOf, newId, objectOf, SyncClient } from "./sync-client.ts";
 
 /**
@@ -862,6 +870,136 @@ it("fetches a video once for a thread and its override, even on a repeat after t
   expect(await intakes(workspace)).toEqual([]);
 });
 
+it("replays a refused video without fetching, charging or publishing when the URL starts working", async () => {
+  let requests = 0;
+  const { api, workspace, channel } = await ready("live", {
+    interceptNetwork: answerAt("files.example.com", () =>
+      ++requests === 1
+        ? new Response("private response", { status: 404 })
+        : new Response(videoFile() as Uint8Array<ArrayBuffer>),
+    ),
+  });
+  const json = {
+    text: "Ferry",
+    mode: "shareNow",
+    channelIds: [channel],
+    assets: [
+      { video: { url: "https://files.example.com/ferry?token=private" } },
+    ],
+  };
+  const request = {
+    method: "POST",
+    json,
+    headers: { "Idempotency-Key": "missing" },
+  };
+  const first = await api.refused("/posts", request, 400);
+  expect(first).toMatchObject({
+    field: "assets.0.video.url",
+    message: expect.stringContaining("404"),
+  });
+  expect(first.message).not.toContain("private");
+  const again = await api.call("/posts", request);
+  expect(again.status).toBe(400);
+  expect(again.headers.get("Idempotent-Replayed")).toBe("true");
+  expect(await again.json()).toEqual(first);
+  expect(requests).toBe(1);
+  expect(
+    await drizzle(env.DB).select({ count: uploadUses.count }).from(uploadUses),
+  ).toEqual([{ count: 105 }]);
+  expect(apiPostListSchema.parse(await api.ok("/posts")).posts).toEqual([]);
+  expect(await intakes(workspace)).toEqual([]);
+  expect(await kept(workspace)).toEqual([]);
+  const made = await api.create(json, { "Idempotency-Key": "available" });
+  expect(requests).toBe(2);
+  expect((await api.ended(made.id)).status).toBe("sent");
+});
+
+it.each(["same", "different"])(
+  "honors a concurrent winner with the %s body when a video fails verification",
+  async (body) => {
+    let finish: (() => void) | undefined;
+    const { api, workspace } = await ready("live", {
+      interceptNetwork: answerAt("files.example.com", () => {
+        if (finish) return new Response(videoFile() as Uint8Array<ArrayBuffer>);
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array(10));
+              finish = () => controller.close();
+            },
+          }),
+        );
+      }),
+    });
+    const json = {
+      text: "One",
+      saveToDraft: true,
+      assets: [{ video: { url: "https://files.example.com/one.mp4" } }],
+    };
+    const headers = { "Idempotency-Key": "race" };
+    const slow = api.call("/posts", { method: "POST", json, headers });
+    await vi.waitFor(() => expect(finish).toBeDefined(), patience);
+    const winner = await api.create(
+      body === "same" ? json : { ...json, text: "Two" },
+      headers,
+    );
+    finish?.();
+    const answer = await slow;
+    if (body === "same") {
+      expect(answer.status).toBe(201);
+      expect(answer.headers.get("Idempotent-Replayed")).toBe("true");
+      expect(await answer.json()).toEqual(winner);
+    } else {
+      expect(answer.status).toBe(422);
+    }
+    const [asset] = winner.assets;
+    if (!asset || !("video" in asset)) throw new Error("Expected a video");
+    expect(await kept(workspace)).toEqual([`${asset.video.mediaId}/original`]);
+    expect(await intakes(workspace)).toEqual([]);
+  },
+);
+
+it.each([408, 429, 503, "unreachable", "interrupted"] as const)(
+  "can retry a temporary URL failure (%s) with the same key",
+  async (failure) => {
+    let requests = 0;
+    const { api } = await ready("live", {
+      interceptNetwork: answerAt("files.example.com", (url) => {
+        if (++requests > 1)
+          return new Response(videoFile() as Uint8Array<ArrayBuffer>);
+        if (failure === "unreachable") throw new TypeError(url);
+        if (failure === "interrupted") {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new Error(url));
+              },
+            }),
+          );
+        }
+        return new Response(null, { status: failure });
+      }),
+    });
+    const json = {
+      text: "Try again",
+      saveToDraft: true,
+      assets: [
+        { video: { url: "https://files.example.com/one?token=private" } },
+      ],
+    };
+    const headers = { "Idempotency-Key": "temporary" };
+    const refused = await api.refused(
+      "/posts",
+      { method: "POST", json, headers },
+      400,
+    );
+    expect(refused.field).toBe("assets.0.video.url");
+    expect(refused.message).not.toContain("private");
+    await api.create(json, headers);
+    expect(requests).toBe(2);
+  },
+);
+
 it("keeps video URLs within the upload budget and refuses an impossible request before fetching", async () => {
   const { test, api, workspace } = await ready("live");
   const part = (suffix: string) => ({
@@ -1142,6 +1280,88 @@ it("changes the images of a post as a part of a draft is changed, and keeps thos
   ]);
 });
 
+it("keeps omitted thread attachments by position for each account of the same service", async () => {
+  const { api, client, fileId, browser, workspace, channel } =
+    await editorFiles("uploading");
+  const grace = await connectInSandbox(
+    browser,
+    workspace,
+    `@grace@${sandboxMastodonDomain}`,
+  );
+  const { postId, partIds } = await writeDraft(
+    client,
+    workspace,
+    "Post",
+    "Reply",
+  );
+  const base = await fileId(await photo());
+  await attach(client, partIds[0] ?? "", base, "First");
+  await attach(client, partIds[1] ?? "", base, "Second");
+
+  // The editor can give two accounts of one service different files.
+  for (const [channelId, alt] of [
+    [channel, "Ada"],
+    [grace.channel ?? "", "Grace"],
+  ] as const) {
+    const parts = [
+      { id: newId(), text: "One" },
+      { id: newId(), text: "Two" },
+    ];
+    client.mutate("target.add", { id: newId(), postId, channelId });
+    client.mutate("target.customize", { postId, channelId, parts });
+    expect(await client.confirmed()).toEqual([]);
+    await attach(client, parts[1]?.id ?? "", await fileId(videoFile()), alt);
+  }
+  const before = await api.post(postId);
+  const patch = async (json: object) =>
+    apiPostSchema.parse(
+      await api.ok(`/posts/${postId}`, { method: "PATCH", json }),
+    );
+  const edited = await patch({
+    metadata: {
+      thread: [{ text: "Changed" }],
+      mastodon: {
+        text: "New",
+        thread: [{ text: "Updated" }, { text: "Added" }],
+      },
+    },
+  });
+  expect(edited.metadata.thread[0]?.assets).toEqual(
+    before.metadata.thread[0]?.assets,
+  );
+  for (const target of before.targets) {
+    // Omitted first-part assets copy the post's, even on a replacement.
+    expect(
+      edited.targets.find((item) => item.channelId === target.channelId),
+    ).toMatchObject({
+      text: "New",
+      assets: before.assets,
+      thread: [
+        { text: "Updated", assets: target.thread?.[0]?.assets },
+        { text: "Added", assets: [] },
+      ],
+    });
+  }
+  const cleared = await patch({
+    channelIds: [channel],
+    metadata: {
+      mastodon: { assets: [], thread: [{ text: "Clear", assets: [] }] },
+    },
+  });
+  expect(cleared.targets).toMatchObject([
+    { channelId: channel, assets: [], thread: [{ text: "Clear", assets: [] }] },
+  ]);
+  const added = await patch({
+    channelIds: before.channelIds,
+    metadata: { mastodon: { thread: [{ text: "Reply" }] } },
+  });
+  // A new override never inherits the post's later attachments.
+  for (const target of added.targets) {
+    expect(target.assets).toEqual(before.assets);
+    expect(target.thread).toEqual([{ text: "Reply", assets: [] }]);
+  }
+});
+
 it("gives the channels of a service images of their own, or the post's where it names none", async () => {
   const { api, channel } = await ready("live");
   const image = apiMediaSchema.parse(
@@ -1412,6 +1632,125 @@ it("refuses an image that would take a workspace past the bytes of images that i
   }, patience);
 });
 
+it("refuses edits of missing, sending and sent posts before fetching or charging for URLs", async () => {
+  const held = gate((request) => request === postStatus);
+  const { api, test, channel, workspace } = await ready("live", {
+    interceptNetwork: held.intercept,
+  });
+  const edit = async (id: string, key: string, status: number) => {
+    const path = `/posts/${id}`;
+    const request = {
+      method: "PATCH",
+      headers: { "Idempotency-Key": key },
+      json: { assets: [{ video: { url: sandboxVideo } }] },
+    };
+    const refused = await api.refused(path, request, status);
+    const again = await api.call(path, request);
+    expect(again.status).toBe(status);
+    expect(again.headers.get("Idempotent-Replayed")).toBe("true");
+    expect(await again.json()).toEqual(refused);
+    expect(asked(test, "example.test")).toEqual([]);
+    expect(await drizzle(env.DB).select().from(uploadUses)).toEqual([]);
+    expect(await intakes(workspace)).toEqual([]);
+  };
+  await edit(newId(), "missing", 404);
+  held.close();
+  const post = await api.create({
+    text: "Now",
+    mode: "shareNow",
+    channelIds: [channel],
+  });
+  await held.reached();
+  await edit(post.id, "sending", 409);
+  held.open();
+  expect((await api.ended(post.id)).status).toBe("sent");
+  await edit(post.id, "sent", 409);
+});
+
+it("checks the selected channels before fetching or charging for URLs", async () => {
+  const { test, api, channel } = await ready("live");
+  const refuse = (fields: object) =>
+    api.refused(
+      "/posts",
+      {
+        method: "POST",
+        json: {
+          text: "One",
+          mode: "shareNow",
+          assets: [{ video: { url: sandboxVideo } }],
+          ...fields,
+        },
+      },
+      400,
+    );
+  expect((await refuse({})).field).toBe("channelIds");
+  expect((await refuse({ channelIds: [newId()] })).field).toBe("channelIds");
+  expect(
+    (
+      await refuse({
+        channelIds: [channel],
+        metadata: { bluesky: { text: "No such account" } },
+      })
+    ).field,
+  ).toBe("metadata.bluesky");
+  expect(asked(test, "example.test")).toEqual([]);
+  expect(await drizzle(env.DB).select().from(uploadUses)).toEqual([]);
+});
+
+it("checks an edit again if the draft disappears during the fetch", async () => {
+  const held = gate((request) => request === `GET ${sandboxVideo}`);
+  const { api, workspace } = await ready("live", {
+    interceptNetwork: held.intercept,
+  });
+  const post = await api.create({ text: "Draft", saveToDraft: true });
+  const path = `/posts/${post.id}`;
+  held.close();
+  const edit = api.call(path, {
+    method: "PATCH",
+    json: { assets: [{ video: { url: sandboxVideo } }] },
+  });
+  await held.reached();
+  expect((await api.call(path, { method: "DELETE" })).status).toBe(204);
+  held.open();
+  expect((await edit).status).toBe(404);
+  expect(await intakes(workspace)).toEqual([]);
+  expect(await kept(workspace)).toEqual([]);
+});
+
+it("refuses a full video store before fetching or charging and keeps the refusal after space is freed", async () => {
+  const { test, api, browser, workspace } = await ready("live");
+  const client = new SyncClient();
+  await client.connect(browser, workspace);
+  const file = videoFile();
+  for (let left = maxWorkspaceVideoBytes; left > 0; left -= maxVideoBytes) {
+    await createMedia(client, file, { size: Math.min(left, maxVideoBytes) });
+  }
+  const request = {
+    method: "POST",
+    headers: { "Idempotency-Key": "full" },
+    json: {
+      text: "Two files",
+      saveToDraft: true,
+      assets: [{ image: { url: sandboxImage } }],
+      metadata: {
+        thread: [{ text: "", assets: [{ video: { url: sandboxVideo } }] }],
+      },
+    },
+  };
+  const first = await api.refused("/posts", request, 413);
+  expect(first.message).toContain("holds as many videos as it can");
+  test.advance(unattachedMs + 1);
+  await look(workspace);
+  const again = await api.call("/posts", request);
+  expect(again.status).toBe(413);
+  expect(again.headers.get("Idempotent-Replayed")).toBe("true");
+  expect(await again.json()).toEqual(first);
+  expect(asked(test, "example.test")).toEqual([]);
+  expect(await drizzle(env.DB).select().from(uploadUses)).toEqual([]);
+  expect(await intakes(workspace)).toEqual([]);
+  await api.create(request.json);
+});
+
 it("refuses an Idempotency-Key that is no key before it fetches an image", async () => {
   const { test, api } = await ready("live");
   const before = test.network.requests.length;
@@ -1499,7 +1838,7 @@ it("answers a repeated edit from the post as it is now, without fetching the ima
   expect(asked(test, "example.test")).toHaveLength(1);
 });
 
-it("deletes what it fetched for a post that loses a race under the same key, and for one the workspace refuses", async () => {
+it("deletes what it fetched for a post that loses a race under the same key", async () => {
   const file = await photo();
   let finish: (() => void) | undefined;
   const { test, workspace, api } = await ready("live", {
@@ -1534,20 +1873,6 @@ it("deletes what it fetched for a post that loses a race under the same key, and
   expect(again.status).toBe(201);
   expect(again.headers.get("Idempotent-Replayed")).toBe("true");
   expect(await again.json()).toEqual(first);
-  // Fetched, and refused by the workspace, which has no such channel.
-  expect(
-    await api.refused(
-      "/posts",
-      {
-        method: "POST",
-        json: {
-          ...body,
-          channelIds: ["01939c2e-0000-7000-8000-000000000000"],
-        },
-      },
-      400,
-    ),
-  ).toMatchObject({ field: "channelIds" });
   await Promise.all(test.keptAlive);
   expect(await intakes(workspace)).toEqual([]);
   await vi.waitFor(async () => {
@@ -2358,6 +2683,41 @@ describe("what a request leaves in the bucket", () => {
       ]);
     },
   );
+
+  it("records an invalid video only while its request still holds the reservation", async () => {
+    const held = gate((request) => request === `GET ${sandboxImage}`);
+    const { api, workspace, test } = await ready("live", {
+      interceptNetwork: held.intercept,
+    });
+    // The address serves a PNG where the post asks for a video.
+    const send = () =>
+      api.call("/posts", {
+        method: "POST",
+        headers: { "Idempotency-Key": "late-video" },
+        json: {
+          text: "",
+          saveToDraft: true,
+          assets: [{ video: { url: sandboxImage } }],
+        },
+      });
+    held.close();
+    const late = send();
+    await held.reached();
+    expectWarnings();
+    test.advance(intakeLifetimeMs);
+    await look(workspace);
+    held.open();
+    expect((await late).status).toBe(408);
+    const first = await send();
+    expect(first.status).toBe(400);
+    expect(first.headers.get("Idempotent-Replayed")).toBeNull();
+    const replay = await send();
+    expect(replay.status).toBe(400);
+    expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
+    expect(await replay.json()).toEqual(await first.json());
+    expect(await kept(workspace)).toEqual([]);
+    expect(await intakes(workspace)).toEqual([]);
+  });
 
   it("answers with a 408 a request whose image the alarm has taken, and keeps nothing of it under its key", async () => {
     const { workspace, api } = await ready("live");

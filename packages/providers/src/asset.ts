@@ -44,6 +44,16 @@ export type AssetLimits = {
 /** Why the file at an address was not fetched, in words for its sender. */
 export class AssetRefused extends Error {
   override name = "AssetRefused";
+  /** An interruption or a busy host says nothing about the file itself. */
+  readonly retryable: boolean;
+
+  constructor(
+    message: string,
+    options?: ErrorOptions & { retryable?: boolean },
+  ) {
+    super(message, options);
+    this.retryable = options?.retryable ?? false;
+  }
 }
 
 /** What `fetchAsset` can be told besides the address. */
@@ -90,6 +100,7 @@ export async function fetchAsset(
   const late = () =>
     new AssetRefused(
       `The ${kind} did not arrive within ${limits.timeoutMs / 1000} seconds.`,
+      { retryable: true },
     );
   /** What failed on the way, as the other end's or as it is. */
   const failed = (cause: unknown) => {
@@ -99,7 +110,10 @@ export async function fetchAsset(
     // time is up, with whatever the runtime makes of the signal.
     if (deadline.signal.aborted) return late();
     if (cause instanceof TypeError) {
-      return new AssetRefused("The address could not be reached.", { cause });
+      return new AssetRefused("The address could not be reached.", {
+        cause,
+        retryable: true,
+      });
     }
     return cause;
   };
@@ -140,6 +154,12 @@ export async function fetchAsset(
       await response.body?.cancel().catch(() => {});
       throw new AssetRefused(
         `The address answered with the status ${response.status}, and not with a file.`,
+        {
+          retryable:
+            response.status === 408 ||
+            response.status === 429 ||
+            response.status >= 500,
+        },
       );
     }
     const tooLarge = () =>
@@ -164,7 +184,9 @@ export async function fetchAsset(
             // A broken stream can name the address in any kind of error.
             // Keep only an abort from our side, never the reader's error.
             if (signal.aborted) throw failed(signal.reason);
-            throw new AssetRefused(`The ${kind} did not arrive in full.`);
+            throw new AssetRefused(`The ${kind} did not arrive in full.`, {
+              retryable: true,
+            });
           }
           if (read.done) break;
           bytes += read.value.byteLength;

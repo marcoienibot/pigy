@@ -50,13 +50,19 @@ const introduction = `The API of pigy does what the app does: it writes posts, s
 
 **Errors.** Every answer that is not a success is \`{ "error": name, "message": text }\`. The name follows from the status: \`UnauthorizedError\` for 401 and 403, \`NotFoundError\` for 404, \`LimitReachedError\` for 429, \`InvalidInputError\` for every other 4xx, \`UnexpectedError\` for 5xx. An \`InvalidInputError\` about one field of the request names it in \`field\`. A 409 says that the post is not in a state for what was asked: it has gone out, is being sent, or is not in the queue.
 
-**Repeating a request.** Send an \`Idempotency-Key\` header of your own making with a request that changes something, up to 255 characters. A request that comes again with the same key is not carried out again, for 30 days. If it was carried out, the repeat is answered with the status of the first answer and with the post, or the posting schedule, as it is when the repeat comes, not as it was: a post that was \`sending\` may be \`sent\` by then, and one that was deleted since is a 404. If it was refused, the repeat is answered with the same refusal. Either way the answer has the header \`Idempotent-Replayed: true\`. A repeated post or edit does not fetch the files again. An upload is compared by the digest of the file, so send the file again. A key is the API key's own: two API keys that send the same \`Idempotency-Key\` make two requests. The same key with another request is refused with a 422. A request that failed with a 5xx may or may not have been carried out: the answer can be lost after the change was made. Repeat it with the same \`Idempotency-Key\`: it is carried out if it was not, and answered as a repeat if it was. Without the header every request is carried out, so a request that is repeated after a 5xx can be carried out twice.
+**Repeating a request.** Send an \`Idempotency-Key\` header of up to 255 visible ASCII characters with a write. Each API key has its own set of keys. For 30 days, repeating a completed write with the same method, path and body returns the original status and the current post, file or posting schedule. A deleted resource gives a 404. Reusing the key for a different request gives a 422. Send a direct upload again so pigy can compare the digest of the bytes.
+
+**Refusals and retries.** A replay has the header \`Idempotent-Replayed: true\`. Once an answer is stored, repeating a post or edit skips URL fetches and upload charges. The workspace also replays refusals when storage is full or a post cannot be edited. A missing file (a 404 from its host) or invalid file at a URL gives a 400 naming the field. Repeating the request returns that same refusal even if the file has changed. Use a fresh key to try a corrected file.
+
+**Temporary failures.** A 408 or 429 from pigy leaves the key available for a retry. The same applies to a 400 for an interrupted or timed-out download, an unreachable host or a host that answered with 408, 429 or 5xx. Request validation before the workspace is asked also leaves no record. If pigy returns a 5xx, retry with the same key. The write may already have succeeded and a retry without the key can make a second post.
 
 **For servers and scripts.** The API sends no CORS headers and answers no preflight, so a page in a browser cannot call it from another site: a key is a secret, and a page has no place to keep one. Call it from a server or a command line.
 
 **Images.** A part of a post has up to ${maxImagesPerPart} images, in \`assets\`: the post's \`assets\` for its first part, and \`assets\` of a part of \`metadata.thread\` for that one. Name an image by its address, \`{ "image": { "url": "https://…", "metadata": { "altText": "…" } } }\`, and pigy fetches it while it takes the request: an address that it cannot read, or a file that is no image, is refused with a 400 that names the field, and nothing of the request is carried out. Or upload the file first, with \`POST /media\`, and name it by the \`id\` of the answer, \`{ "image": { "mediaId": "…" } }\`: for a file that is not on the web, or one that several posts share. Either way the server keeps a copy of the image without what a camera wrote next to the picture, and makes a smaller one for a network that takes no larger, when the post goes out. All four services accept images. LinkedIn combines the images of every part of a thread into one post. Each service has its own limit on the length of an image description.
 
 **Videos.** A part with a video takes one MP4 or QuickTime file and no other attachments. This applies to every thread part and service override. Use \`{ "video": { "url": "https://…", "metadata": { "altText": "…" } } }\` for a file up to ${maxVideoBytes / 1024 / 1024} MiB, or upload it with \`POST /media\` and use \`{ "video": { "mediaId": "…" } }\`. Both kinds accept Buffer's \`id\` in place of \`mediaId\`. The API returns \`mediaId\`, including for uploads in the editor. Only direct uploads require \`media:write\`. Posts and edits use \`posts:write\`. Drafts can refer to an upload in progress. To publish, wait for \`status\` to become \`ready\`. Each account has its own limits. In a sandbox, accounts accept at most ${maxWorldVideoBytes / 1024 / 1024} MiB per video. To try a URL in a sandbox, use \`${sandboxVideo}\` from its simulated web.
+
+**Editing attachments.** In a PATCH, each part of \`metadata.thread\` or a service's \`thread\` keeps its attachments and descriptions at that position when you omit \`assets\`. This applies separately to each account. A new part starts empty. Send \`assets: []\` to clear a part. When you supply a service override, its first part copies any omitted \`text\` or \`assets\` from the post's first part. Include the override's \`thread\` to keep its later parts.
 
 **Limits.** A key may make ${apiRateLimit.limit} requests a minute. Beyond that the answer is a 429 with \`Retry-After\`. JSON bodies can be up to ${maxApiBodyBytes / 1024} KiB. Direct uploads must arrive within ${fileArrivalMs / 60_000} minutes and fit in one request (${maxImageBytes / 1024 / 1024} MiB for images, ${maxApiUploadBytes / 1_000_000} MB for videos). A workspace can have ${maxUploading} uploads in progress and store ${maxWorkspaceMediaBytes / 1024 / 1024 / 1024} GiB of images and ${maxWorkspaceVideoBytes / 1024 / 1024 / 1024} GiB of videos. The app and all keys of one owner share ${uploadRequestsPerMinute} upload requests per minute. A post or edit can name up to ${assetLimits.perRequest} distinct URLs within that budget. Each image URL counts as ${assetWeight("image")} requests and each video URL as ${assetWeight("video")}. Reuse IDs for additional files. An answer carries at most ${maxApiAnswerTextLength} characters of the texts of posts and of the descriptions of their attachments, each attachment counting ${apiAssetWeight} more: a page of posts ends before the post that would take it past that, and one post leaves out the texts that its channels have of their own once there is no room for more. An entry of \`targets\` whose text was left out says so with \`textOmitted\`, and \`GET /posts/{id}/targets/{channelId}\` has it in full.
 
@@ -154,7 +160,7 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
             in: "header",
             required: false,
             description:
-              "Names the request, so that it is carried out once however often this API key sends it. The answer to a repeat has the header `Idempotent-Replayed: true`.",
+              "Names the request, so that it is carried out once however often this API key sends it. A stored answer is returned with `Idempotent-Replayed: true`. See Refusals and retries above for exceptions.",
             schema: { type: "string", maxLength: 255 },
           } satisfies JsonObject,
         ]
@@ -174,15 +180,21 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
             "application/json": { schema: schemaOf(operation.response) },
           },
         };
-  if (writes) {
-    success.headers = {
-      "Idempotent-Replayed": {
-        description:
-          "`true` if the request was not carried out now: it came with an `Idempotency-Key` that this API key had sent before.",
-        schema: { type: "string", enum: ["true"] },
-      },
-    };
-  }
+  const replay = writes
+    ? {
+        headers: {
+          "Idempotent-Replayed": {
+            description:
+              "`true` when this answer replays a completed write or a refusal.",
+            schema: { type: "string", enum: ["true"] },
+          },
+        },
+      }
+    : {};
+  const refusal = (description: string) => ({
+    ...error(description),
+    ...replay,
+  });
   return {
     operationId: name,
     summary: operation.summary,
@@ -212,9 +224,9 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
       },
     }),
     responses: {
-      [String(operation.status)]: success,
+      [String(operation.status)]: { ...success, ...replay },
       ...((writes || operation.query) && {
-        "400": error("The request is not what the route takes"),
+        "400": refusal("The request is not what the route takes"),
       }),
       "401": error("The key is missing, unknown, revoked or expired"),
       ...(operation.scope && {
@@ -227,11 +239,13 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
       // since.
       ...(pathParameters.length > 0
         ? {
-            "404": error("There is no such thing in the workspace of the key"),
+            "404": refusal(
+              "There is no such thing in the workspace of the key",
+            ),
           }
         : writes &&
           operation.response === apiPostSchema && {
-            "404": error(
+            "404": refusal(
               "Only for a repeat, with `Idempotent-Replayed: true`: the post that the request made the first time has been deleted since",
             ),
           }),
@@ -239,7 +253,7 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
       // day later, and its repeat is answered with it.
       ...(writes &&
         operation.response === apiMediaSchema && {
-          "404": error(
+          "404": refusal(
             "Only for a repeat, with `Idempotent-Replayed: true`: the file that the request made the first time has been deleted since",
           ),
         }),
@@ -252,10 +266,10 @@ function operationOf(name: string, operation: ApiOperation): JsonObject {
       }),
       ...(writes &&
         !operation.upload && {
-          "409": error("The post is not in a state for this"),
+          "409": refusal("The post is not in a state for this"),
         }),
       ...(hasBody && {
-        "413": error(
+        "413": refusal(
           takesFiles
             ? "The body or a file is too large, or the workspace has no room for more files of this kind"
             : "The body is too large",

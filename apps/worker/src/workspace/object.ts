@@ -34,7 +34,13 @@ import {
 } from "../publish/delivery.ts";
 import { vapidKeyOf, vapidKeyWithoutRequest } from "../push/keys.ts";
 import { pushToDevices } from "../push/notify.ts";
-import { type ApiAnswer, type ApiCall, writes } from "./api.ts";
+import {
+  type ApiAnswer,
+  type ApiCall,
+  type PostIntake,
+  postIntakeSchema,
+  writes,
+} from "./api.ts";
 import {
   type RenewalDependencies,
   renewAccess,
@@ -601,6 +607,7 @@ export function workspaceObject(
       workspace: WorkspaceIdentity,
       ids: string[],
       repeat?: ApiRepeat,
+      post?: PostIntake,
     ): Promise<IntakeDecision | undefined> {
       if (!this.#store.bind(workspaceIdentitySchema.parse(workspace))) {
         return undefined;
@@ -617,6 +624,7 @@ export function workspaceObject(
         z.array(idSchema).min(1).max(maxUploading).parse(ids),
         now().getTime(),
         repeat && apiRepeatSchema.parse(repeat),
+        post && postIntakeSchema.parse(post),
       );
       if (decision !== "reserved") return decision;
       // If this fails, the next change or the next alarm sets it.

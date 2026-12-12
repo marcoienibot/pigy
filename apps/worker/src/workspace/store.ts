@@ -66,9 +66,12 @@ import {
   type ApiCall,
   ApiRefusal,
   carryOut,
+  checkPostIntake,
   heldBytes,
   type KeptApiAnswer,
   keptOf,
+  keptRefusal,
+  type PostIntake,
   replayOf,
 } from "./api.ts";
 import { contentFor } from "./content.ts";
@@ -721,9 +724,13 @@ export class WorkspaceStore {
       // The caller answers for the key: it names this call.
       if (handled) return handled as Outcome;
       const outcome = call();
-      this.db.insert(keyedCalls).values({ key, outcome, handledAt: now }).run();
+      this.keepOutcome(key, outcome, now);
       return outcome;
     });
+  }
+
+  private keepOutcome(key: string, outcome: KeyedOutcome, now: number) {
+    this.db.insert(keyedCalls).values({ key, outcome, handledAt: now }).run();
   }
 
   private outcomeOf(key: string, now: number) {
@@ -2020,11 +2027,32 @@ export class WorkspaceStore {
     ids: readonly string[],
     now: number,
     repeat?: ApiRepeat,
+    post?: PostIntake,
   ): IntakeDecision {
     return this.storage.transactionSync(() => {
       if (repeat) {
         const kept = this.outcomeOf(repeat.key, now);
         if (kept) return this.replay(kept, repeat, now);
+      }
+      if (post) {
+        try {
+          checkPostIntake(this.db, post);
+        } catch (error) {
+          if (!(error instanceof ApiRefusal)) throw error;
+          // The check and the lookup above are in the same transaction.
+          if (repeat) {
+            this.keepOutcome(
+              repeat.key,
+              {
+                ok: true,
+                fingerprint: repeat.fingerprint,
+                answer: keptRefusal(error.answer),
+              },
+              now,
+            );
+          }
+          return error.answer;
+        }
       }
       if (this.uploading + ids.length > maxUploading) return "full";
       this.db
@@ -2035,14 +2063,23 @@ export class WorkspaceStore {
     });
   }
 
-  /** Consume the reservations in the transaction that creates the rows. */
+  /** Check ownership of the reservations even when recording a refusal. */
   private consumeIntake(call: ApiCall): void {
-    const ids =
-      call.op === "createMedia"
-        ? [call.file.id]
-        : call.op === "createPost" || call.op === "updatePost"
-          ? (call.files?.map(({ id }) => id) ?? [])
-          : [];
+    let ids: string[];
+    switch (call.op) {
+      case "refuseFiles":
+        ids = call.ids;
+        break;
+      case "createMedia":
+        ids = [call.file.id];
+        break;
+      case "createPost":
+      case "updatePost":
+        ids = call.files?.map(({ id }) => id) ?? [];
+        break;
+      default:
+        return;
+    }
     if (!ids.length) return;
     const reserved = this.db
       .delete(apiIntakes)

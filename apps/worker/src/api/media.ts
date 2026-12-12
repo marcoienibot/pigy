@@ -269,6 +269,9 @@ export async function dropFiles(intake: Intake, ids: string[]) {
 
 type Address = { field: string; url: string; id: string; kind: Kind };
 
+/** A definitive refusal safe to keep under the key of a post or edit. */
+export class AddressRefused extends InvalidField {}
+
 /**
  * Replace each URL in the parsed request with the ID it will get. Only
  * the route needs the URLs. The fingerprint uses the original JSON and
@@ -350,14 +353,14 @@ export async function takeAddresses(
   // that pigy would not ask, as `fetchAsset` would refuse it.
   for (const { url, field } of addresses) {
     if (askableUrl(url, ownHosts) === null) {
-      throw new InvalidField(
+      throw new AddressRefused(
         field,
         `${field}: pigy fetches a file only at an HTTPS address of a public host, without a port.`,
       );
     }
   }
 
-  let refusal: InvalidField | undefined;
+  let refusal: HTTPException | undefined;
   let failure: { error: unknown } | undefined;
   const fetchOne = async ({ url, field, id, kind }: Address) => {
     try {
@@ -393,15 +396,20 @@ export async function takeAddresses(
         error.cause instanceof WorldHostMissing
       ) {
         // An address of the internet, which a sandbox does not reach.
-        refusal ??= new InvalidField(
+        refusal ??= new AddressRefused(
           field,
           `${field}: A sandbox fetches files only from its simulated web. Try ${kind === "video" ? sandboxVideo : sandboxImage}.`,
         );
+      } else if (error instanceof FileRefused && error.status === 408) {
+        // The alarm claimed the reservation while the file was arriving.
+        refusal = new HTTPException(408, { message: error.message });
+      } else if (error instanceof AssetRefused && error.retryable) {
+        refusal ??= new InvalidField(field, `${field}: ${error.message}`);
       } else if (
         error instanceof AssetRefused ||
         error instanceof FileRefused
       ) {
-        refusal ??= new InvalidField(field, `${field}: ${error.message}`);
+        refusal ??= new AddressRefused(field, `${field}: ${error.message}`);
       } else {
         failure ??= { error };
       }
