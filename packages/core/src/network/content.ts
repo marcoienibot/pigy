@@ -15,6 +15,8 @@ export const linkCardSchema = z.object({
   url: z.string().min(1).max(2048),
   title: z.string().max(300),
   description: z.string().max(1000),
+  /** The page offered a picture. Its address stays with the reader. */
+  hasPicture: z.literal(true).optional(),
 });
 
 export type LinkCard = z.infer<typeof linkCardSchema>;

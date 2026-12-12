@@ -1,4 +1,5 @@
 import { type Fetch, type LinkCard, linkCardSchema } from "@pigy/core";
+import { fetchAsset } from "./asset.ts";
 import { ProviderError } from "./errors.ts";
 import { askableUrl } from "./host.ts";
 import { decodeEntities } from "./html.ts";
@@ -33,10 +34,9 @@ import { sendFollowing } from "./http.ts";
  *   page. They are found by looking through the text of the page once,
  *   `readPage`, in work that is bounded by its length: nothing of it is
  *   run, loaded or built into a document, and no timer could interrupt
- *   the looking. What is taken
- *   is text, without control characters, cut to a length, and is shown as
- *   text wherever it goes. The picture of a page is not taken: see
- *   PLAN.md section 6, "Links, mentions and hashtags".
+ *   the looking. A card holds text, cut to a length, and whether the
+ *   page offers a picture. Only `fetchCardPicture` asks for the picture.
+ *   Its address never leaves this file.
  *
  * A page that cannot be read is no failure of anything: the link has no
  * card then. So this returns null for whatever goes wrong at the other
@@ -422,12 +422,43 @@ export function readPage(html: string): PageHead {
       const key = asciiLower(
         attributes.get("property") ?? attributes.get("name") ?? "",
       );
+      // A tag in the body cannot make pigy ask for a file.
+      if (!inHead && pictureTags.includes(key)) continue;
       if (key && content !== undefined && !head.meta.has(key)) {
         head.meta.set(key, content);
       }
     }
   }
   return head;
+}
+
+const pictureTags = [
+  "og:image:secure_url",
+  "og:image",
+  "og:image:url",
+  "twitter:image",
+  "twitter:image:src",
+];
+
+/** At most the first value of each, from the same bounded scan as the title. */
+function pictureOf(
+  meta: Map<string, string>,
+  base: string,
+  ownHosts: readonly string[],
+) {
+  for (const tag of pictureTags) {
+    const value = meta.get(tag);
+    if (!value) continue;
+    const address = decodeEntities(value).trim();
+    if (!address || address.startsWith("#")) continue;
+    try {
+      const url = askableUrl(new URL(address, base).href, ownHosts);
+      if (url && url.length <= 2048) return url;
+    } catch {
+      // A malformed address leaves the next tag its turn.
+    }
+  }
+  return null;
 }
 
 /**
@@ -444,6 +475,16 @@ export function cardOf(
   html: string,
   { utf8Declared = false }: { utf8Declared?: boolean } = {},
 ): LinkCard | null {
+  return pageAt(url, html, utf8Declared, url, [])?.card ?? null;
+}
+
+function pageAt(
+  url: string,
+  html: string,
+  utf8Declared: boolean,
+  base: string,
+  ownHosts: readonly string[],
+) {
   const { meta, title: pageTitle, charset } = readPage(html);
   if (!utf8Declared && charset !== undefined && !isUtf8(charset)) return null;
   // The first that says something: a tag that is there and empty says
@@ -468,6 +509,7 @@ export function cardOf(
     meta.get("description"),
   );
   if (title === "" && description === "") return null;
+  const picture = pictureOf(meta, base, ownHosts);
   const card = linkCardSchema.safeParse({
     url,
     // A card is headed by something: the host, where the page names
@@ -475,8 +517,9 @@ export function cardOf(
     // it to, and LinkedIn, which requires one of an article, gets one.
     title: title || new URL(url).host,
     description,
+    ...(picture && { hasPicture: true }),
   });
-  return card.success ? card.data : null;
+  return card.success ? { card: card.data, picture } : null;
 }
 
 /**
@@ -514,8 +557,16 @@ export type CardOptions = {
 export async function fetchLinkCard(
   fetch: Fetch,
   link: string,
-  { limits = cardLimits, ownHosts = [] }: CardOptions = {},
+  options: CardOptions = {},
 ): Promise<LinkCard | null> {
+  return (await fetchPage(fetch, link, options))?.card ?? null;
+}
+
+async function fetchPage(
+  fetch: Fetch,
+  link: string,
+  { limits = cardLimits, ownHosts = [] }: CardOptions,
+) {
   const url = askableUrl(link, ownHosts);
   if (url === null) return null;
   const foreign = (at: string) => !ownHosts.includes(new URL(at).host);
@@ -525,6 +576,7 @@ export async function fetchLinkCard(
       url,
       {
         method: "GET",
+        cache: "no-store",
         headers: {
           Accept: "text/html,application/xhtml+xml",
           "User-Agent": "pigy (link preview)",
@@ -542,14 +594,63 @@ export async function fetchLinkCard(
       foreign,
     );
     if (!isReadablePage(answer.status, answer.headers)) return null;
-    return cardOf(link, answer.text, {
-      utf8Declared:
-        charsetOf(answer.headers.get("Content-Type") ?? "") !== undefined,
-    });
+    return pageAt(
+      link,
+      answer.text,
+      charsetOf(answer.headers.get("Content-Type") ?? "") !== undefined,
+      answer.url,
+      ownHosts,
+    );
   } catch (error) {
     // No answer, an answer that pigy does not read, or a way to the page
     // that it does not follow.
     if (error instanceof ProviderError) return null;
     throw error;
+  }
+}
+
+/** A picture has the same time and redirects as a page, and 4 MiB. */
+export const pictureLimits = { ...cardLimits, maxBytes: 4 * 1024 * 1024 };
+
+/**
+ * Reads the page anew in the step that uses the bytes. The address of
+ * the picture can carry a signature, so neither the card nor the result
+ * of a step can hold it. A page that now describes something else gets
+ * no picture. The caller checks and cleans the bytes before use.
+ */
+export async function fetchCardPicture(
+  fetch: Fetch,
+  card: LinkCard,
+  ownHosts: readonly string[],
+  signal: AbortSignal,
+): Promise<Uint8Array | null> {
+  try {
+    if (!card.hasPicture) return null;
+    const page = await fetchPage(fetch, card.url, { ownHosts });
+    if (
+      !page?.picture ||
+      page.card.title !== card.title ||
+      page.card.description !== card.description ||
+      signal.aborted
+    )
+      return null;
+    // A server can send a byte at a time. Keep one buffer, never a list
+    // of pieces whose overhead would then dwarf the limit.
+    const bytes = new Uint8Array(pictureLimits.maxBytes);
+    let at = 0;
+    await fetchAsset(
+      (input, init) => fetch(input, { ...init, cache: "no-store" }),
+      page.picture,
+      pictureLimits,
+      async (piece) => {
+        bytes.set(piece, at);
+        at += piece.length;
+      },
+      { ownHosts, signal },
+    );
+    return bytes.subarray(0, at);
+  } catch {
+    // Even the cause of an error from fetch can name the address.
+    return null;
   }
 }

@@ -151,13 +151,24 @@ export async function sendFollowing(
   limits: HttpLimits,
   hops: number,
   follows: (url: string) => boolean = () => true,
-): Promise<HttpAnswer> {
+): Promise<HttpAnswer & { url: string }> {
   const deadline = timeLimit(limits.timeoutMs);
   try {
     return await following(
       url,
-      (at) =>
-        exchange(fetch, new URL(at).host, at, init, limits, deadline.signal),
+      async (at) => ({
+        ...(await exchange(
+          fetch,
+          new URL(at).host,
+          at,
+          init,
+          limits,
+          deadline.signal,
+        )),
+        // A relative address in a page is relative to the page that
+        // answered, which a manual redirect can have changed.
+        url: at,
+      }),
       {
         hops,
         follows,

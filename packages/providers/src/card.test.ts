@@ -1,7 +1,14 @@
 import type { Fetch } from "@pigy/core";
 import { createWebSimulator } from "@pigy/simulators/web";
 import { describe, expect, it } from "vitest";
-import { cardLimits, cardOf, fetchLinkCard, readPage } from "./card.ts";
+import {
+  cardLimits,
+  cardOf,
+  fetchCardPicture,
+  fetchLinkCard,
+  pictureLimits,
+  readPage,
+} from "./card.ts";
 import { decodeEntities } from "./html.ts";
 
 const page = (head: string) =>
@@ -744,5 +751,126 @@ describe("fetchLinkCard", () => {
     expect(
       (await fetchLinkCard(fetch, "https://example.test/markup"))?.title,
     ).toBe('<b>Bold</b> claims & <script>alert("card")</script>');
+  });
+});
+
+describe("the picture offered by a page", () => {
+  const url = "https://short.example/a";
+  const card = {
+    url,
+    title: "Title",
+    description: "",
+    hasPicture: true as const,
+  };
+  const source = "https://pages.example/blog/p.jpg?a=1&b=2";
+  const signal = () => new AbortController().signal;
+  const offered = (address: string) =>
+    html(
+      page(
+        `<title>Title</title><meta property="og:image" content="${address}">`,
+      ),
+    );
+
+  it("uses the page that answered as the base, decodes entities and prefers Open Graph over Twitter", async () => {
+    const final = "https://pages.example/blog/post";
+    const { fetch, asked, urls } = web({
+      [url]: () => Response.redirect(final),
+      [final]: () =>
+        html(
+          page(`<title>Title</title>
+        <meta name="twitter:image" content="/other.jpg">
+        <meta property="OG:IMAGE" content="p.jpg?a=1&amp;b=2#fragment">
+        <meta property="og:image" content="/later.jpg">`),
+        ),
+      [source]: () => new Response(Uint8Array.of(1, 2, 3)),
+    });
+    expect(await fetchLinkCard(fetch, url)).toEqual(card);
+    expect(urls()).toEqual([url, final]);
+    expect(await fetchCardPicture(fetch, card, [], signal())).toEqual(
+      Uint8Array.of(1, 2, 3),
+    );
+    expect(urls()).toEqual([url, final, url, final, source]);
+    const picture = asked.at(-1);
+    expect(picture?.redirect).toBe("manual");
+    expect(picture?.cache).toBe("no-store");
+    expect([...(picture?.headers.keys() ?? [])]).toEqual([
+      "accept",
+      "user-agent",
+    ]);
+  });
+
+  it("ignores markup in quotes, scripts, comments and the body and falls back to Twitter after a private address", async () => {
+    const fake = '<meta property="og:image" content="/not-the-picture.jpg">';
+    const ignored = `<title>Title</title><script>${fake}</script><!-- ${fake} --><a title='${fake}'>`;
+    expect(cardOf(url, page(ignored) + fake)?.hasPicture).toBeUndefined();
+    const { fetch, urls } = web({
+      [url]: () =>
+        html(
+          page(
+            `${ignored}<meta property="og:image" content="https://local.internal/a"><meta name="twitter:image" content="${source}">`,
+          ),
+        ),
+      [source]: () => new Response("bytes"),
+    });
+    await fetchCardPicture(fetch, card, [], signal());
+    expect(urls()).toEqual([url, source]);
+  });
+
+  it.each([
+    "https://pigy.example/x",
+    "https://127.0.0.1/x",
+    "https://private.internal/x",
+    "http://pictures.example/x",
+    "https://pictures.example:8443/x",
+    "data:image/png;base64,eA==",
+  ])(
+    "guards the first address and each redirect against %s",
+    async (address) => {
+      const own = ["pigy.example"];
+      const first = web({ [url]: () => offered(address) });
+      expect(
+        await fetchCardPicture(first.fetch, card, own, signal()),
+      ).toBeNull();
+      expect(first.urls()).toEqual([url]);
+      const moved = web({
+        [url]: () => offered(source),
+        [source]: () =>
+          new Response(null, { status: 302, headers: { Location: address } }),
+      });
+      expect(
+        await fetchCardPicture(moved.fetch, card, own, signal()),
+      ).toBeNull();
+      expect(moved.urls()).toEqual([url, source]);
+    },
+  );
+
+  it("gives up on a changed page, a redirect loop and a body larger than advertised", async () => {
+    const changed = web({ [url]: () => offered(source) });
+    expect(
+      await fetchCardPicture(
+        changed.fetch,
+        { ...card, title: "Other" },
+        [],
+        signal(),
+      ),
+    ).toBeNull();
+    expect(changed.urls()).toEqual([url]);
+    const moved = web({
+      [url]: () => offered(source),
+      [source]: () => Response.redirect(source),
+    });
+    expect(await fetchCardPicture(moved.fetch, card, [], signal())).toBeNull();
+    expect(moved.urls().filter((value) => value === source)).toHaveLength(
+      pictureLimits.hops + 1,
+    );
+    const large = web({
+      [url]: () => offered(source),
+      [source]: () =>
+        new Response(new Uint8Array(pictureLimits.maxBytes + 1), {
+          headers: { "Content-Length": "1" },
+        }),
+    });
+    expect(await fetchCardPicture(large.fetch, card, [], signal())).toBeNull();
+    expect(large.urls()).toEqual([url, source]);
   });
 });
