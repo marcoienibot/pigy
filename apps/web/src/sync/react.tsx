@@ -90,12 +90,16 @@ export function useSyncState(): SyncState {
  * (SYNC.md section 6). Such a copy holds what was made on this device and
  * nothing else, which does not mean that the workspace is empty.
  */
-export function useHasSynced(): boolean {
-  const store = useStore();
+export function useHasSnapshot(store: SyncStore): boolean {
   return useSyncExternalStore(
     store.subscribe,
     () => store.head.meta.cursor !== null,
   );
+}
+
+/** Whether the workspace on screen has received a snapshot. */
+export function useHasSynced(): boolean {
+  return useHasSnapshot(useStore());
 }
 
 /** The rejected changes that the person has not dismissed, and how to. */

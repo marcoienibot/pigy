@@ -263,15 +263,23 @@ export class Uploads {
    * that the device keeps of the workspace and that no upload needs any
    * more: of an image among `known`, the images whose rows the tab has,
    * that is not on its way, and of one whose row is gone.
+   *
+   * Before the first snapshot, including after a schema upgrade, the
+   * copy has only local changes. Resume those uploads but keep every
+   * file until the server has supplied the other rows (`known` is null).
    */
   async resume(
     workspaceId: string,
     uploading: readonly string[],
-    known: readonly string[] = uploading,
+    known: readonly string[] | null = uploading,
   ): Promise<void> {
     this.uploading.set(workspaceId, new Set(uploading));
     for (const [mediaId, upload] of this.running) {
-      if (upload.workspaceId === workspaceId && !uploading.includes(mediaId)) {
+      if (
+        known !== null &&
+        upload.workspaceId === workspaceId &&
+        !uploading.includes(mediaId)
+      ) {
         this.stop(mediaId);
       }
     }
@@ -285,7 +293,7 @@ export class Uploads {
       }
       this.take(workspaceId, mediaId);
     }
-    await this.tidy(workspaceId, uploading, known);
+    if (known !== null) await this.tidy(workspaceId, uploading, known);
   }
 
   /** Tries again now what waits for a connection. */

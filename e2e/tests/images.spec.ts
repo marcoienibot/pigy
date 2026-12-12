@@ -18,6 +18,7 @@ import {
   partField,
   publishPanel,
   sentPost,
+  serviceWorkerAnswersFor,
 } from "../app.ts";
 import { expect, type Locator, type Page, test } from "../fixtures.ts";
 import { file, png } from "../images.ts";
@@ -418,6 +419,65 @@ test("an upload that loses its connection waits, says so, and goes on with what 
   expect(sent.filter((step) => step === "PUT /1")).toHaveLength(1);
   expect(sent.filter((step) => step === "POST /complete")).toHaveLength(1);
   expect(sent.at(-1)).toBe("POST /complete");
+});
+
+test("an offline schema upgrade keeps an interrupted upload until the workspace returns", async ({
+  ownPage: page,
+  context,
+}) => {
+  await page.route(/\/media\/[^/]+\/upload\/1$/, (route) =>
+    route.abort("connectionfailed"),
+  );
+  await page.getByRole("button", { name: "New draft" }).click();
+  const text = "A photo for later";
+  await editor(page).fill(text);
+  await choose(page, [file("harbour.png", png(80, 60))]);
+  await expect(image(page, 1).getByRole("status")).toHaveText(
+    "Waiting for a connection",
+  );
+  await expectSync(page, "Synced");
+  await serviceWorkerAnswersFor(page);
+
+  // The old app closed after confirming the row, before sending the file.
+  const copy = (await localData(page)).copies.find(
+    (name) => !name.endsWith("/files"),
+  );
+  if (!copy) throw new Error("Missing local workspace");
+  await page.goto("/icon.svg");
+  await page.evaluate(
+    (name) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open(name);
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const tx = db.transaction("meta", "readwrite");
+          const store = tx.objectStore("meta");
+          const read = store.get("meta");
+          read.onsuccess = () => {
+            store.put({ ...read.result, schemaVersion: 12 }, "meta");
+          };
+          tx.oncomplete = () => resolve();
+          tx.onabort = () => reject(tx.error);
+          db.close();
+        };
+      }),
+    copy,
+  );
+  // Two days later the new app needs a fresh snapshot. Without one it
+  // cannot tell an abandoned file from one still attached to a draft.
+  await page.clock.setFixedTime(new Date(Date.now() + 2 * 86_400_000));
+  await context.setOffline(true);
+  await page.goto("/");
+  await expectSync(page, "Offline");
+  await expect(draftRow(page, text)).toHaveCount(0);
+
+  await page.unroute(/\/media\/[^/]+\/upload\/1$/);
+  await context.setOffline(false);
+  await expectSync(page, "Synced");
+  await draftRow(page, text).click();
+  await uploaded(page, 1);
+  await expect(image(page, 1).locator("img")).toBeVisible();
 });
 
 test("of two tabs, the one that attached an image uploads it, and the other takes the upload over when that one is closed", async ({

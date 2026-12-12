@@ -32,7 +32,7 @@ import {
 import { useOnline } from "@/lib/online";
 import type { Uploads } from "@/lib/uploads";
 import { cn } from "@/lib/utils";
-import { useMutate } from "@/sync/react";
+import { useHasSnapshot, useMutate } from "@/sync/react";
 import { onSyncChange, openStore } from "@/sync/workspace-sync";
 
 /** The uploads of the tab, for whoever is signed in. */
@@ -87,10 +87,18 @@ function WorkspaceUploads({
   uploads: Uploads;
 }) {
   const tables = useSyncExternalStore(store.subscribe, store.getView);
+  const hasSnapshot = useHasSnapshot(store);
   const uploading = useMemo(() => selectUploading(tables), [tables]);
-  const known = useMemo(() => selectMediaIds(tables), [tables]);
+  const known = useMemo(
+    () => (hasSnapshot ? selectMediaIds(tables) : null),
+    [hasSnapshot, tables],
+  );
   useEffect(() => {
-    void uploads.resume(workspaceId, words(uploading), words(known));
+    void uploads.resume(
+      workspaceId,
+      words(uploading),
+      known === null ? null : words(known),
+    );
   }, [uploads, workspaceId, uploading, known]);
   return null;
 }
