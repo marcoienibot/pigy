@@ -1,5 +1,5 @@
-import { settingsId } from "@pigy/core";
-import { expect, it, vi } from "vitest";
+import { settingsId, slotTimes } from "@pigy/core";
+import { expect, it } from "vitest";
 import {
   addMonths,
   claimTimeZone,
@@ -75,48 +75,32 @@ it("reads the schedule of a workspace that has set nothing: the zone of the devi
   });
 });
 
-/**
- * Makes this runtime one that does not know the time zone `unknown`, as
- * a browser with older time zone data than the device that set it. For
- * a zone that nothing has computed with yet: what was read once is kept.
- */
-function withoutZone(unknown: string) {
-  const Known = Intl.DateTimeFormat;
-  vi.spyOn(Intl, "DateTimeFormat").mockImplementation(((
-    locales?: Intl.LocalesArgument,
-    options?: Intl.DateTimeFormatOptions,
-  ) => {
-    if (options?.timeZone === unknown) {
-      throw new RangeError(`Invalid time zone specified: ${unknown}`);
-    }
-    return new Known(locales, options);
-  }) as typeof Intl.DateTimeFormat);
-}
-
 it("reads and shows times in UTC, and says so, where this device does not know the zone of the workspace", () => {
-  // A zone of 2022, which a browser from before does not have.
-  const juarez = "America/Ciudad_Juarez";
-  withoutZone(juarez);
-  const schedule = selectSchedule(
-    tablesOf({
-      settings: [{ id: settingsId, timeZone: juarez, queuePaused: false }],
-    }),
-    "Asia/Tokyo",
-  );
-  vi.restoreAllMocks();
+  // Stand in for a browser with older time zone data than the server.
+  const unknown = "America/Example_City";
+  const tables = tablesOf({
+    settings: [{ id: settingsId, timeZone: unknown, queuePaused: false }],
+  });
+  expect(selectSchedule(tables, "Asia/Tokyo").zone).toBe("unknown");
 
-  // Not the zone of the workspace under the name of UTC's times, and not
-  // UTC's times under the name of the zone: UTC, said to be UTC.
+  // A local change to the queue computes slots before the screen reads
+  // the schedule again. The UTC fallback must still be labelled as UTC.
+  slotTimes(
+    unknown,
+    [{ weekday: 1, minute: 540 }],
+    at("2026-05-31T12:00Z"),
+  ).next();
+  const schedule = selectSchedule(tables, "Asia/Tokyo");
   expect(schedule).toMatchObject({
     timeZone: "UTC",
     zone: "unknown",
-    zoneName: juarez,
+    zoneName: unknown,
   });
   expect(fieldZone(schedule)).toBe(
-    "In UTC: this device does not know America/Ciudad Juarez, the time zone of this workspace.",
+    "In UTC: this device does not know America/Example City, the time zone of this workspace.",
   );
   expect(zoneNote(schedule, "Asia/Tokyo")).toBe(
-    "Times are in UTC: this device does not know America/Ciudad Juarez, the time zone of this workspace.",
+    "Times are in UTC: this device does not know America/Example City, the time zone of this workspace.",
   );
   // What the dialog reads is the moment that it names: 09:00 in UTC.
   expect(iso(timeFromInput("2026-06-01T09:00", schedule.timeZone))).toBe(
@@ -609,9 +593,28 @@ it("suggests the next full hour that is a quarter of an hour away or more", () =
     timeToInput(suggestedTime(at(now), rome), rome);
 
   expect(suggest("2026-01-05T07:10:00Z")).toBe("2026-01-05T09:00");
+  expect(suggest("2026-01-05T07:45:00Z")).toBe("2026-01-05T09:00");
+  expect(suggest("2026-01-05T07:45:00.001Z")).toBe("2026-01-05T10:00");
   // Ten minutes before the hour is too soon for that hour.
   expect(suggest("2026-01-05T07:50:00Z")).toBe("2026-01-05T10:00");
   expect(suggest("2026-01-05T22:50:00Z")).toBe("2026-01-06T01:00");
+});
+
+it("suggests a time the dialog can still schedule when the clocks go back", () => {
+  // It is the first 02:10 in Rome. The field reads 02:00 as the first
+  // one, which has passed, even though the clocks will show it again.
+  const now = at("2026-10-25T00:10:00Z");
+  const value = timeToInput(suggestedTime(now, rome), rome);
+  expect(value).toBe("2026-10-25T03:00");
+  expect(iso(timeFromInput(value, rome))).toBe("2026-10-25T02:00:00.000Z");
+});
+
+it("suggests a whole hour when the clocks skip half an hour", () => {
+  // At 01:10 on Lord Howe Island, the next whole hour is 03:00.
+  // The clocks go from 01:59 to 02:30.
+  const zone = "Australia/Lord_Howe";
+  const now = at("2026-10-03T14:40:00Z");
+  expect(timeToInput(suggestedTime(now, zone), zone)).toBe("2026-10-04T03:00");
 });
 
 it("lays a month out in whole weeks, Monday first", () => {

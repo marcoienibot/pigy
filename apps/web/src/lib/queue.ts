@@ -529,9 +529,16 @@ export const lastTimeInput = "9999-12-31T23:59";
  * `zone`.
  */
 export function suggestedTime(now: number, zone: string): number {
-  const hour = 60 * 60_000;
-  const local = localTimeAt(zone, now + 15 * 60_000 + hour);
-  return timeOf(zone, local, Math.floor(local.minute / 60) * 60);
+  const earliest = now + 15 * 60_000;
+  const local = localTimeAt(zone, earliest);
+  // Try whole hours as the field will read them. A repeated hour means
+  // its first occurrence, and a skipped one can land on the half hour.
+  for (let minute = Math.floor(local.minute / 60) * 60; ; minute += 60) {
+    const time = timeOf(zone, local, minute);
+    if (time >= earliest && localTimeAt(zone, time).minute % 60 === 0) {
+      return time;
+    }
+  }
 }
 
 // The calendar.

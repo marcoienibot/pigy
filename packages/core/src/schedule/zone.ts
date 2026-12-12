@@ -36,12 +36,11 @@ export type LocalTime = {
 export type LocalDate = Pick<LocalTime, "year" | "month" | "day">;
 
 /**
- * The formats that read the clocks of a zone, by the name that was asked
- * for. Only `formatOf` fills it, and not without end: a format is some
- * tens of kilobytes, and the objects of many workspaces share the memory
- * of one isolate.
+ * The format for each zone we compute with, or null when we fall back
+ * to UTC. Only `formatOf` fills this map. A format takes tens of kilobytes
+ * and many workspaces share one isolate, so we limit how many we keep.
  */
-const formats = new Map<string, Intl.DateTimeFormat>();
+const formats = new Map<string, Intl.DateTimeFormat | null>();
 
 /** How many formats are kept: more zones than one isolate computes with. */
 export const maxFormats = 64;
@@ -88,8 +87,8 @@ export function canonicalTimeZone(name: string): string | null {
 
 /** Whether this runtime knows the time zone `name`. */
 export function isTimeZone(name: string): boolean {
-  // A zone that was computed with is known.
-  return formats.has(name) || canonicalTimeZone(name) !== null;
+  const kept = formats.get(name);
+  return kept === undefined ? canonicalTimeZone(name) !== null : kept !== null;
 }
 
 /**
@@ -110,20 +109,18 @@ export function sameTimeZone(a: string, b: string): boolean {
  * shows times that the server then corrects.
  */
 function formatOf(zone: string): Intl.DateTimeFormat {
-  const kept = formats.get(zone);
-  if (kept) return kept;
-  let format: Intl.DateTimeFormat;
-  try {
-    format = make(zone);
-  } catch (error) {
-    if (zone === "UTC") throw error;
-    // Kept under the name that was asked for, like any other: the
-    // question comes again with every time that is computed.
-    format = formatOf("UTC");
+  let format = formats.get(zone);
+  if (format === undefined) {
+    try {
+      format = make(zone);
+    } catch (error) {
+      if (zone === "UTC") throw error;
+      format = null;
+    }
+    if (formats.size >= maxFormats) formats.clear();
+    formats.set(zone, format);
   }
-  if (formats.size >= maxFormats) formats.clear();
-  formats.set(zone, format);
-  return format;
+  return format ?? formatOf("UTC");
 }
 
 /** What the clocks of `zone` show at `time`, as if they were UTC's. */
