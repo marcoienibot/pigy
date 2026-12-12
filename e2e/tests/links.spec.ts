@@ -533,7 +533,11 @@ test("a handle is looked up once for the parts that are opened together, and one
   made.add("anew.bsky.test");
   await partField(page, 3).fill("Not");
   await expect(markNotes(partField(page, 3))).toHaveCount(0);
+  // The route counts a lookup before it fetches the answer. Wait for
+  // the answer too, or the test can close the page during that fetch.
+  const answered = page.waitForResponse("**/mentions");
   await partField(page, 3).fill("Not @anew.bsky.test");
+  await answered;
   // Until an answer is in, a mention is taken for one of an account, so
   // the marks say nothing here: the lookup itself is what shows that the
   // answer of before was not handed out. Each of the two was looked up
