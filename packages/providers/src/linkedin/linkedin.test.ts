@@ -1307,6 +1307,7 @@ describe("videos", () => {
     const run = (
       progress: PublishProgress | null = null,
       mayHaveSentBefore = false,
+      attempt = 1,
     ) =>
       test.provider.publishStep({
         credentials,
@@ -1314,6 +1315,7 @@ describe("videos", () => {
         media,
         progress,
         key: "a-pier",
+        attempt,
         mayHaveSentBefore,
       });
     const safe = (progress: PublishProgress | null = null) =>
@@ -1330,6 +1332,8 @@ describe("videos", () => {
     expect(test.requests.filter((r) => r.method === "PUT")).toHaveLength(2);
     const waiting = await test.run(uploaded);
     expect(waiting.waitSeconds).toBe(2);
+    expect(await test.run(uploaded)).toEqual(waiting);
+    expect(test.requests.filter(posts)).toHaveLength(0);
     test.world.advance(slowProcessingMs);
     const prepared = await test.run(waiting);
     expect(test.safe(prepared)).toBe(false);
@@ -1533,7 +1537,10 @@ describe("videos", () => {
     const restart = await test.run(await test.run());
     expect(test.safe(restart)).toBe(true);
     const again = await test.run(restart);
-    await expect(test.run(again)).rejects.toMatchObject({ kind: "fail" });
+    await expect(test.run(again)).rejects.toMatchObject({
+      kind: "fail",
+      message: "LinkedIn no longer has the video.",
+    });
     expect(test.requests.filter(posts)).toHaveLength(0);
     expect(test.requests.filter((r) => r.method === "PUT")).toHaveLength(2);
   });
@@ -1545,12 +1552,69 @@ describe("videos", () => {
       r.method === "GET" ? new Response(null, { status: 403 }) : undefined;
     const ready = await test.run(await test.run());
     const waiting = await test.run(ready);
-    expect(waiting.waitSeconds).toBeGreaterThan(0);
+    expect(ready.waitSeconds).toBe(30);
+    expect(waiting.waitSeconds).toBe(30);
     expect(test.safe(waiting)).toBe(false);
     expect(published(test)).toEqual([]);
     test.world.advance(slowProcessingMs);
     expect((await test.run(waiting)).done).toBe(true);
     expect(published(test)).toEqual(["A pier"]);
+  });
+
+  it("does not grant another replacement after an hour in an existing attempt", async () => {
+    const test = await movie();
+    const uploaded = await test.run();
+    const refused = {
+      ...uploaded,
+      state: {
+        ...(uploaded.state as object),
+        restarts: 1,
+        refusedSince: test.world.now().getTime(),
+      },
+    };
+    test.world.advance(61 * 60 * 1000);
+    test.hooks.intercept = (request) =>
+      request.method === "GET"
+        ? new Response(null, { status: 404 })
+        : undefined;
+    await expect(test.run(refused)).rejects.toMatchObject({ kind: "fail" });
+    expect(test.requests.filter(posts)).toHaveLength(0);
+  });
+
+  it("keeps the replacement limit across long processing delays until a person retries", async () => {
+    const test = await movie();
+    test.hooks.intercept = async (request) => {
+      if (!posts(request)) return;
+      const { content } = (await request.json()) as {
+        content: { media: { id: string } };
+      };
+      return Response.json(
+        { message: `Not ready: ${content.media.id}` },
+        { status: 422 },
+      );
+    };
+    let progress = await test.run();
+    for (let upload = 0; upload < 2; upload++) {
+      if (upload === 1) test.world.advance(61 * 60 * 1000);
+      progress = await test.run(progress);
+      for (let wait = 0; wait < 6; wait++) {
+        progress = await test.run(progress);
+        expect(progress.waitSeconds).toBe(30);
+        test.world.advance(progress.waitSeconds * 1000);
+      }
+      if (upload === 0) {
+        const restart = await test.run(progress);
+        expect(test.safe(restart)).toBe(true);
+        progress = await test.run(restart);
+      }
+    }
+    await expect(test.run(progress)).rejects.toMatchObject({ kind: "fail" });
+    expect(test.requests.filter(posts)).toHaveLength(14);
+    expect(test.requests.filter((r) => r.method === "PUT")).toHaveLength(2);
+    expect(published(test)).toEqual([]);
+    const again = await test.run(progress, false, 2);
+    expect(again.waitSeconds).toBe(30);
+    expect(again.state).toMatchObject({ waits: 1, restarts: 0 });
   });
 
   it("does not mistake a denied status read for a denied upload or post", async () => {

@@ -44,6 +44,8 @@ export type PublishJob = CredentialSource & {
   media?: MediaSource;
   /** See `PublishRequest.key`. */
   key: string;
+  /** See `PublishRequest.attempt`. */
+  attempt?: number;
   /** See `PublishRequest.mayHaveSentBefore`. */
   mayHaveSentBefore?: boolean;
 };
@@ -140,6 +142,7 @@ export async function publish(
       key: job.key,
       progress,
       ...(job.media && { media: job.media }),
+      ...(job.attempt !== undefined && { attempt: job.attempt }),
       ...(job.mayHaveSentBefore !== undefined && {
         mayHaveSentBefore: job.mayHaveSentBefore,
       }),

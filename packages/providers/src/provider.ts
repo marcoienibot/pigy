@@ -283,6 +283,8 @@ export type PublishRequest = {
    * another key.
    */
   key: string;
+  /** Increases when a person retries the delivery. Workflow restarts keep it. */
+  attempt?: number;
   /** What the step before returned, or null for the first step. */
   progress: PublishProgress | null;
   /**

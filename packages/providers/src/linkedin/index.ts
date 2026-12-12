@@ -10,20 +10,15 @@ import {
 } from "@pigy/core";
 import { z } from "zod";
 import { forGood, ProviderError, quotable, understanding } from "../errors.ts";
-import {
-  type HttpAnswer,
-  httpsUrl,
-  randomToken,
-  retryAfter,
-  send,
-} from "../http.ts";
+import { type HttpAnswer, httpsUrl, randomToken, send } from "../http.ts";
 import {
   type Json,
   type Provider,
   type PublishProgress,
   publishProgressSchema,
 } from "../provider.ts";
-import { maxVideoWaits, videoWait } from "../video.ts";
+import { videoWait } from "../video.ts";
+import { retryableFailure } from "./retry.ts";
 import { littleText } from "./text.ts";
 import { isUploadAddress, uploadVideo, videoUrn } from "./video.ts";
 
@@ -113,6 +108,9 @@ const notesSchema = z.strictObject({
   // Only an upload or a status check can leave a video here. The next
   // step can post only when ready is true, also when a read was denied.
   video: z.strictObject({ urn: videoUrn, ready: z.boolean() }).exactOptional(),
+  // The same across workflow retries and restarts. Earlier progress
+  // has no number, so keep its budget until a known change of attempt.
+  videoAttempt: z.number().int().positive().exactOptional(),
   /** A post refused for its optional thumbnail goes on without one. */
   withoutThumbnail: z.literal(true).exactOptional(),
   /**
@@ -125,7 +123,7 @@ const notesSchema = z.strictObject({
    */
   restarts: z.number().int().nonnegative(),
   /**
-   * When LinkedIn first refused the post for an attachment, in
+   * When LinkedIn first refused the post for an image, in
    * milliseconds since the epoch, or null where it has not since the
    * waits and the uploads anew last began: what `waits` and `restarts`
    * count. A run of refusals that began longer ago than `refusalsLastMs`
@@ -212,6 +210,10 @@ const maxBytes = 256 * 1024;
 // may count against the limits of the day, so they are few.
 const imageWaitSeconds = 10;
 const maxImageWaits = 6;
+// A refused post can cost daily quota. Give video more time between
+// posts than between status reads, with at most six waits per upload.
+const videoPostWaitSeconds = 30;
+const maxVideoPostWaits = 6;
 // Start the upload over once for a missing video or repeated refusals
 // naming an attachment.
 const maxRestarts = 1;
@@ -223,8 +225,6 @@ const maxRestarts = 1;
 // step has asked to be tried again end well within it: the publishing
 // workflow gives up after about half an hour.
 const refusalsLastMs = 60 * 60 * 1000;
-
-const dayMs = 24 * 60 * 60 * 1000;
 
 // What names a post: the URN of a share or of a post of the older kind.
 const postUrn = /^urn:li:(?:share|ugcPost):\d+$/;
@@ -376,28 +376,8 @@ export function createLinkedInProvider({
   /** What an answer that is not a success means for the caller. */
   function failure(answer: HttpAnswer, call: Call): ProviderError {
     const { status, headers } = answer;
-    if (status === 429) {
-      const today = now();
-      return new ProviderError(
-        "retry",
-        "LinkedIn is limiting how often pigy may ask today.",
-        {
-          status,
-          // LinkedIn's limits are per day, and name no time: a day of
-          // LinkedIn's begins at midnight UTC.
-          retryAt:
-            retryAfter(headers, today) ??
-            new Date((Math.floor(today.getTime() / dayMs) + 1) * dayMs),
-        },
-      );
-    }
-    if (status >= 500) {
-      return new ProviderError(
-        "retry",
-        `LinkedIn is having trouble (HTTP ${status}).`,
-        { status, retryAt: retryAfter(headers, now()) },
-      );
-    }
+    const retry = retryableFailure(status, headers, now);
+    if (retry) return retry;
     // Only an answer to the member's own token says anything about the
     // access to the account.
     if (call.token && status === 401) {
@@ -757,6 +737,7 @@ export function createLinkedInProvider({
       content,
       progress,
       mayHaveSentBefore,
+      attempt,
       cardPictures,
       media,
     }) {
@@ -770,13 +751,22 @@ export function createLinkedInProvider({
           "pigy cannot read how far it had come with this post.",
         );
       }
-      // A run of refusals that is over: the waits and the uploads anew
-      // begin again from none, with the images that are uploaded.
-      const notes: Notes =
-        noted.refusedSince !== null &&
-        now().getTime() - noted.refusedSince > refusalsLastMs
-          ? { ...noted, waits: 0, restarts: 0, refusedSince: null }
-          : noted;
+      const images = imagesOf(content);
+      const [video, secondVideo] = content.parts.flatMap((part) =>
+        part.video ? [part.video] : [],
+      );
+      // Processing a replacement video and retrying an upload can
+      // together take over an hour. Only a new delivery attempt gives
+      // a video another replacement. Keep the existing image rule.
+      const reset = video
+        ? attempt !== undefined &&
+          noted.videoAttempt !== undefined &&
+          attempt !== noted.videoAttempt
+        : noted.refusedSince !== null &&
+          now().getTime() - noted.refusedSince > refusalsLastMs;
+      const notes: Notes = reset
+        ? { ...noted, waits: 0, restarts: 0, refusedSince: null }
+        : noted;
       const published = (id: string): PublishProgress => ({
         // Every part is in the one post.
         parts: content.parts.map(() => ({ id, url: postUrl(id) })),
@@ -794,12 +784,11 @@ export function createLinkedInProvider({
         parts: [],
         done: false,
         waitSeconds,
-        state,
+        state:
+          video && attempt !== undefined
+            ? { ...state, videoAttempt: attempt }
+            : state,
       });
-      const images = imagesOf(content);
-      const [video, secondVideo] = content.parts.flatMap((part) =>
-        part.video ? [part.video] : [],
-      );
       if (
         secondVideo ||
         notes.images.length > images.length ||
@@ -849,9 +838,13 @@ export function createLinkedInProvider({
           options,
         );
         const ready = { ...notes, video: { urn, ready: true }, waits: 0 };
-        if (status.status === 403) return stepped(ready, 10);
-        if (status.status === 404 && notes.restarts < maxRestarts) {
-          return stepped({ ...freshNotes, restarts: notes.restarts + 1 });
+        if (status.status === 403) return stepped(ready, videoPostWaitSeconds);
+        if (status.status === 404) {
+          if (notes.restarts < maxRestarts)
+            return stepped({ ...freshNotes, restarts: notes.restarts + 1 });
+          throw new ProviderError("fail", "LinkedIn no longer has the video.", {
+            status: 404,
+          });
         }
         if (status.status !== 200) throw failure(status, options);
         const found = understood(videoStatus, status.json, "LinkedIn");
@@ -1000,17 +993,17 @@ export function createLinkedInProvider({
         (status === 400 || status === 422) &&
         message.includes(notes.video.urn)
       ) {
-        const refusedSince = notes.refusedSince ?? now().getTime();
-        if (notes.waits >= maxVideoWaits && notes.restarts < maxRestarts) {
-          return stepped({
-            ...freshNotes,
-            restarts: notes.restarts + 1,
-            refusedSince,
-          });
-        }
-        return stepped(
-          { ...notes, waits: notes.waits + 1, refusedSince },
-          videoWait("LinkedIn", notes.waits),
+        if (notes.waits < maxVideoPostWaits)
+          return stepped(
+            { ...notes, waits: notes.waits + 1 },
+            videoPostWaitSeconds,
+          );
+        if (notes.restarts < maxRestarts)
+          return stepped({ ...freshNotes, restarts: notes.restarts + 1 });
+        throw new ProviderError(
+          "fail",
+          "LinkedIn still refused the video after pigy uploaded it again.",
+          { status },
         );
       }
       // A refusal for an image of the post: one that LinkedIn is still
