@@ -104,7 +104,8 @@ test("a path under /assets/ that has no file is not found, and nothing keeps the
   // The file of another build, as a browser asks for it in the moment in
   // which a deploy has replaced it: Cloudflare has the app shell for every
   // path without a file, with the status 200 and, here, a year to keep it.
-  const missing = await request.get(script.replace(/-[^-]+\.js$/, "-old.js"));
+  // Use a distinct path. Vite hashes can contain or end in a hyphen.
+  const missing = await request.get("/assets/index-of-another-build.js");
   expect(missing.status()).toBe(404);
   expect(missing.headers()["cache-control"]).toBe("no-store");
   expect(missing.headers()["content-type"]).toContain("application/json");
