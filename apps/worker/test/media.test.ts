@@ -13,6 +13,7 @@ import {
   pngFile,
   pngHeader,
   pngSignature,
+  videoFile,
 } from "@pigy/core/test-images";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { imagePolicy } from "../src/security-headers.ts";
@@ -104,6 +105,24 @@ test("an image is uploaded, read by the server, kept without what the camera wro
 
   const thumbnail = await served(browser, workspaceId, media.id, "thumbnail");
   expect(await factsOf(thumbnail)).toMatchObject({ type: "image/webp" });
+});
+
+test("a QuickTime recording is saved with the .mov extension", async () => {
+  const { browser, client, workspaceId } = await ready();
+  const file = videoFile({ brand: "qt  " });
+  const media = await upload(browser, client, workspaceId, file);
+  expect(media).toMatchObject({
+    status: "ready",
+    type: "video/quicktime",
+    error: null,
+  });
+  const response = await browser.fetch(
+    mediaFilePath(workspaceId, media.id, "original"),
+  );
+  expect(response.headers.get("content-type")).toBe("video/quicktime");
+  expect(response.headers.get("content-disposition")).toBe(
+    'attachment; filename="video.mov"',
+  );
 });
 
 test("nobody but the owner of the workspace is served an image", async () => {
@@ -666,7 +685,9 @@ test("a person makes only so many requests of an upload in a minute", async () =
   for (let request = 0; request < uploadRequestsPerMinute; request++) {
     expect((await begin()).status).toBe(404);
   }
-  expect((await begin()).status).toBe(429);
+  const limited = await begin();
+  expect(limited.status).toBe(429);
+  expect(await limited.text()).toContain("upload requests");
   // The next minute begins anew.
   app.advance(60_000);
   expect((await begin()).status).toBe(404);

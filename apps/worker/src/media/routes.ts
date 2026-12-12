@@ -54,6 +54,8 @@ import { countUploads } from "./uses.ts";
  */
 function imageHeaders(file: R2Object, name: string): Headers {
   const type = file.httpMetadata?.contentType ?? "application/octet-stream";
+  const extension =
+    type === "video/quicktime" ? "mov" : type.slice(type.indexOf("/") + 1);
   return new Headers({
     // What the server found in the bytes when it took the image in, and
     // nothing that a browser may make something else of.
@@ -61,7 +63,7 @@ function imageHeaders(file: R2Object, name: string): Headers {
     "X-Content-Type-Options": "nosniff",
     // Shown where a page of pigy puts it, as a picture, and saved by a
     // browser that is sent to the address itself: never a page.
-    "Content-Disposition": `attachment; filename="${name}.${type.slice(type.indexOf("/") + 1)}"`,
+    "Content-Disposition": `attachment; filename="${name}.${extension}"`,
     "Content-Security-Policy": imagePolicy,
     "Cross-Origin-Resource-Policy": "same-origin",
     "Content-Length": String(file.size),
@@ -135,7 +137,7 @@ export function mediaRoutes(dependencies: AppDependencies): Hono<AppEnv> {
     if (!(await countUploads(drizzle(c.env.DB), c.var.auth.user.id, now()))) {
       throw new HTTPException(429, {
         message:
-          "pigy was sent more of images than it takes in a minute. The upload goes on in a moment.",
+          "Too many upload requests in one minute. The upload will resume in a moment.",
       });
     }
   };
