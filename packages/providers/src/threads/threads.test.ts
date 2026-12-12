@@ -439,7 +439,7 @@ describe("publishing", () => {
     // Days later, the step is run again with what was recorded.
     test.world.advance(3 * day);
     test.requests.length = 0;
-    const progress = await step(test, credentials, ["Hello"], made);
+    const progress = await publishAll(test, credentials, ["Hello"], made);
     expect(progress.done).toBe(true);
     expect(progress.parts).toEqual([{ id: own?.id, url: own?.url }]);
     expect(progress.parts[0]?.id).not.toBe(older);
@@ -465,7 +465,7 @@ describe("publishing", () => {
     // the delivery began.
     await test.provider.deletePost(credentials, newest);
 
-    const progress = await step(test, credentials, ["Hello"], made);
+    const progress = await publishAll(test, credentials, ["Hello"], made);
     expect(progress.parts).toEqual([{ id: own?.id, url: own?.url }]);
   });
 
@@ -490,7 +490,7 @@ describe("publishing", () => {
     byGrace();
 
     test.requests.length = 0;
-    const done = await step(test, credentials, ["One", "Two"], progress);
+    const done = await publishAll(test, credentials, ["One", "Two"], progress);
     expect(done.done).toBe(true);
     expect(done.parts[1]).toEqual({ id: own?.id, url: own?.url });
     expect(test.requests.filter(publishes)).toEqual([]);
@@ -509,7 +509,7 @@ describe("publishing", () => {
     test.requests.length = 0;
     // The lists of Threads may be behind, so the step looks three times
     // more, ten seconds apart, and counts that in what it records.
-    let progress = made;
+    let progress = await step(test, credentials, ["Hello"], made);
     for (let look = 1; look <= 3; look++) {
       progress = await step(test, credentials, ["Hello"], progress);
       expect(progress).toMatchObject({
@@ -546,7 +546,8 @@ describe("publishing", () => {
       request.method === "GET" && request.url.includes("/me/threads?")
         ? Response.json({ data: [] })
         : undefined;
-    const waiting = await step(test, credentials, ["Hello"], made);
+    const confirmed = await step(test, credentials, ["Hello"], made);
+    const waiting = await step(test, credentials, ["Hello"], confirmed);
     expect(waiting).toMatchObject({ parts: [], done: false, waitSeconds: 10 });
 
     delete test.hooks.intercept;
@@ -577,7 +578,7 @@ describe("publishing", () => {
     expect(own?.id).not.toBe(older);
     await test.provider.deletePost(credentials, newest);
 
-    const progress = await step(test, credentials, ["Hello"], made);
+    const progress = await publishAll(test, credentials, ["Hello"], made);
     // Not the one from before: a thread would go on under it.
     expect(progress.parts).toEqual([{ id: own?.id, url: own?.url }]);
   });
@@ -600,7 +601,7 @@ describe("publishing", () => {
     const own = feed(test.world, ["threads"]).at(-1)?.post;
     expect(own?.id).not.toBe(older);
 
-    const progress = await step(test, credentials, ["Hello"], made);
+    const progress = await publishAll(test, credentials, ["Hello"], made);
     // Not the one from before, which the first list did not have.
     expect(progress.parts).toEqual([{ id: own?.id, url: own?.url }]);
   });
@@ -637,7 +638,9 @@ describe("publishing", () => {
 
     // The look that follows reads that second to its end, which is
     // within what it reads through, and finds the one from before.
-    const error = await failure(() => step(test, credentials, ["Hello"], made));
+    const error = await failure(() =>
+      publishAll(test, credentials, ["Hello"], made),
+    );
     expect(error.kind).toBe("uncertain");
     expect(published(test).filter((text) => text === "Hello")).toHaveLength(1);
   });
@@ -662,7 +665,7 @@ describe("publishing", () => {
 
     // The oldest post since that reads like the part is one of those
     // three, and none of them is plain text.
-    const progress = await step(test, credentials, ["Hello"], made);
+    const progress = await publishAll(test, credentials, ["Hello"], made);
     expect(progress.parts).toEqual([{ id: own?.id, url: own?.url }]);
   });
 
@@ -685,7 +688,9 @@ describe("publishing", () => {
         paging: { cursors: { after: `page-${pages}` } },
       });
     };
-    const error = await failure(() => step(test, credentials, ["Hello"], made));
+    const error = await failure(() =>
+      publishAll(test, credentials, ["Hello"], made),
+    );
     expect(error.kind).toBe("uncertain");
     // It gave up, and did not read for ever.
     expect(pages).toBe(5);
@@ -715,7 +720,9 @@ describe("publishing", () => {
       // has not posted more than pigy reads.
       return Response.json({ data: [{ id: "901", text: "Another post" }] });
     };
-    const error = await failure(() => step(test, credentials, ["Hello"], made));
+    const error = await failure(() =>
+      publishAll(test, credentials, ["Hello"], made),
+    );
     expect(error.kind).toBe("uncertain");
     expect(error.message).toBe(
       "Threads says that it has published the post. pigy could not look through enough of the account to find it, and does not post it a second time: look at the account.",
@@ -905,7 +912,15 @@ describe("publishing", () => {
       return undefined;
     };
     test.requests.length = 0;
-    const progress = await step(test, credentials, ["Hello"], made);
+    const confirmed = await step(test, credentials, ["Hello"], made);
+    // The status after a refusal must also be saved before any lookup.
+    expect(confirmed).toMatchObject({
+      done: false,
+      waitSeconds: 0,
+      state: { published: true },
+    });
+    expect(test.requests.map(asked)).not.toContain("GET /v1.0/me/threads");
+    const progress = await step(test, credentials, ["Hello"], confirmed);
     const [own] = feed(test.world, ["threads"]);
     expect(progress).toMatchObject({
       done: true,
@@ -1248,6 +1263,27 @@ describe("images and videos", () => {
     return { ...test, videoStep };
   }
 
+  /** Lose the publish response, then resume from the last saved step on each retry. */
+  async function lostVideo(reply = false) {
+    const test = await withVideo(undefined, reply);
+    const first = reply
+      ? await test.videoStep(await test.videoStep(null))
+      : null;
+    const made = await test.videoStep(first);
+    test.simulator.arm({ kind: "lost-response", operation: "publish" });
+    await expect(test.videoStep(made)).rejects.toMatchObject({ kind: "retry" });
+    let progress = made;
+    const recover = async () => {
+      for (let steps = 0; !progress.done; steps++) {
+        expect(steps).toBeLessThan(10);
+        test.world.advance(progress.waitSeconds * 1000);
+        progress = JSON.parse(JSON.stringify(await test.videoStep(progress)));
+      }
+      return progress;
+    };
+    return { ...test, made, recover };
+  }
+
   it.each([
     ["a trailing movie header", videoFile(), "fast start"],
     [
@@ -1409,13 +1445,10 @@ describe("images and videos", () => {
   });
 
   it("recovers a video after a lost answer without taking a photo or a video with another description", async () => {
-    const test = await withVideo();
-    const made = await test.videoStep(null);
+    const test = await lostVideo();
     const [link = ""] = test.links;
     expect(test.fetched).toEqual([link]);
-    expect(JSON.stringify(made)).not.toContain(partsOf(link).signature);
-    test.simulator.arm({ kind: "lost-response", operation: "publish" });
-    await expect(test.videoStep(made)).rejects.toMatchObject({ kind: "retry" });
+    expect(JSON.stringify(test.made)).not.toContain(partsOf(link).signature);
     const own = feed(test.world)[0]?.post;
     test.simulator.addPost(test.ada.id, photoByHand("Waves"));
     if (!own?.video) throw new Error("Missing published video");
@@ -1424,7 +1457,8 @@ describe("images and videos", () => {
       media: "VIDEO",
       video: { ...own.video, alt: "Boats" },
     });
-    const look = await test.videoStep(made);
+    const confirmed = await test.videoStep(test.made);
+    const look = await test.videoStep(confirmed);
     expect(look).toMatchObject({ done: false, waitSeconds: 10 });
     test.world.advance(10_000);
     expect(await test.videoStep(look)).toMatchObject({
@@ -1436,7 +1470,7 @@ describe("images and videos", () => {
       media: "VIDEO",
       video: own.video,
     });
-    await expect(test.videoStep(made)).rejects.toMatchObject({
+    await expect(test.videoStep(confirmed)).rejects.toMatchObject({
       kind: "uncertain",
       message: expect.stringContaining("video"),
     });
@@ -1461,15 +1495,66 @@ describe("images and videos", () => {
     );
   });
 
+  it.each(["ERROR", "GONE", "EXPIRED"])(
+    "remembers PUBLISHED across a failed first lookup even if the container later says %s",
+    async (status) => {
+      const test = await lostVideo();
+      let lists = 0;
+      test.hooks.intercept = (request) => {
+        // The first status is PUBLISHED. After the failed lookup the
+        // container can no longer tell us that, and the post is hidden.
+        if (lists === 1 && request.url.includes("fields=status"))
+          return status === "GONE"
+            ? Response.json(
+                { error: { code: 100, error_subcode: 33 } },
+                { status: 400 },
+              )
+            : Response.json({ status });
+        if (asked(request) === "GET /v1.0/me/threads") {
+          lists++;
+          return lists === 1
+            ? new Response(null, { status: 503 })
+            : Response.json({ data: [] });
+        }
+      };
+      await expect(test.recover()).rejects.toMatchObject({
+        kind: "retry",
+        status: 503,
+      });
+      test.world.advance(60_000);
+      await expect(test.recover()).rejects.toMatchObject({
+        kind: "uncertain",
+        message: expect.stringContaining("has published"),
+      });
+      // The failed request used none of the four looks for a delayed post.
+      expect(lists).toBe(5);
+      expect(test.requests.filter(contains)).toHaveLength(1);
+      expect(test.requests.filter(publishes)).toHaveLength(1);
+    },
+  );
+
+  it("does not replace an expired container if a matching post lacks its media type", async () => {
+    const test = await lostVideo();
+    const own = feed(test.world)[0]?.post;
+    test.hooks.intercept = (request) => {
+      if (request.url.includes("fields=status"))
+        return Response.json({ status: "EXPIRED" });
+      if (asked(request) === "GET /v1.0/me/threads")
+        return Response.json({
+          data: [{ id: own?.id, text: own?.text, alt_text: "Waves" }],
+        });
+    };
+    await expect(test.videoStep(test.made)).rejects.toMatchObject({
+      kind: "uncertain",
+    });
+    expect(test.requests.filter(contains)).toHaveLength(1);
+    expect(test.requests.filter(publishes)).toHaveLength(1);
+  });
+
   it.each(["PUBLISHED", "EXPIRED", "GONE", "ERROR"])(
     "does not repost a video with an omitted description when its container is %s",
     async (status) => {
-      const test = await withVideo();
-      const made = await test.videoStep(null);
-      test.simulator.arm({ kind: "lost-response", operation: "publish" });
-      await expect(test.videoStep(made)).rejects.toMatchObject({
-        kind: "retry",
-      });
+      const test = await lostVideo();
       const own = feed(test.world)[0]?.post;
       test.hooks.intercept = (request) => {
         if (request.url.includes("fields=status"))
@@ -1488,7 +1573,7 @@ describe("images and videos", () => {
           });
         }
       };
-      await expect(test.videoStep(made)).rejects.toMatchObject({
+      await expect(test.recover()).rejects.toMatchObject({
         kind: "uncertain",
       });
       expect(test.requests.filter(contains)).toHaveLength(1);
@@ -1497,17 +1582,11 @@ describe("images and videos", () => {
   );
 
   it("reads a video reply by ID when the replies list cannot say what it shows", async () => {
-    const test = await withVideo(undefined, true);
-    const first = await test.videoStep(await test.videoStep(null));
-    const made = await test.videoStep(first);
-    test.simulator.arm({ kind: "lost-response", operation: "publish" });
-    await expect(test.videoStep(made)).rejects.toMatchObject({ kind: "retry" });
+    const test = await lostVideo(true);
     const reply = feed(test.world)[1]?.post;
-    const look = await test.videoStep(made);
-    test.world.advance(10_000);
-    expect(await test.videoStep(look)).toMatchObject({
+    expect(await test.recover()).toMatchObject({
       done: true,
-      parts: [{ id: first.parts[0]?.id }, { id: reply?.id }],
+      parts: [{ id: test.made.parts[0]?.id }, { id: reply?.id }],
     });
     const lists = test.requests.filter((r) =>
       new URL(r.url).pathname.endsWith("/replies"),
@@ -1524,16 +1603,46 @@ describe("images and videos", () => {
     expect(test.requests.filter(publishes)).toHaveLength(2);
   });
 
-  it.each(["missing description", "unknown owner", "lost lookup"])(
+  it("honours Retry-After on a video reply lookup and recovers the same reply", async () => {
+    const test = await lostVideo(true);
+    const reply = feed(test.world)[1]?.post;
+    test.hooks.intercept = (request) =>
+      asked(request) === `GET /v1.0/${reply?.id}`
+        ? new Response(null, { status: 429, headers: { "Retry-After": "120" } })
+        : undefined;
+    await expect(test.recover()).rejects.toMatchObject({
+      kind: "retry",
+      retryAt: new Date(test.world.now().getTime() + 120_000),
+    });
+    test.world.advance(120_000);
+    delete test.hooks.intercept;
+    const recovered = await test.recover();
+    expect(recovered.parts[1]?.id).toBe(reply?.id);
+    expect(test.requests.filter(contains)).toHaveLength(2);
+    expect(test.requests.filter(publishes)).toHaveLength(2);
+  });
+
+  it("asks for a new connection when a video reply lookup rejects the token", async () => {
+    const test = await lostVideo(true);
+    const reply = feed(test.world)[1]?.post;
+    test.hooks.intercept = (request) =>
+      asked(request) === `GET /v1.0/${reply?.id}`
+        ? Response.json({ error: { code: 190 } }, { status: 400 })
+        : undefined;
+    await expect(test.recover()).rejects.toMatchObject({ kind: "reconnect" });
+    expect(test.requests.filter(contains)).toHaveLength(2);
+    expect(test.requests.filter(publishes)).toHaveLength(2);
+  });
+
+  it.each([
+    "missing description",
+    "missing type",
+    "unknown owner",
+    "lost lookup",
+  ])(
     "stops on an inconclusive video reply after expiry (%s)",
     async (reason) => {
-      const test = await withVideo(undefined, true);
-      const first = await test.videoStep(await test.videoStep(null));
-      const made = await test.videoStep(first);
-      test.simulator.arm({ kind: "lost-response", operation: "publish" });
-      await expect(test.videoStep(made)).rejects.toMatchObject({
-        kind: "retry",
-      });
+      const test = await lostVideo(true);
       const reply = feed(test.world)[1]?.post;
       test.hooks.intercept = (request) => {
         const { pathname } = new URL(request.url);
@@ -1545,7 +1654,7 @@ describe("images and videos", () => {
               {
                 id: reply?.id,
                 text: "Images",
-                media_type: "VIDEO",
+                media_type: reason === "missing type" ? undefined : "VIDEO",
                 is_reply_owned_by_me:
                   reason === "unknown owner" ? undefined : true,
               },
@@ -1556,7 +1665,7 @@ describe("images and videos", () => {
           return Response.json({ id: reply?.id, media_type: "VIDEO" });
         }
       };
-      await expect(test.videoStep(made)).rejects.toMatchObject({
+      await expect(test.videoStep(test.made)).rejects.toMatchObject({
         kind: "uncertain",
       });
       expect(test.requests.filter(contains)).toHaveLength(2);
@@ -1587,17 +1696,30 @@ describe("images and videos", () => {
     expect(test.requests.filter(publishes)).toHaveLength(0);
   });
 
-  it("never replaces a container already seen published even if its status later changes to ERROR", async () => {
-    const test = await withVideo();
-    const made = await test.videoStep(null);
-    test.simulator.arm({ kind: "lost-response", operation: "publish" });
-    await expect(test.videoStep(made)).rejects.toMatchObject({ kind: "retry" });
-    const look = await test.videoStep(made);
+  it("honours an earlier version's saved look even if the status later changes to ERROR", async () => {
+    const test = await lostVideo();
+    const own = feed(test.world)[0]?.post;
+    // Older runs saved only the count and the ID found on the first look.
+    const look = {
+      ...test.made,
+      waitSeconds: 10,
+      state: {
+        container: (test.made.state as { container: string }).container,
+        after: null,
+        polls: 0,
+        looks: 1,
+        lone: own?.id ?? "",
+      },
+    };
     test.hooks.intercept = (request) =>
       request.url.includes("fields=status")
         ? Response.json({ status: "ERROR" })
         : undefined;
-    expect((await test.videoStep(look)).done).toBe(true);
+    test.world.advance(10_000);
+    expect(await test.videoStep(look)).toMatchObject({
+      done: true,
+      parts: [{ id: own?.id }],
+    });
     expect(test.requests.filter(contains)).toHaveLength(1);
     expect(test.requests.filter(publishes)).toHaveLength(1);
   });
@@ -1769,7 +1891,7 @@ describe("images and videos", () => {
     const own = feed(test.world, ["threads"])[0]?.post.id;
     // Found alone, and found alone again ten seconds later: taken.
     const steps = await test.all(progress);
-    expect(steps.map(({ waitSeconds }) => waitSeconds)).toEqual([10, 0]);
+    expect(steps.map(({ waitSeconds }) => waitSeconds)).toEqual([0, 10, 0]);
     expect(steps.at(-1)?.parts.map(({ id }) => id)).toEqual([own]);
     // Asked to publish once: the step that was run again found its post.
     expect(test.requests.filter(publishes)).toHaveLength(1);
@@ -1824,7 +1946,7 @@ describe("images and videos", () => {
     });
     expect(feed(test.world, ["threads"])).toHaveLength(2);
 
-    const error = await failure(() => test.imageStep(progress));
+    const error = await failure(() => test.all(progress));
     expect(error).toMatchObject({
       kind: "uncertain",
       message: expect.stringContaining("more than one post"),
@@ -1858,7 +1980,8 @@ describe("images and videos", () => {
       await expect(run(made)).rejects.toMatchObject({ kind: "retry" });
       test.requests.length = 0;
       // A part with images is found at a second look, ten seconds later.
-      let found = await run(made);
+      const confirmed = await run(made);
+      let found = await run(confirmed);
       if (!found.done) {
         test.world.advance(found.waitSeconds * 1000);
         found = await run(found);
@@ -2049,7 +2172,8 @@ describe("images and videos", () => {
       kind: "retry",
     });
     const [{ post: own } = { post: undefined }] = feed(test.world, ["threads"]);
-    const looking = await test.imageStep(made);
+    const confirmed = await test.imageStep(made);
+    const looking = await test.imageStep(confirmed);
     expect(looking).toMatchObject({
       parts: [],
       done: false,

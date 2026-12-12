@@ -123,11 +123,12 @@ const stateSchema = z.strictObject({
   replaced: z.boolean().optional(),
   /** How often in a row the container was found not to be ready. */
   polls: z.number().int().nonnegative(),
+  /** Threads confirmed publication. Record it before the first lookup. */
+  published: z.literal(true).optional(),
   /**
-   * How often in a row Threads said that the container was published and
-   * the step looked again: because no post of it was listed, or because
-   * one post read like a part with images, which a step takes only when
-   * the next look finds it alone again.
+   * How many times a lookup asked to look again, either for a post
+   * that was missing or to confirm a single match for a part with media.
+   * Older progress recorded publication only by a positive count.
    */
   looks: z.number().int().nonnegative(),
   /**
@@ -352,11 +353,11 @@ const shaped = (
   if (media.is_quote_post === true || media.poll_attachment != null) {
     return false;
   }
-  // An omitted description still leaves a possible match. Only a
-  // different description rules one out. `find` settles missing ones.
+  // An omitted type or description still leaves a possible match.
+  // `find` must resolve missing fields before claiming the post.
   if (video)
     return (
-      media.media_type === "VIDEO" &&
+      (media.media_type === undefined || media.media_type === "VIDEO") &&
       (media.alt_text == null || media.alt_text === video.alt)
     );
   const [one] = images;
@@ -711,6 +712,7 @@ export function createThreadsProvider({
     // A step that publishes asks Threads first what became of its
     // container, and publishes only one that was not published.
     repeatsSafely: true,
+    checkVideo,
 
     async beginConnect({ redirectUri }) {
       const state = randomToken();
@@ -868,7 +870,7 @@ export function createThreadsProvider({
     },
 
     /**
-     * Two steps per part, each with one request that changes something:
+     * A part normally takes two steps, each with at most one write.
      *
      * 1. Make a container of the part, as a reply to the part before it.
      *    Nothing is published by that. For the first part the step notes
@@ -882,11 +884,11 @@ export function createThreadsProvider({
      *    - `FINISHED`: publish it. If Threads refuses, ask for the status
      *      once more and go by that: the container may be published.
      *    - `PUBLISHED`: a run before this one published it, and its answer
-     *      was lost. Publish nothing, and find the post: a later part
-     *      among the replies to the part before it, the first part among
+     *      was lost. Record that fact. The next step looks for a later
+     *      part among the replies to the part before it, the first among
      *      what the account has posted since the delivery began. Only a
      *      post of the kind of the part is taken: of plain text by its
-     *      words, with images only where it is the one post that reads
+     *      words, with media only where it is the one post that reads
      *      like the part at two looks, `which`. One that is not listed is
      *      looked for a few times more, and is `uncertain` then.
      *    - `IN_PROGRESS`: wait, and ask again in the next step.
@@ -982,7 +984,8 @@ export function createThreadsProvider({
           id = await make({ media_type: "TEXT", text, ...reply });
         } else if (video || images.length === 1) {
           const files = source();
-          if (video) await checkVideo(files, video);
+          if (video && !files.checkedVideos?.has(video.id))
+            await checkVideo(files, video);
           // A link is made for this one request and is never recorded.
           const link = await files.link(single.id);
           id = await make(
@@ -1221,6 +1224,7 @@ export function createThreadsProvider({
       }
       const container = state.container;
       const part = content.parts.length > 1 ? `part ${index + 1}` : "the post";
+      const confirmed = state.published || state.looks > 0;
 
       /** An unreadable reply still might be ours, even if the lookup failed. */
       const videoDescription = async (id: string) => {
@@ -1233,7 +1237,16 @@ export function createThreadsProvider({
           if (detail.id === id && detail.media_type === "VIDEO")
             return detail.alt_text;
         } catch (error) {
-          if (!(error instanceof ProviderError)) throw error;
+          // Honour an explicit retry or refusal of access. With no
+          // answer and no confirmed publication, a lost lookup still
+          // leaves a possible match that must not be sent again.
+          if (
+            !(error instanceof ProviderError) ||
+            error.kind === "reconnect" ||
+            (error.kind === "retry" &&
+              (confirmed || error.status !== undefined))
+          )
+            throw error;
         }
         return null;
       };
@@ -1299,6 +1312,7 @@ export function createThreadsProvider({
               return "unknown";
             continue;
           }
+          if (video && media.media_type === undefined) return "unknown";
           // We could not note every post of that second.
           if (since?.ids === null && timeOf(media.timestamp) === sinceTime)
             return "unknown";
@@ -1398,11 +1412,23 @@ export function createThreadsProvider({
           `Threads says that it has published ${part}. pigy could not look through enough of the account to find it, and does not post it a second time: look at the account.`,
         );
 
-      /**
-       * What to do about a container that Threads says it has published:
-       * a run before this one published it, and its answer was lost.
-       * Nothing is published, however often the step is run.
-       */
+      // The first lookup can fail and the status can change before a
+      // retry. Save PUBLISHED in a step of its own on either status check.
+      const looking = (looks: number, lone?: string): PublishProgress => ({
+        parts,
+        done: false,
+        waitSeconds: looks === 0 ? 0 : lookSeconds,
+        state: {
+          container,
+          after: state.after,
+          polls: state.polls,
+          published: true,
+          looks,
+          ...(lone && { lone }),
+        } satisfies State,
+      });
+
+      /** Recover the post of a published container without another write. */
       const wasPublished = async (): Promise<PublishProgress> => {
         const found = await find();
         if (found === "unknown") throw cannotFind();
@@ -1416,18 +1442,7 @@ export function createThreadsProvider({
         // Not listed yet, perhaps, or listed alone for the first time: the
         // step looks again.
         if (state.looks < maxLooks) {
-          return {
-            parts,
-            done: false,
-            waitSeconds: lookSeconds,
-            state: {
-              container: state.container,
-              after: state.after,
-              polls: state.polls,
-              looks: state.looks + 1,
-              ...(own && { lone: own.id }),
-            } satisfies State,
-          };
+          return looking(state.looks + 1, own?.id);
         }
         if (own) {
           throw new ProviderError(
@@ -1496,9 +1511,7 @@ export function createThreadsProvider({
       /** What Threads says of the container of the part. */
       const statusNow = () => statusOf(container);
 
-      // Even if Threads later forgets a container, a previous look
-      // already established that it was published.
-      if (state.looks > 0) return wasPublished();
+      if (confirmed) return wasPublished();
       const status = await statusNow();
       switch (status.status) {
         case "FINISHED": {
@@ -1521,7 +1534,7 @@ export function createThreadsProvider({
             // too early that it was ready. So the step asks once more,
             // and goes by that.
             const after = await statusNow();
-            if (after.status === "PUBLISHED") return wasPublished();
+            if (after.status === "PUBLISHED") return looking(0);
             if (after.status === "IN_PROGRESS") return waiting();
             if (after.status === "ERROR")
               return processingError(after.error_message);
@@ -1547,7 +1560,7 @@ export function createThreadsProvider({
           return published(partOf({ id, permalink }));
         }
         case "PUBLISHED":
-          return wasPublished();
+          return looking(0);
         case "IN_PROGRESS":
           return waiting();
         // Nobody published it within its day, as far as its status says,
