@@ -6,6 +6,7 @@ import {
   entitiesOf,
   feed,
   isSimulatedSecret,
+  maxBlobBytes,
   simulationNotice,
 } from "../world/index.ts";
 import {
@@ -1269,6 +1270,36 @@ describe("videos", () => {
     };
   }
 
+  it("names a full 4 MiB range for a short file but accepts only the actual file size", async () => {
+    const file = videoFile({ frames: 90, frameBytes: 1600 });
+    const { uploadInstructions, put, send, finalize, status } =
+      await uploading(file);
+    expect(uploadInstructions).toMatchObject([
+      { firstByte: 0, lastByte: 4194303 },
+    ]);
+    const link = uploadInstructions[0]?.uploadUrl ?? "";
+    expect((await put(link, new Uint8Array(4194304))).status).toBe(400);
+    expect((await put(link, file.subarray(1))).status).toBe(400);
+    expect((await finalize(await send())).status).toBe(200);
+    expect(await status()).toMatchObject({ status: "AVAILABLE" });
+  });
+
+  it("asks for another try if the world evicted a part before finalization", async () => {
+    const { sim, send, finalize, post } = await uploading(
+      videoFile({ frames: 90, frameBytes: 50_000 }),
+    );
+    const tags = await send();
+    // Other uploads fill all but 4 MiB of the world. The short second
+    // part still fits, so only the first part goes.
+    const chunk = new Uint8Array(4 * 1024 * 1024);
+    for (let left = maxBlobBytes; left > chunk.length; left -= chunk.length)
+      sim.world.blobs.put(chunk, "part");
+    // A malformed list still fails for good, even after eviction.
+    expect((await finalize(tags.slice(1))).status).toBe(422);
+    expect((await finalize(tags)).status).toBe(503);
+    expect((await post()).status).toBe(422);
+  });
+
   it("checks the owner, signed ranges, token and order of the parts, and prepares the assembled video before posting", async () => {
     const file = videoFile({ frames: 90, frameBytes: 50_000 });
     const {
@@ -1286,7 +1317,7 @@ describe("videos", () => {
       expect((await begin(size)).status).toBe(422);
     expect(uploadInstructions).toMatchObject([
       { firstByte: 0, lastByte: 4194303 },
-      { firstByte: 4194304, lastByte: file.length - 1 },
+      { firstByte: 4194304, lastByte: 8388607 },
     ]);
     expect(await status()).toMatchObject({ status: "WAITING_UPLOAD" });
     const link = uploadInstructions[0]?.uploadUrl ?? "";

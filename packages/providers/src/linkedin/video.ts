@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ProviderError, understanding } from "../errors.ts";
 import { send, streamed } from "../http.ts";
 import type { MediaSource } from "../provider.ts";
+import { retryableFailure } from "./retry.ts";
 
 // LinkedIn Videos API. The documented 4 MiB ranges take at most 120
 // requests for the largest video. Accept other splits within these bounds.
@@ -120,6 +121,21 @@ export async function uploadVideo(
       );
     return ms;
   }
+  async function openPart(offset: number, length: number) {
+    // Do not open another R2 stream once this step is out of time.
+    remaining();
+    try {
+      return await media.stream(video.id, { offset, length });
+    } catch (error) {
+      // A missing file is final. A bucket outage can restart this upload
+      // safely, without exposing the storage error or its object key.
+      if (error instanceof ProviderError) throw error;
+      throw new ProviderError(
+        "retry",
+        "pigy could not read the video for LinkedIn.",
+      );
+    }
+  }
   const { value } = understood(
     initialization,
     await post(
@@ -145,9 +161,7 @@ export async function uploadVideo(
     ) {
       throw new ProviderError("retry", "LinkedIn's video upload link expired.");
     }
-    // Do not open another R2 stream once this step is out of time.
-    remaining();
-    const { body, size } = await media.stream(video.id, { offset, length });
+    const { body, size } = await openPart(offset, length);
     try {
       if (size !== length)
         throw new ProviderError(
@@ -174,8 +188,10 @@ export async function uploadVideo(
         },
       );
       if (status < 200 || status >= 300) {
+        const retry = retryableFailure(status, headers, now);
+        if (retry) throw retry;
         throw new ProviderError(
-          status === 401 || status === 429 || status >= 500 ? "retry" : "fail",
+          status === 401 ? "retry" : "fail",
           `LinkedIn refused part of the video (HTTP ${status}).`,
           { status },
         );

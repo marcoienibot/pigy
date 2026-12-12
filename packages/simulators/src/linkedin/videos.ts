@@ -77,7 +77,8 @@ export async function videoAction(
       uploadUrlsExpireAt: video.expires,
       uploadInstructions: video.parts.map(({ signature }, index) => ({
         firstByte: index * partSize,
-        lastByte: Math.min(size, (index + 1) * partSize) - 1,
+        // The Videos API names a full final range even for a shorter file.
+        lastByte: (index + 1) * partSize - 1,
         uploadUrl: `https://www.linkedin.com${uploadPath}${key}/uploadedVideo?part=${index}&sau=${signature}`,
       })),
     },
@@ -144,7 +145,8 @@ function finalize(
   const bytes = new Uint8Array(video.size);
   for (const [index, part] of video.parts.entries()) {
     const data = state.world.blobs.takePart(part.uploaded?.blob ?? "");
-    if (!data) return apiError(400, "Missing part");
+    // The tags were valid. A fresh upload can replace an evicted part.
+    if (!data) return apiError(503, "Uploaded video part no longer available");
     bytes.set(data, index * partSize);
   }
   const info = videoInfo(bytes);
