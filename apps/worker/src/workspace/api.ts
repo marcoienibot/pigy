@@ -385,11 +385,12 @@ function contentField(
   metadata: UpdatePostRequest["metadata"],
 ): string {
   const base = service ? `metadata.${service}` : "metadata";
+  // The combined text or media can exceed a limit even when each part fits.
+  const { part } = issue;
+  if (part === null) return `${base}.thread`;
   const override = service && metadata?.[service];
   const field = (name: "text" | "assets") => {
-    if (issue.part !== null && issue.part > 0) {
-      return `${base}.thread.${issue.part - 1}.${name}`;
-    }
+    if (part > 0) return `${base}.thread.${part - 1}.${name}`;
     // A replacement copies omitted first-part fields from the post.
     // A PATCH that leaves the override alone keeps its own fields.
     if (!service || (override && override[name] === undefined)) return name;
@@ -409,8 +410,7 @@ function contentField(
     case "too_many_images":
     case "too_many_videos":
     case "video_with_images":
-      // LinkedIn joins the thread, so several parts can exceed one limit.
-      return issue.part === null ? `${base}.thread` : field("assets");
+      return field("assets");
     default:
       return field("text");
   }

@@ -587,6 +587,17 @@ it("keeps as a draft what it would not publish, and says what keeps a post from 
       metadata: { mastodon: { thread: [{ text: "" }] } },
     }),
   ).toMatchObject({ field: "metadata.mastodon.thread.0.text" });
+  // Mastodon counts a link as 23 characters, so each part fits. The
+  // thread alone exceeds pigy's limit even without the first part.
+  const link = "https://example.test/".padEnd(9900, "x");
+  const thread = Array.from({ length: 11 }, () => ({ text: link }));
+  expect(
+    await share({
+      text: "A",
+      channelIds: [channel],
+      metadata: { mastodon: { thread } },
+    }),
+  ).toMatchObject({ field: "metadata.mastodon.thread" });
   // A text for a service that the post does not go to.
   expect(
     await share({
