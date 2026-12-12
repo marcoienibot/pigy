@@ -41,7 +41,7 @@ export { parseInstanceDomain } from "./domain.ts";
  * Mastodon is many servers. An account lives on one, its instance, and
  * every request goes to that instance. pigy is not known to an instance
  * until it registers itself there, which it does the first time somebody
- * connects an account of that instance. Text only so far: no media.
+ * connects an account of that instance.
  */
 
 /** pigy as an instance knows it: the OAuth client it registered there. */
@@ -121,6 +121,10 @@ const pendingSchema = z.strictObject({
 // What pigy reads of Mastodon's answers. Everything else is ignored, so a
 // newer or a related server with more fields is fine.
 
+// A broken optional video limit must not discard the other limits or
+// the list of file types, which can explicitly exclude every video.
+const videoLimit = z.number().int().positive().optional().catch(undefined);
+
 /** entities/Instance, from 4.0 on. */
 const instanceSchema = z.object({
   domain: z.string().min(1),
@@ -142,9 +146,13 @@ const instanceSchema = z.object({
         description_limit: z.number().int().positive().optional(),
         // What it takes of a video. An instance that says nothing of it
         // is posted to with what Mastodon ships with.
-        video_size_limit: z.number().int().positive().optional(),
-        video_frame_rate_limit: z.number().positive().optional(),
-        video_matrix_limit: z.number().int().positive().optional(),
+        video_size_limit: videoLimit,
+        video_frame_rate_limit: z
+          .number()
+          .positive()
+          .optional()
+          .catch(undefined),
+        video_matrix_limit: videoLimit,
       })
       .optional()
       .catch(undefined),
@@ -267,16 +275,17 @@ const notesSchema = z.strictObject({
    */
   ownDomains: z.array(z.string().min(1)),
   /**
-   * The images that were uploaded for the part that is next, by the
-   * instance's IDs of them, in the order of the part: recorded image by
-   * image, before the status that names them is posted. Left out by a
-   * part without images, and by notes from before pigy posted any.
+   * The files uploaded for the next part, in order. Each upload has
+   * its own step, before the status that names them is posted. Older
+   * notes and parts without files have no media.
    */
   media: z
     .strictObject({
       /** Which part they are for, counted from 0. */
       part: z.number().int().nonnegative(),
       ids: z.array(z.string().min(1)),
+      /** The instance lost a file and this part has begun again once. */
+      replaced: z.literal(true).optional(),
       /**
        * How often a step has waited for the instance to be done with
        * them, which makes the next wait longer. Left out before the first.
@@ -292,7 +301,7 @@ type Notes = z.infer<typeof notesSchema>;
 const listLength = 40;
 
 // What pigy asks an account for, besides seeing who it is. `write:media`
-// is for the images of a post.
+// is for images and videos.
 const postingScopes = ["read:statuses", "write:statuses", "write:media"];
 
 // What Mastodon says, in English whatever the language of the instance,
@@ -1104,7 +1113,21 @@ export function createMastodonProvider({
       // with 202 and works on it for a while, which the steps after wait
       // for as for an image.
       const images = part.video ? [part.video] : (part.media ?? []);
-      const uploaded = notes.media?.part === index ? notes.media.ids : [];
+      const current = notes.media?.part === index ? notes.media : undefined;
+      const uploaded = current?.ids ?? [];
+      const recordUpload = (id: string) => {
+        // This ID goes into durable progress and the path of a later request.
+        if (id.includes(accessToken)) {
+          throw new ProviderError(
+            "fail",
+            "The instance returned an invalid media ID.",
+          );
+        }
+        return stepped(parts, {
+          ...notes,
+          media: { ...current, part: index, ids: [...uploaded, id] },
+        });
+      };
       const next = images[uploaded.length];
       if (next && "duration" in next) {
         if (!media) {
@@ -1143,10 +1166,7 @@ export function createMastodonProvider({
           }),
           domain,
         );
-        return stepped(parts, {
-          ...notes,
-          media: { part: index, ids: [...uploaded, file.id] },
-        });
+        return recordUpload(file.id);
       }
       if (next) {
         if (!media) {
@@ -1176,10 +1196,7 @@ export function createMastodonProvider({
           }),
           domain,
         );
-        return stepped(parts, {
-          ...notes,
-          media: { part: index, ids: [...uploaded, file.id] },
-        });
+        return recordUpload(file.id);
       }
       const looked = await findPosted(
         access,
@@ -1195,19 +1212,27 @@ export function createMastodonProvider({
         // The files have to be there still, and the instance done with
         // them: a status that names one that is not is refused. One that
         // is gone, because the delivery is taken up a day after it was
-        // uploaded, is uploaded again, and so are the others of the part:
-        // the notes begin anew.
+        // uploaded, is uploaded again along with the rest of the part.
+        // Allow this just once, even across waits and restarts.
         let ready = true;
         for (const id of uploaded) {
           const file = await readMedia(access, id);
           if (!file) {
-            const { media: _, ...rest } = notes;
-            return stepped(parts, rest);
+            if (current?.replaced) {
+              throw new ProviderError(
+                "fail",
+                `${domain} lost a file of this post again after pigy uploaded it a second time.`,
+              );
+            }
+            return stepped(parts, {
+              ...notes,
+              media: { part: index, ids: [], replaced: true },
+            });
           }
           ready &&= file.ready;
         }
         if (!ready) {
-          const waited = notes.media?.waited ?? 0;
+          const waited = current?.waited ?? 0;
           if (waited >= mediaWaits) {
             throw new ProviderError(
               "retry",
@@ -1219,7 +1244,12 @@ export function createMastodonProvider({
           return {
             ...stepped(parts, {
               ...notes,
-              media: { part: index, ids: uploaded, waited: waited + 1 },
+              media: {
+                ...current,
+                part: index,
+                ids: uploaded,
+                waited: waited + 1,
+              },
             }),
             waitSeconds:
               mediaWaitSeconds[Math.min(waited, mediaWaitSeconds.length - 1)] ??

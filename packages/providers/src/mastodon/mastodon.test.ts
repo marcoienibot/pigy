@@ -744,6 +744,18 @@ describe("limits", () => {
       types: ["video/mp4"],
       maxAltLength: 1500,
     });
+    const partial = await changed((media) => {
+      media.supported_mime_types = ["image/jpeg"];
+      media.image_size_limit = 123456;
+      media.video_size_limit = 0;
+      media.video_frame_rate_limit = null;
+      media.video_matrix_limit = 0;
+    });
+    expect(partial.media).toMatchObject({
+      imageTypes: ["image/jpeg"],
+      maxImageBytes: 123456,
+      video: { ...defaultVideoLimits.mastodon, types: [] },
+    });
     const none = await changed((media) => {
       media.supported_mime_types = media.supported_mime_types.filter(
         (type) => !type.startsWith("video/"),
@@ -1201,6 +1213,86 @@ describe("publishing a video", () => {
       } finally {
         timers.mockRestore();
       }
+    },
+  );
+
+  it("stops if even the replacement video disappears after a wait and a restart", async () => {
+    const sim = setup();
+    const { credentials } = await connect(sim);
+    const { video: clip, files } = await video("clip");
+    let reads = 0;
+    sim.hooks.intercept = (request) => {
+      if (!request.url.includes("/api/v1/media/")) return undefined;
+      reads++;
+      if (reads === 2) return Response.json({ id: "busy" }, { status: 206 });
+      return Response.json({ error: "Gone" }, { status: 404 });
+    };
+    const request = {
+      credentials,
+      content: { parts: [{ text: "At sea", video: clip }] },
+      media: memoryMedia(files),
+      key: "target",
+    };
+    const step = (progress: PublishProgress | null) =>
+      sim.provider.publishStep({
+        ...request,
+        progress: JSON.parse(JSON.stringify(progress)),
+      });
+    const first = await step(null);
+    const uploaded = await step(first);
+    const missing = await step(uploaded);
+    const replaced = await step(missing);
+    const waiting = await step(replaced);
+    expect(waiting.waitSeconds).toBeGreaterThan(0);
+    expect(await failure(() => step(waiting))).toMatchObject({ kind: "fail" });
+    expect(
+      sim.paths().filter((path) => path === "POST /api/v2/media"),
+    ).toHaveLength(2);
+    expect(sim.paths()).not.toContain("POST /api/v1/statuses");
+  });
+
+  it.each(["video", "image"])(
+    "does not save a token reflected in the %s ID",
+    async (kind) => {
+      const sim = setup();
+      const { credentials } = await connect(sim);
+      const { video: clip, files } = await video("clip");
+      files.set("one", await pngFile(9, 7));
+      const part =
+        kind === "video"
+          ? { text: "", video: clip }
+          : {
+              text: "",
+              media: [
+                {
+                  id: "one",
+                  type: "image/png" as const,
+                  size: 100,
+                  width: 9,
+                  height: 7,
+                  alt: "",
+                },
+              ],
+            };
+      sim.hooks.intercept = (request) =>
+        request.url.endsWith("/api/v2/media")
+          ? Response.json({ id: `media-${credentials.accessToken}` })
+          : undefined;
+      const request = {
+        credentials,
+        content: { parts: [part] },
+        media: memoryMedia(files),
+        key: "target",
+      };
+      const progress = await sim.provider.publishStep({
+        ...request,
+        progress: null,
+      });
+      const error = await failure(() =>
+        sim.provider.publishStep({ ...request, progress }),
+      );
+      expect(error.kind).toBe("fail");
+      expect(error.message).not.toContain(credentials.accessToken);
     },
   );
 
