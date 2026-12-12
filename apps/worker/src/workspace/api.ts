@@ -1,4 +1,5 @@
 import {
+  type ContentIssue,
   canonicalTimeZone,
   defaultSettings,
   type ImageFacts,
@@ -376,6 +377,44 @@ const noChannelFor = (service: Network) =>
     `metadata.${service}: The post goes to no ${networkNames[service]} channel`,
     `metadata.${service}`,
   );
+
+/** The field to edit when a channel refuses the content it would get. */
+function contentField(
+  issue: ContentIssue,
+  service: Network | null,
+  metadata: UpdatePostRequest["metadata"],
+): string {
+  const base = service ? `metadata.${service}` : "metadata";
+  const override = service && metadata?.[service];
+  const field = (name: "text" | "assets") => {
+    if (issue.part !== null && issue.part > 0) {
+      return `${base}.thread.${issue.part - 1}.${name}`;
+    }
+    // A replacement copies omitted first-part fields from the post.
+    // A PATCH that leaves the override alone keeps its own fields.
+    if (!service || (override && override[name] === undefined)) return name;
+    return `${base}.${name}`;
+  };
+  switch (issue.code) {
+    case "alt_too_long":
+      return `${field("assets")}.${issue.image}.image.metadata.altText`;
+    case "image_missing":
+    case "image_shape":
+      return `${field("assets")}.${issue.image}.image`;
+    case "video_alt_too_long":
+      return `${field("assets")}.0.video.metadata.altText`;
+    case "video_missing":
+    case "video_refused":
+      return `${field("assets")}.0.video`;
+    case "too_many_images":
+    case "too_many_videos":
+    case "video_with_images":
+      // LinkedIn joins the thread, so several parts can exceed one limit.
+      return issue.part === null ? `${base}.thread` : field("assets");
+    default:
+      return field("text");
+  }
+}
 
 function checkStorage(
   db: DrizzleSqliteDODatabase,
@@ -814,7 +853,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
    * part must have text or an attachment. Check the content for each
    * account with `validateContent`, including the availability of its
    * files and the lengths of their descriptions.
-   * The refusal names the field of the request that the text came from.
+   * The refusal names the field that needs changing.
    */
   const publishable = (postId: string): void => {
     const chosen = checkedTargets(db, targetsOf(postId), true);
@@ -822,22 +861,20 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
       .select({ environment: workspaceRecord.environment })
       .from(workspaceRecord)
       .get();
-    const parts = findRows(db, "post_part", "postId", postId);
     for (const { target, channel } of chosen) {
-      const customized = parts.some((part) => part.targetId === target.id);
-      const base = customized ? `metadata.${channel.network}` : "metadata";
-      const fieldOf = (part: number | null) =>
-        part === null || part === 0
-          ? customized
-            ? `${base}.text`
-            : "text"
-          : `${base}.thread.${part - 1}.text`;
       const content = contentFor(db, postId, target.id);
       const issues = validateContent(channel, content, workspace?.environment);
       // As in the editor, tell of an empty part first.
       const issue = issues.find(({ code }) => code === "empty") ?? issues[0];
       if (issue) {
-        const field = fieldOf(issue.part);
+        const customized = findRows(db, "post_part", "targetId", target.id);
+        const field = contentField(
+          issue,
+          customized.length ? channel.network : null,
+          call.op === "createPost" || call.op === "updatePost"
+            ? call.body.metadata
+            : undefined,
+        );
         throw new ApiRefusal(
           400,
           `${field}: ${issue.message} (${channel.handle})`,

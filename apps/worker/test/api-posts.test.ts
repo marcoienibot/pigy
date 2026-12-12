@@ -413,6 +413,7 @@ it("refuses to publish a pending or failed video even without limits", async () 
     assets: [{ video: { mediaId } }],
   });
   const pending = await refusedMode(draft.id, "shareNow");
+  expect(pending.field).toBe("assets.0.video");
   expect(pending.message).toContain("still being uploaded");
   expect(
     await mutateWorkspace(env.WORKSPACE, identity, "media.fail", {
@@ -465,7 +466,7 @@ it("checks the sandbox cap on an override even without limits", async () => {
   });
   const refusal = await refusedMode(draft.id, "addToQueue");
   expect(refusal).toMatchObject({
-    field: "metadata.mastodon.text",
+    field: "metadata.mastodon.assets.0.video",
     message: expect.stringContaining("24 MB at most"),
   });
 });

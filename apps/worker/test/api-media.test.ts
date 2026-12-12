@@ -1622,6 +1622,70 @@ it.each([
   },
 );
 
+it("names the video description or the whole thread when a network checks the parts together", async () => {
+  const { api, channel, browser, workspace } = await ready("sandbox");
+  const linkedin = await connectLinkedInInSandbox(browser, workspace);
+  const refuse = (json: object) =>
+    api.refused(
+      "/posts",
+      {
+        method: "POST",
+        json: {
+          text: "Ferry",
+          mode: "shareNow",
+          channelIds: [channel, linkedin.channel],
+          ...json,
+        },
+      },
+      400,
+    );
+  const assets = [{ video: { url: sandboxVideo } }];
+  const metadata = { altText: "x".repeat(1501) };
+  expect(
+    await refuse({ assets: [{ video: { url: sandboxVideo, metadata } }] }),
+  ).toMatchObject({ field: "assets.0.video.metadata.altText" });
+  // The two parts can each have a video. LinkedIn combines them.
+  expect(
+    await refuse({
+      assets,
+      metadata: { linkedin: { thread: [{ text: "Again", assets }] } },
+    }),
+  ).toMatchObject({ field: "metadata.linkedin.thread" });
+});
+
+it("names the image description to edit in the post or the service override", async () => {
+  const { api, fileId, channel } = await editorFiles("ready");
+  const image = { mediaId: await fileId(await photo()) };
+  const assets = [
+    { image },
+    { image: { ...image, metadata: { altText: "x".repeat(4087) } } },
+  ];
+  const thread = [{ text: "Second" }, { text: "Third", assets }];
+  const draft = await api.create({
+    text: "First",
+    channelIds: [channel],
+    saveToDraft: true,
+  });
+  const refuse = (edit: object) =>
+    api.refused(
+      `/posts/${draft.id}`,
+      { method: "PATCH", json: { mode: "shareNow", ...edit } },
+      400,
+    );
+
+  expect(await refuse({ metadata: { thread } })).toMatchObject({
+    field: "metadata.thread.1.assets.1.image.metadata.altText",
+  });
+  expect(await refuse({ metadata: { mastodon: { thread } } })).toMatchObject({
+    field: "metadata.mastodon.thread.1.assets.1.image.metadata.altText",
+  });
+  // Only the text is customized. The first part gets the post's images.
+  expect(
+    await refuse({ assets, metadata: { mastodon: { text: "Own" } } }),
+  ).toMatchObject({ field: "assets.1.image.metadata.altText" });
+  expect(await api.post(draft.id)).toEqual(draft);
+});
+
 it("keeps nothing of the image it fetched when its description is too long for LinkedIn", async () => {
   const { browser, workspaces, api } = await ready("sandbox");
   const { channel } = await connectLinkedInInSandbox(
@@ -1650,7 +1714,7 @@ it("keeps nothing of the image it fetched when its description is too long for L
       400,
     ),
   ).toMatchObject({
-    field: "text",
+    field: "assets.0.image.metadata.altText",
     message: expect.stringContaining("4087 characters. LinkedIn takes 4086"),
   });
   // The image was fetched and taken in before the workspace refused the
