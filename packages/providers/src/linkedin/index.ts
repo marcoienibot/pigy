@@ -937,6 +937,16 @@ export function createLinkedInProvider({
           { status },
         );
       }
+      // LinkedIn can refuse the article without naming the offending
+      // field. Try once without the optional picture only on a definite
+      // rejection and when no earlier attempt could have posted it.
+      if (
+        thumbnail &&
+        !mayHaveSentBefore &&
+        (status === 400 || status === 422) &&
+        !/duplicate/i.test(message)
+      )
+        return stepped({ ...notes, withoutThumbnail: true });
       throw failure(answer, call);
     },
 

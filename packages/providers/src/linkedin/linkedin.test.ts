@@ -411,6 +411,80 @@ describe("publishing", () => {
     },
   );
 
+  it.each([400, 422])(
+    "tries the article once without its optional thumbnail on a generic %i",
+    async (status) => {
+      const test = setup();
+      const { credentials } = await connect(test);
+      const card = {
+        url: "https://example.test/",
+        title: "Article",
+        description: "",
+      };
+      const thumbnail = await test.provider.uploadCardPicture?.(
+        credentials,
+        jpegFile(64, 48),
+      );
+      const request = {
+        credentials,
+        content: { parts: [{ text: card.url, card }] },
+        key: "target",
+        cardPictures: [thumbnail ?? null],
+      };
+      test.hooks.intercept = async (input) =>
+        posts(input) && (await input.clone().text()).includes('"thumbnail"')
+          ? Response.json({ message: "Invalid request" }, { status })
+          : undefined;
+      const progress = await test.provider.publishStep({
+        ...request,
+        progress: null,
+      });
+      expect(progress).toMatchObject({ done: false, waitSeconds: 0 });
+      expect(test.provider.canUseCardPicture?.(progress, 0)).toBe(false);
+      expect(test.provider.stepRepeatsSafely?.({ ...request, progress })).toBe(
+        false,
+      );
+      expect(
+        await test.provider.publishStep({ ...request, progress }),
+      ).toMatchObject({ done: true });
+      expect(test.requests.filter(posts)).toHaveLength(2);
+      expect(feed(test.world).map(({ post }) => post.card)).toEqual([card]);
+    },
+  );
+
+  it.each([
+    { message: "Duplicate content", mayHaveSentBefore: false },
+    { message: "Invalid request", mayHaveSentBefore: true },
+  ])(
+    "does not retry a thumbnail on $message when a post may already exist",
+    async ({ message, mayHaveSentBefore }) => {
+      const test = setup();
+      const { credentials } = await connect(test);
+      const card = {
+        url: "https://example.test/",
+        title: "Article",
+        description: "",
+      };
+      const thumbnail = await test.provider.uploadCardPicture?.(
+        credentials,
+        jpegFile(64, 48),
+      );
+      test.hooks.intercept = async (input) =>
+        posts(input) ? Response.json({ message }, { status: 422 }) : undefined;
+      await expect(
+        test.provider.publishStep({
+          credentials,
+          content: { parts: [{ text: card.url, card }] },
+          key: "target",
+          cardPictures: [thumbnail ?? null],
+          progress: null,
+          mayHaveSentBefore,
+        }),
+      ).rejects.toMatchObject({ kind: "fail" });
+      expect(test.requests.filter(posts)).toHaveLength(1);
+    },
+  );
+
   it("does not fall back to a second post on an uncertain answer to an article with a thumbnail", async () => {
     const test = setup();
     const { credentials } = await connect(test);

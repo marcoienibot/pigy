@@ -194,6 +194,25 @@ describe("send", () => {
     expect(error).toMatchObject({ kind: "retry", cause });
   });
 
+  it("preserves a rate limit and its retry time when the body breaks off", async () => {
+    const broken = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error("Network connection lost."));
+      },
+    });
+    const answer = await send(
+      async () =>
+        new Response(broken, { status: 429, headers: { "Retry-After": "75" } }),
+      "mastodon.example",
+      url,
+      {},
+      limits,
+    );
+    expect(answer.status).toBe(429);
+    expect(answer.headers.get("Retry-After")).toBe("75");
+    expect(answer.text).toBe("");
+  });
+
   it("gives up on a host that takes too long", async () => {
     const error = await failure(() =>
       send(

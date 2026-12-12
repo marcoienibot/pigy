@@ -274,9 +274,10 @@ async function exchange(
       text = await boundedText(response, maxBytes, partial);
     }
   } catch (cause) {
-    // An answer that breaks off on the way, or takes too long. Nothing
-    // else makes the reading of a body fail.
-    throw unreachable(cause);
+    // A rate limit and its Retry-After header apply even if the body
+    // breaks off or takes too long. Do not lose them to a network error.
+    if (response.status !== 429) throw unreachable(cause);
+    text = "";
   }
   const { status, headers } = response;
   if (text === null) {

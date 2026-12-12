@@ -34,6 +34,7 @@ import {
   type Browser,
   entriesOf,
   expectErrors,
+  expectWarnings,
   invite,
   realBlueskyHandle,
   saidBy,
@@ -914,6 +915,7 @@ describe("the picture of a link card", () => {
   it.each(["bluesky", "linkedin"] as const)(
     "keeps the text card on %s when an upload loses its answer",
     async (network) => {
+      const warnings = expectWarnings();
       const { test, client, workspace, channel } = await withChannel(
         network,
         "live",
@@ -933,6 +935,9 @@ describe("the picture of a link card", () => {
       expect(await ended(client, draft.postId)).toMatchObject({
         status: "sent",
       });
+      expect(entriesOf(warnings)).toEqual([
+        expect.objectContaining({ kind: "delivery", step: "card-picture-1" }),
+      ]);
       // LinkedIn lost the answer to initializeUpload, Bluesky to uploadBlob.
       // A failure before either would leave the same text card.
       const { world } = test.network;
@@ -1047,61 +1052,88 @@ describe("the picture of a link card", () => {
     expect(card?.picture).toBeUndefined();
   });
 
-  it("stops uploading after a 429 and sends the remaining cards without pictures", async () => {
-    let uploads = 0;
-    const { test, client, workspace, channel, workflows } = await withChannel(
-      "bluesky",
-      "live",
-      {
-        interceptNetwork: (next) => async (input, init) => {
-          if (
-            urlOf(input).endsWith("com.atproto.repo.uploadBlob") &&
-            ++uploads === 1
-          )
-            return new Response(null, { status: 429 });
-          return next(input, init);
+  it.each(["empty", "broken"])(
+    "stops uploading after a 429 whose body is %s and sends the remaining cards without pictures",
+    async (body) => {
+      const warnings = expectWarnings();
+      let uploads = 0;
+      const { test, client, workspace, channel, workflows } = await withChannel(
+        "bluesky",
+        "live",
+        {
+          interceptNetwork: (next) => async (input, init) => {
+            if (
+              urlOf(input).endsWith("com.atproto.repo.uploadBlob") &&
+              ++uploads === 1
+            )
+              return new Response(
+                body === "broken"
+                  ? new ReadableStream({
+                      start(controller) {
+                        controller.error(
+                          new Error("Response error with private details"),
+                        );
+                      },
+                    })
+                  : null,
+                { status: 429 },
+              );
+            return next(input, init);
+          },
         },
-      },
-    );
-    // See the part slots as publishStep receives them. A sparse array
-    // would look the same as explicit nulls after JSON serialization.
-    let pictures: unknown;
-    deployment.providerOf = (...args) => {
-      const connection = providerOf(...args);
-      const { publishStep } = connection.provider;
-      connection.provider.publishStep = (request) => {
-        pictures = request.cardPictures;
-        return publishStep(request);
+      );
+      // See the part slots as publishStep receives them. A sparse array
+      // would look the same as explicit nulls after JSON serialization.
+      let pictures: unknown;
+      deployment.providerOf = (...args) => {
+        const connection = providerOf(...args);
+        const { publishStep } = connection.provider;
+        connection.provider.publishStep = (request) => {
+          pictures = request.cardPictures;
+          return publishStep(request);
+        };
+        return connection;
       };
-      return connection;
-    };
-    const draft = await writeDraft(
-      client,
-      workspace,
-      "Intro",
-      link,
-      `Also ${link}`,
-    );
-    await publishTo(client, draft.postId, channel);
-    expect(await ended(client, draft.postId)).toMatchObject({ status: "sent" });
-    expect(pictures).toStrictEqual([null, null, null]);
-    expect(uploads).toBe(1);
-    // A replay must see the rate limit even when it runs no upload.
-    const [run] = await workflows.get();
-    expect(await run?.waitForStepResult({ name: "card-picture-2" })).toEqual({
-      value: false,
-    });
-    expect(
-      test.network.requests.filter(
-        (request) => request === `GET ${webImages.image}`,
-      ),
-    ).toHaveLength(1);
-    const cards = feed(test.network.world, ["bluesky"]).flatMap(({ post }) =>
-      post.card ? [post.card] : [],
-    );
-    expect(cards.map((card) => card.url)).toEqual([link, link]);
-    expect(cards.some((card) => card.picture)).toBe(false);
-  });
+      const draft = await writeDraft(
+        client,
+        workspace,
+        "Intro",
+        link,
+        `Also ${link}`,
+      );
+      await publishTo(client, draft.postId, channel);
+      expect(await ended(client, draft.postId)).toMatchObject({
+        status: "sent",
+      });
+      expect(uploads).toBe(1);
+      expect(pictures).toStrictEqual([null, null, null]);
+      const entries = entriesOf(warnings);
+      expect(entries).toEqual([
+        expect.objectContaining({
+          kind: "delivery",
+          step: "card-picture-2",
+          status: 429,
+        }),
+      ]);
+      expect(entries[0]).not.toHaveProperty("error");
+      expect(JSON.stringify(entries)).not.toContain("private details");
+      // A replay must see the rate limit even when it runs no upload.
+      const [run] = await workflows.get();
+      expect(await run?.waitForStepResult({ name: "card-picture-2" })).toEqual({
+        value: false,
+      });
+      expect(
+        test.network.requests.filter(
+          (request) => request === `GET ${webImages.image}`,
+        ),
+      ).toHaveLength(1);
+      const cards = feed(test.network.world, ["bluesky"]).flatMap(({ post }) =>
+        post.card ? [post.card] : [],
+      );
+      expect(cards.map((card) => card.url)).toEqual([link, link]);
+      expect(cards.some((card) => card.picture)).toBe(false);
+    },
+  );
 
   it.each(["bluesky", "linkedin"] as const)(
     "skips even the page for a card that an attachment replaces on %s",
