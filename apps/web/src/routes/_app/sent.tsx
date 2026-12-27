@@ -222,6 +222,7 @@ function Sent() {
               ref={list}
               aria-label="Sent posts"
               className="flex flex-col gap-3"
+              {...long.keeps}
             >
               {long.shown.map((post, index) => (
                 // A screen reader says how many posts there are, and not

@@ -127,10 +127,14 @@ export type LongList<Row extends Item> = {
    */
   reveal: (id: string) => void;
   /**
-   * Says that the item `id` has the keyboard: wherever it moves in the
-   * list, it stays on the page. For a list whose items change places.
+   * For the element of the list, whose items say who they are with
+   * `data-post` or `data-draft`: the one that the person is at stays on
+   * the page wherever it moves in the list.
    */
-  keep: (id: string) => void;
+  keeps: Record<
+    "onFocus" | "onClickCapture",
+    (event: { target: EventTarget }) => void
+  >;
 };
 
 /**
@@ -150,6 +154,16 @@ export function useLongList<Row extends Item>(
   // Remembered while rendering, so that nothing leaves the page in between.
   if (onPage !== before) setOnPage(onPage);
   const { start, end } = onPage;
+
+  const keep = ({ target }: { target: EventTarget }) => {
+    const { post, draft } =
+      (target as HTMLElement).closest<HTMLElement>("[data-post], [data-draft]")
+        ?.dataset ?? {};
+    const id = post ?? draft;
+    if (id) {
+      setOnPage((now) => (now.kept === id ? now : { ...now, kept: id }));
+    }
+  };
 
   return {
     shown: items.slice(start, end),
@@ -172,7 +186,8 @@ export function useLongList<Row extends Item>(
         setOnPage({ ...onPage, ...around(onPage, at), kept: id }),
       );
     },
-    keep: (id) =>
-      setOnPage((now) => (now.kept === id ? now : { ...now, kept: id })),
+    // A press counts as well: not every browser gives the keyboard to a
+    // button that is clicked.
+    keeps: { onFocus: keep, onClickCapture: keep },
   };
 }

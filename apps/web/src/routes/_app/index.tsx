@@ -608,7 +608,7 @@ function DraftList({
   return (
     <>
       <ShowMore above list={drafts} what="drafts" focus={focus} />
-      <ul aria-label="Drafts">
+      <ul aria-label="Drafts" {...drafts.keeps}>
         {drafts.shown.map((draft, index) => (
           // A screen reader says how many drafts there are, and not how
           // many of them are on the page.

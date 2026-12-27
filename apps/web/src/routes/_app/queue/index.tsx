@@ -127,12 +127,6 @@ function QueueList() {
     return items.find((item) => item.id === row?.dataset.post);
   };
 
-  const keepRow = ({ target }: { target: EventTarget }) => {
-    const id = (target as HTMLElement).closest<HTMLElement>("[data-post]")
-      ?.dataset.post;
-    if (id) long.keep(id);
-  };
-
   const edit = (item: QueueItem) => {
     // Only a draft is edited: the post leaves the queue for the drafts,
     // and is scheduled again from its editor, which says what it was and
@@ -312,11 +306,8 @@ function QueueList() {
         ref={list}
         aria-label="Scheduled posts"
         className="flex flex-col gap-3"
-        // The row that the person is at can move a long way, as when the
-        // queue is paused. A press counts as well: not every browser gives
-        // the keyboard to a button that is clicked.
-        onFocus={keepRow}
-        onClickCapture={keepRow}
+        // A row can move a long way, as when the queue is paused.
+        {...long.keeps}
       >
         {long.shown.map((item, index) => (
           <QueueRow

@@ -172,26 +172,27 @@ export function CommandPalette({ children }: { children: ReactNode }) {
     command();
   };
   const show = useMemo(() => () => setOpen(true), [setOpen]);
-  const openPost = ({ id, status }: Row<"post">) => {
+  const openPost = async ({ id, status }: Row<"post">) => {
     setOpen(false);
     const { pathname, search } = router.state.location;
     const draft = status === "draft";
     const to = draft ? "/" : status === "scheduled" ? "/queue" : "/sent";
-    // The screens give the post the keyboard when the address changes.
-    // For the same post again, do it here once the dialog has let go.
-    if (pathname === to && (draft ? search.draft : search.post) === id) {
+    const again =
+      pathname === to && (draft ? search.draft : search.post) === id;
+    if (!draft) {
+      // The screens lead to the post when the address begins to name it.
+      // For the same post again, the address first names none: the list may
+      // have gone elsewhere since, and the post may not be on the page.
+      if (again) await navigate({ to, search: {}, replace: true });
+      void navigate({ to, search: { post: id }, replace: again });
+    } else if (again) {
+      // The editor is there. The dialog has to let go of the keyboard first.
       requestAnimationFrame(() =>
-        takeFocus(
-          document.querySelector<HTMLElement>(
-            draft ? "textarea[data-part]" : `[data-post="${id}"]`,
-          ),
-        ),
+        takeFocus(document.querySelector<HTMLElement>("textarea[data-part]")),
       );
-    } else if (draft) {
+    } else {
       focusWhenOpened(id);
       void navigate({ to: "/", search: { draft: id } });
-    } else {
-      void navigate({ to, search: { post: id } });
     }
   };
 

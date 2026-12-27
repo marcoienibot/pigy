@@ -15,11 +15,13 @@ const step = 40;
 
 /**
  * The post `n` with its text: a minute after the post before it. One that
- * is "queued" is scheduled as well, by the queue and not by a person.
+ * is "queued" is scheduled as well, by the queue and not by a person. The
+ * lists of drafts and of sent posts go by `updatedAt`.
  */
 function postRows(
   n: number,
   kind: "sent" | "draft" | "scheduled" | "queued",
+  updatedAt = Date.UTC(2026, 0, 1) + n * 60_000,
 ): SaidRow[] {
   const queued = kind === "queued";
   const status = queued ? "scheduled" : kind;
@@ -29,7 +31,7 @@ function postRows(
     id,
     status,
     createdAt: at,
-    updatedAt: at,
+    updatedAt,
     mode: queued ? "queue" : status === "scheduled" ? "custom" : null,
     dueAt: status === "scheduled" ? Date.UTC(2031, 0, 1) + n * 60_000 : null,
     queuePosition: queued ? n : null,
@@ -198,6 +200,83 @@ test("the keyboard goes on past the last post on the page, by the keys, after a 
   await expect(number(133)).toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect(number(132)).toBeFocused();
+});
+
+test("the item with the keyboard stays on the page when another device moves the one that the address led to", async ({
+  page,
+  ownEmail,
+}) => {
+  await neverNear(page);
+  const add = await serverSaysMore(page);
+  await signIn(page, ownEmail);
+  await openScreen(page, "Sent");
+  await add([
+    ...range(100).flatMap((n) => postRows(n, "sent")),
+    ...range(100, 100).flatMap((n) => postRows(n, "draft")),
+  ]);
+  const later = Date.UTC(2026, 1, 1);
+
+  const post = (n: number) =>
+    sentPosts(page).filter({ hasText: `Post number ${n}.` });
+  await expect(post(99)).toBeVisible();
+  // So far down that the list begins around it, and not at its top.
+  await page.goto(`/sent?post=${rowId(0, 5)}`);
+  await expect(post(5)).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(post(4)).toBeFocused();
+  // Tried again elsewhere, it goes to the top, which is not on the page.
+  await add(postRows(5, "sent", later));
+  await expect(post(5)).toHaveCount(0);
+  await expect(post(4)).toBeFocused();
+
+  // The same for the drafts, where the row with the keyboard is the one
+  // that ⌫ deletes.
+  const draft = (n: number) =>
+    page
+      .getByRole("list", { name: "Drafts" })
+      .locator("[data-draft]")
+      .filter({ hasText: `Post number ${n}.` });
+  await page.goto(`/?draft=${rowId(0, 105)}`);
+  const field = page
+    .getByRole("region", { name: "Draft" })
+    .getByRole("textbox");
+  await expect(field.first()).toHaveValue("Post number 105.");
+  await field.first().press("Escape");
+  // Also on a phone, where the list is not on the screen before that.
+  await expect(draft(105)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(draft(104)).toBeFocused();
+  await add(postRows(105, "draft", later));
+  await expect(draft(105)).toHaveCount(0);
+  await expect(draft(104)).toBeFocused();
+});
+
+test("the palette leads to a post that the address names already, after the list has gone elsewhere", async ({
+  page,
+  ownEmail,
+}) => {
+  await neverNear(page);
+  const add = await serverSaysMore(page);
+  await signIn(page, ownEmail);
+  await openScreen(page, "Sent");
+  await add(range(100).flatMap((n) => postRows(n, "sent")));
+  const post = (n: number) =>
+    sentPosts(page).filter({ hasText: `Post number ${n}.` });
+  await expect(post(99)).toBeVisible();
+
+  const find = async () => {
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.getByRole("combobox").fill("number 10.");
+    await page.getByRole("option", { name: /Post number 10\./ }).click();
+    await expect(post(10)).toBeFocused();
+  };
+  await find();
+  // From nowhere, the keys begin at the top of the list.
+  await post(10).evaluate((item: HTMLElement) => item.blur());
+  await page.keyboard.press("j");
+  await expect(post(99)).toBeFocused();
+  await expect(post(10)).toHaveCount(0);
+  await find();
 });
 
 test("the keys of the Queue go past the last post on the page, and a post that is put off for long keeps the keyboard", async ({
