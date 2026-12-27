@@ -319,19 +319,22 @@ describe("detectEntities: the work that a text makes", () => {
 
   it("grows with the number of links, mentions and hashtags of a text, and not with its square", () => {
     // A link, a mention and a hashtag, thousands of times: each kind is
-    // held against the ones found before it. Four times the text is four
-    // times the work where that is one pass, and sixteen times where
-    // each is compared with every other. The bound is between the two,
-    // and a ratio of two times that the same machine took holds on a
+    // held against the ones found before it. Sixteen times the text is
+    // sixteen times the work where that is one pass, and up to 256 times
+    // where each is compared with every other. The bound is between the
+    // two, four times the first, because a busy machine has made it look
+    // like 31. A ratio of two times that the same machine took holds on a
     // slow one as on a fast one.
     const unit = "https://example.com/a @ada #tag ";
-    const small = unit.repeat(5000);
-    expect(detectEntities(null, small)).toHaveLength(15_000);
+    const small = unit.repeat(1250);
+    expect(detectEntities(null, small)).toHaveLength(3750);
     // Once before the clock runs, for the patterns to be compiled.
     timeOf(small, 1);
     const ratio = timeOf(unit.repeat(20_000), 3) / timeOf(small, 5);
-    expect(ratio).toBeLessThan(9);
-  });
+    expect(ratio).toBeLessThan(64);
+    // Most of the 5 seconds that a test has by itself are gone on a busy
+    // machine.
+  }, 30_000);
 });
 
 describe("lookedUpMentions", () => {
