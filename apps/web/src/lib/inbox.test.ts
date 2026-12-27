@@ -286,10 +286,20 @@ describe("what a notification says", () => {
   });
 
   it("names only the accounts that a post did not reach", () => {
-    const { tables } = ended("sent", "error", "uncertain");
+    const { tables } = ended("sent", "error", "error");
 
     expect(wordsOf(tables)[0]?.title).toBe(
       "A post was not sent to @account1 and @account2",
+    );
+  });
+
+  it("does not say of an account that a post was not sent to it when nobody knows", () => {
+    // In one notification, whichever comes first among the deliveries.
+    const { tables } = ended("uncertain", "error", "sent", "uncertain");
+
+    expect(wordsOf(tables)).toHaveLength(1);
+    expect(wordsOf(tables)[0]?.title).toBe(
+      "A post was not sent to @account1, and pigy cannot tell whether it reached @account0 and @account3",
     );
   });
 

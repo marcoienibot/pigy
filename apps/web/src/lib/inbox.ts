@@ -186,14 +186,23 @@ export function inboxWords(
 ): { title: string; detail: string; action: string } {
   if (item.kind === "post_failed") {
     const missing = item.deliveries.filter(({ arrived }) => !arrived);
-    // As the Sent screen says it: a post of which nothing is known to
-    // have failed, and of which a delivery is unknown, is unknown.
-    const unknown = missing.length > 0 && missing.every((one) => one.unknown);
-    const where = listed(missing.map(({ account }) => account));
+    const named = (unknown: boolean) =>
+      listed(
+        missing
+          .filter((one) => one.unknown === unknown)
+          .map(({ account }) => account),
+      );
+    const failed = named(false);
+    // Said apart, as the Sent screen does: a delivery that nobody knows the
+    // end of may be on its network, and is not one to simply try again.
+    const unknown = named(true);
+    const notSent = `A post was not sent to ${failed || "its account"}`;
     return {
-      title: unknown
-        ? `pigy cannot tell whether a post reached ${where || "its account"}`
-        : `A post was not sent to ${where || "its account"}`,
+      title: !unknown
+        ? notSent
+        : failed
+          ? `${notSent}, and pigy cannot tell whether it reached ${unknown}`
+          : `pigy cannot tell whether a post reached ${unknown}`,
       detail: item.text || "Empty post",
       action: "See the post",
     };
