@@ -18,6 +18,25 @@ export function selectChannels(tables: Tables): Channel[] {
   );
 }
 
+/** The place of each channel in the list of channels, by its ID. */
+export const channelOrder = (tables: Tables): ReadonlyMap<string, number> =>
+  new Map(selectChannels(tables).map(({ id }, index) => [id, index]));
+
+/**
+ * The targets of a post in the order of their channels, the ones whose
+ * channel was disconnected since at the end: where a post goes is listed
+ * in this order, and called by what the first of them gets.
+ */
+export function inChannelOrder<
+  Target extends { id: string; channelId: string },
+>(targets: readonly Target[], order: ReadonlyMap<string, number>): Target[] {
+  const place = ({ channelId }: Target) =>
+    order.get(channelId) ?? Number.MAX_SAFE_INTEGER;
+  return [...targets].sort(
+    (a, b) => place(a) - place(b) || (a.id < b.id ? -1 : 1),
+  );
+}
+
 /**
  * How long before its end an access that pigy renews is said to end, in
  * milliseconds. pigy renews such an access weeks before its end, and

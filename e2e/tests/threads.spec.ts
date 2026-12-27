@@ -400,6 +400,19 @@ test("one account gets a text of its own while the other gets the post's, and th
     toBluesky.getByRole("list", { name: `Text for ${graceOnBluesky}` }),
   ).toHaveText("Only for Bluesky");
   await expect(toMastodon).not.toContainText("a text of its own");
+  // The rest of the thread is a press away, and takes the place of its
+  // beginning.
+  await expect(post).not.toContainText("For everyone, two");
+  const thread = post.getByRole("button", { name: "Thread of 2 parts" });
+  await thread.press("Enter");
+  await expect(
+    post.getByRole("list", { name: "All parts" }).getByRole("listitem"),
+  ).toHaveText([
+    "Part 1 of 2For everyone, one",
+    "Part 2 of 2For everyone, two",
+  ]);
+  await expect(thread).toHaveAttribute("aria-expanded", "true");
+  await expect(thread).toBeFocused();
   expect(await overflowOf(page)).toBe(0);
 
   // And the simulated networks have what each was sent: the thread on

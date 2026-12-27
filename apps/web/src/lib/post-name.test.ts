@@ -137,7 +137,9 @@ it("tells posts apart by their images on every screen, also once a description h
     const now = tables(alt);
     expect(selectDrafts(now)[0]).toMatchObject({ title: name, snippet: "" });
     expect(selectQueue(now)[0]).toMatchObject({ title: name, snippet: "" });
-    expect(selectCalendar(now).map(({ title }) => title)).toEqual([name, name]);
+    expect(
+      selectCalendar(now, { year: 1970, month: 1 }).map(({ title }) => title),
+    ).toEqual([name, name]);
     expect(selectSent(now)[0]).toMatchObject({ title: name, inWords: false });
     expect(
       selectInbox(now).map((item) => inboxWords(item, 2000).detail),

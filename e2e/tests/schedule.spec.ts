@@ -3,11 +3,13 @@ import {
   channelChoice,
   connectionOf,
   connectSimulated,
+  connectSimulatedBluesky,
   draftRow,
   editor,
   expectSync,
   feedOf,
   grace,
+  graceOnBluesky,
   inboxItem,
   inboxLink,
   openInbox,
@@ -20,6 +22,7 @@ import {
   writeDraft,
 } from "../app.ts";
 import { expect, type Page, signIn, test } from "../fixtures.ts";
+import { file, png } from "../images.ts";
 import {
   connectInSandbox,
   postsOf,
@@ -693,6 +696,81 @@ async function scheduleFor2031(page: Page, text: string) {
   await dialog.getByRole("button", { name: "Schedule" }).click();
   await expect(editor(page)).toHaveCount(0);
 }
+
+test("a queued post is called by what its accounts get, and is read in its row, with every version, while the keys of the list go on working", async ({
+  ownPage: page,
+}) => {
+  test.setTimeout(90_000);
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await connectSimulatedBluesky(page, graceOnBluesky);
+  await openScreen(page, "Drafts");
+  // Each account has a text of its own, so nobody gets the post's.
+  await draftFor(page, "Hold until Tuesday");
+  await channelChoice(page, graceOnBluesky).click();
+  const draft = page.getByRole("region", { name: "Draft", exact: true });
+  for (const [handle, text] of [
+    [grace, "Version 2 is out\n#release"],
+    [graceOnBluesky, "Out now"],
+  ] as const) {
+    await draft
+      .getByRole("button", { name: `Customize for ${handle}` })
+      .click();
+    await page.getByRole("textbox", { name: `Text for ${handle}` }).fill(text);
+  }
+  await page
+    .getByLabel(/^Image or video files for/)
+    .setInputFiles([file("red.png", png(80, 60))]);
+  const attached = page.getByRole("list", { name: /^Images of / });
+  await attached.getByRole("textbox").fill("The red line");
+  await expect(attached.getByRole("status")).toHaveCount(0, {
+    timeout: 30_000,
+  });
+  await publishPanel(page)
+    .getByRole("button", { name: "Add to queue" })
+    .click();
+  await expect(editor(page)).toHaveCount(0);
+  await addToQueue(page, "Another post");
+  await expectSync(page, "Synced");
+
+  // Loaded anew, so that no picture is left from the editor.
+  const pictures: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/thumbnail")) pictures.push(request.url());
+  });
+  await page.goto("/queue");
+  const row = queueRow(page, "Version 2 is out");
+  await expect(row).toContainText("2 versions");
+  await expect(row).not.toContainText("Hold until Tuesday");
+  const whole = row.getByRole("button", { name: /^What goes out/ });
+  await expect(whole).toHaveAttribute("aria-expanded", "false");
+  expect(pictures).toEqual([]);
+
+  await whole.press("Enter");
+  await expect(whole).toHaveAttribute("aria-expanded", "true");
+  const versions = row.getByRole("list", { name: "What goes out" });
+  await expect(versions.locator("> li")).toHaveText([
+    /@grace@mastodon.example.*Version 2 is out\n#release/,
+    /@grace.bsky.test.*Out now.*The red line/,
+  ]);
+  await expect(versions.locator("[data-mark=hashtag]")).toHaveText("#release");
+  await expect(versions.locator("img")).toHaveCount(1);
+  expect(pictures).toHaveLength(1);
+  expect(await overflowOf(page)).toBe(0);
+
+  // The keyboard is still where it was, and the keys of the row are its.
+  await expect(whole).toBeFocused();
+  await page.keyboard.press("s");
+  await expect(page.getByRole("dialog")).toContainText(
+    "Schedule for another time",
+  );
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  // A post that is moved stays open.
+  await row.getByRole("button", { name: /down$/ }).click();
+  await expect(queueRows(page).nth(1)).toContainText("Out now");
+  await expect(whole).toHaveAttribute("aria-expanded", "true");
+});
 
 test("a deleted scheduled post is only put aside while its Undo is offered, and deleted when that has passed", async ({
   ownPage: page,

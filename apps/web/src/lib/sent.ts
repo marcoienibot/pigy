@@ -1,17 +1,17 @@
 import {
   type MetricStatus,
   type Network,
-  ownParts,
   type PostStatus,
   partsFor,
   type Row,
   type Tables,
   type TargetStatus,
 } from "@pigy/core";
-import { type Channel, selectChannels } from "@/lib/channels";
-import { imagesOf, type PartImage, selectPartImages } from "@/lib/media";
-import { networkInfo } from "@/lib/networks";
-import { nameOf, textsOf } from "@/lib/post-name";
+import { type Channel, channelOrder, inChannelOrder } from "@/lib/channels";
+import { imagesOf, selectPartImages } from "@/lib/media";
+import { joinsParts, networkInfo } from "@/lib/networks";
+import { type NamedPart, nameOf } from "@/lib/post-name";
+import { versionsOf } from "@/lib/versions";
 
 /**
  * What the Sent screen shows: the posts that were published, or are on
@@ -49,10 +49,10 @@ export type SentTarget = {
    */
   channel: Channel | null;
   /**
-   * The text that was written for this account and went there in place of
-   * the post's, part after part. Null for an account that got the post's.
+   * What this account got, part after part, where it is another version
+   * than the one that the post is shown by. Null where it is that one.
    */
-  ownText: { id: string; text: string }[] | null;
+  ownText: readonly NamedPart[] | null;
   /**
    * The parts that are published, in the order of the text that the
    * account got: the post's, or its own.
@@ -187,17 +187,16 @@ export type SentPost = {
   id: string;
   status: SentStatus;
   /**
-   * The text of the post, part after part: its own, which went to every
-   * account that no other text was written for.
+   * The version that the post is shown by, part after part, with their
+   * images and videos: the first of `versionsOf`, which an account got.
    */
-  parts: { id: string; text: string }[];
-  /** The images and the videos of these parts, in their order. */
-  images: readonly PartImage[];
+  parts: readonly NamedPart[];
+  /** How many versions of it went out. */
+  versions: number;
   /**
-   * What the post is called: the first part with something in it of its
-   * own text, or, where that has none because every account got a text of
-   * its own, of the first such text. A post without words is called by
-   * what it has attached. Empty only for one with nothing in it.
+   * What the post is called: the first of `parts` with something in it. A
+   * post without words is called by what it has attached. Empty only for
+   * one with nothing in it.
    */
   title: string;
   /** Whether `title` is words of the post, and not pigy's for its images. */
@@ -263,10 +262,7 @@ export function selectSent(tables: Tables, locale?: string): SentPost[] {
     of.push(result);
     results.set(result.targetId, of);
   }
-  // The place of each channel in the list of channels.
-  const order = new Map(
-    selectChannels(tables).map((channel, index) => [channel.id, index]),
-  );
+  const order = channelOrder(tables);
   const images = selectPartImages(tables);
 
   const posts: SentPost[] = [];
@@ -295,55 +291,46 @@ export function selectSent(tables: Tables, locale?: string): SentPost[] {
       posts.push(before.sent);
       continue;
     }
-    const ordered = ownParts(all);
-    const sentTo = ofPost
-      .map((target): SentTarget => {
-        const channel = tables.channel.get(target.channelId) ?? null;
-        const metric = tables.metric.get(target.id);
-        const failed =
-          target.status === "error" || target.status === "uncertain";
-        // What this account got, which its results are in the order of.
-        const got = partsFor(all, target.id);
-        const position = new Map(got.map((part, index) => [part.id, index]));
-        return {
-          id: target.id,
-          status: target.status,
-          error: target.error,
-          attempt: target.attempt,
-          sentAt: target.sentAt,
-          channel,
-          ownText: got.some((part) => part.targetId === target.id)
-            ? got.map(({ id, text }) => ({ id, text }))
-            : null,
-          published: (results.get(target.id) ?? [])
-            // A result of a part that is not in the text has no place
-            // to be shown in.
-            .filter((result) => position.has(result.partId))
-            .sort(
-              (a, b) =>
-                (position.get(a.partId) ?? 0) - (position.get(b.partId) ?? 0),
-            )
-            .map(({ partId, remoteId, url }) => ({ partId, remoteId, url })),
-          canRetry:
-            failed && channel !== null && channel.status !== "needs_reconnect",
-          reconnect: failed && channel?.status === "needs_reconnect",
-          stats: metric
-            ? statsOf(metric, channel?.network ?? null, locale)
-            : null,
-        };
-      })
-      .sort(
-        (a, b) =>
-          (order.get(a.channel?.id ?? "") ?? Number.POSITIVE_INFINITY) -
-            (order.get(b.channel?.id ?? "") ?? Number.POSITIVE_INFINITY) ||
-          (a.id < b.id ? -1 : 1),
-      );
+    const to = inChannelOrder(ofPost, order);
+    const [shown, ...others] = versionsOf(all, to, images);
+    const sentTo = to.map((target): SentTarget => {
+      const channel = tables.channel.get(target.channelId) ?? null;
+      const metric = tables.metric.get(target.id);
+      const failed = target.status === "error" || target.status === "uncertain";
+      // What this account got, which its results are in the order of.
+      const got = partsFor(all, target.id);
+      const position = new Map(got.map((part, index) => [part.id, index]));
+      return {
+        id: target.id,
+        status: target.status,
+        error: target.error,
+        attempt: target.attempt,
+        sentAt: target.sentAt,
+        channel,
+        ownText: others.find(({ to }) => to.includes(target))?.parts ?? null,
+        published: (results.get(target.id) ?? [])
+          // A result of a part that is not in the text has no place
+          // to be shown in.
+          .filter((result) => position.has(result.partId))
+          .sort(
+            (a, b) =>
+              (position.get(a.partId) ?? 0) - (position.get(b.partId) ?? 0),
+          )
+          .map(({ partId, remoteId, url }) => ({ partId, remoteId, url })),
+        canRetry:
+          failed && channel !== null && channel.status !== "needs_reconnect",
+        reconnect: failed && channel?.status === "needs_reconnect",
+        stats: metric
+          ? statsOf(metric, channel?.network ?? null, locale)
+          : null,
+      };
+    });
     const sent: SentPost = {
       id: post.id,
       status: post.status,
-      parts: ordered.map(({ id, text }) => ({ id, text })),
-      images: ordered.flatMap(({ id }) => imagesOf(images, id)),
-      ...nameOf(textsOf(all, images)),
+      parts: shown.parts,
+      versions: 1 + others.length,
+      ...nameOf([shown.parts]),
       publishedAt: publishedAt(post, ofPost),
       targets: sentTo,
     };
@@ -540,11 +527,18 @@ export function ownTextHeading({
   const parts = ownText?.length ?? 0;
   const got = `${status === "sent" ? "Got" : "Gets"} a text of its own`;
   if (parts < 2) return `${got}:`;
-  // An account that is disconnected has no network to ask: its text is
-  // called what it was written as.
-  return channel && networkInfo[channel.network].thread === "joined"
+  return joinsParts([channel?.network])
     ? `${got}, ${parts} parts as one post:`
     : `${got}, a thread of ${parts} parts:`;
+}
+
+/**
+ * Whether the parts of the text that the post is shown by became one post
+ * at every account that got it.
+ */
+export function partsJoined({ targets }: Pick<SentPost, "targets">): boolean {
+  const got = targets.filter(({ ownText }) => ownText === null);
+  return joinsParts(got.map(({ channel }) => channel?.network));
 }
 
 /**

@@ -1,6 +1,7 @@
+import type { Tables } from "@pigy/core";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -29,6 +30,7 @@ import {
 } from "@/lib/queue";
 import { useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { versionsLabel } from "@/lib/versions";
 import { useSynced } from "@/sync/react";
 
 type CalendarSearch = {
@@ -76,7 +78,6 @@ const shownPerDay = 3;
  * workspace.
  */
 function Calendar() {
-  const entries = useSynced(selectCalendar);
   const { timeZone } = useSynced(selectSchedule);
   const now = useNow();
   const today = dayOfTime(now, timeZone);
@@ -85,6 +86,13 @@ function Calendar() {
   const chosen = monthFromSearch(Route.useSearch().month);
   const thisMonth = monthOf(now, timeZone);
   const month = chosen ?? thisMonth;
+  const { year, month: number } = month;
+  const entries = useSynced(
+    useCallback(
+      (tables: Tables) => selectCalendar(tables, { year, month: number }),
+      [year, number],
+    ),
+  );
   const navigate = Route.useNavigate();
   const show = (next: Month) => {
     const search = monthToSearch(next);
@@ -301,6 +309,7 @@ function EntryLink({
   timeZone: string;
   compact?: boolean;
 }) {
+  const versions = versionsLabel(entry.versions);
   const waits =
     entry.kind === "scheduled" ||
     entry.kind === "queued" ||
@@ -315,8 +324,13 @@ function EntryLink({
       <span className="tabular-nums">{clockTime(entry.time, timeZone)}</span>{" "}
       <span className={compact ? "sr-only" : "text-xs text-muted-foreground"}>
         {kindWords[entry.kind]}
-        {compact ? ": " : ""}
+        {compact ? ": " : versions && " · "}
       </span>
+      {versions && (
+        <span className="text-xs whitespace-nowrap text-muted-foreground">
+          {versions}
+        </span>
+      )}
       <span dir="auto" className="block truncate text-left">
         {entry.title || emptyPost}
       </span>

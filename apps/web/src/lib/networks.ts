@@ -194,3 +194,16 @@ export const comingNetworks = listedNetworks
 export function accountOn(channel: { handle: string; network: Network }) {
   return `${channel.handle} on ${networkInfo[channel.network].label}`;
 }
+
+/**
+ * Whether all of `networks` make one post of a post of several parts. Not
+ * where there is none to ask, as for an account that is disconnected: its
+ * text is called what it was written as.
+ */
+export const joinsParts = (
+  networks: readonly (Network | undefined)[],
+): boolean =>
+  networks.length > 0 &&
+  networks.every(
+    (network) => network && networkInfo[network].thread === "joined",
+  );

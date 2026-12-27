@@ -313,7 +313,18 @@ it("says of a scheduled post where it goes, what it begins with and whether it i
       position: null,
       title: "A title",
       snippet: "and more lines Two",
-      parts: 2,
+      versions: [
+        {
+          parts: [
+            expect.objectContaining({ id: made.part.id }),
+            expect.objectContaining({ text: "Two" }),
+          ],
+          to: [
+            { id: made.target.id, channel: ada },
+            { id: expect.any(String), channel: grace },
+          ],
+        },
+      ],
       channels: [ada, grace],
     },
   ]);
@@ -390,7 +401,9 @@ it("shows a post that was put aside on no screen, and does not take it for somet
     // The first of the queue: the one before it does not count.
     { title: "Stays", position: 0 },
   ]);
-  expect(selectCalendar(tables).map(({ title }) => title)).toEqual(["Stays"]);
+  expect(
+    selectCalendar(tables, { year: 1970, month: 1 }).map(({ title }) => title),
+  ).toEqual(["Stays"]);
   // A workspace whose only scheduled post was put aside has nothing
   // that goes by a zone: it takes the zone of the device with the next.
   expect(
@@ -811,7 +824,9 @@ it("gives a post of the calendar its day and what it is: scheduled, queued, held
   });
 
   expect(
-    selectCalendar(tables).map(({ title, kind, time }) => [title, kind, time]),
+    selectCalendar(tables, { year: 1970, month: 1 }).map(
+      ({ title, kind, time }) => [title, kind, time],
+    ),
   ).toEqual([
     // At the time it was sent, and not asked for.
     ["Sent", "sent", 500],
@@ -822,6 +837,37 @@ it("gives a post of the calendar its day and what it is: scheduled, queued, held
   ]);
 });
 
+it("has the posts of every day that the month is shown with, in the first zone to begin a day and the last", () => {
+  const ada = channel();
+  // Begins on a Sunday: no month is shown with more days before it.
+  const month = { year: 2026, month: 11 };
+  const days = weeksOf(month).flat();
+  expect([days[0]?.key, days.at(-1)?.key]).toEqual([
+    "2026-10-26",
+    "2026-12-06",
+  ]);
+  for (const [zone, hours] of [
+    ["Pacific/Kiritimati", 14],
+    ["Pacific/Pago_Pago", -11],
+  ] as const) {
+    const midnight = (month: number, day: number) =>
+      Date.UTC(2026, month - 1, day) - hours * 60 * 60_000;
+    const tables = tablesOf({
+      channel: [ada],
+      ...tablesWith(
+        scheduledPost("First", ada.id, { dueAt: midnight(10, 26) }),
+        scheduledPost("Last", ada.id, { dueAt: midnight(12, 7) - 1 }),
+        scheduledPost("Months before", ada.id, { dueAt: midnight(7, 1) }),
+      ),
+    });
+    const shown = entriesByDay(selectCalendar(tables, month), zone);
+    expect([...shown].map(([day, of]) => [day, of[0]?.title])).toEqual([
+      ["2026-10-26", "First"],
+      ["2026-12-06", "Last"],
+    ]);
+  }
+});
+
 it("puts a post of the calendar on its day in the zone of the workspace", () => {
   const entry = {
     id: id(),
@@ -829,6 +875,7 @@ it("puts a post of the calendar on its day in the zone of the workspace", () => 
     time: at("2026-01-05T23:30:00Z"),
     kind: "scheduled" as const,
     title: "Late",
+    versions: 1,
   };
 
   expect([...entriesByDay([entry], rome).keys()]).toEqual(["2026-01-06"]);

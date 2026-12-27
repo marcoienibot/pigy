@@ -1,9 +1,10 @@
 import type { MutatorArgs, Row, Tables } from "@pigy/core";
-import type { Channel } from "@/lib/channels";
+import { type Channel, channelOrder, inChannelOrder } from "@/lib/channels";
 import { selectPartImages } from "@/lib/media";
 import { networkInfo } from "@/lib/networks";
-import { emptyPost, nameOf, textsOf } from "@/lib/post-name";
+import { emptyPost, nameOf } from "@/lib/post-name";
 import { dayOf } from "@/lib/time";
+import { versionsOf } from "@/lib/versions";
 
 /**
  * What the inbox shows: the notifications of the workspace, each with what
@@ -74,8 +75,7 @@ export function selectInbox(tables: Tables): InboxItem[] {
     if (postId === null) continue;
     if (kind !== "post_failed" && kind !== "post_held") continue;
     parts.set(postId, []);
-    // Only a post that has gone out has deliveries to tell of.
-    if (kind === "post_failed") targets.set(postId, []);
+    targets.set(postId, []);
   }
   if (parts.size > 0) {
     for (const part of tables.post_part.values()) {
@@ -86,6 +86,7 @@ export function selectInbox(tables: Tables): InboxItem[] {
     }
   }
   const images = selectPartImages(tables);
+  const order = channelOrder(tables);
   const items: InboxItem[] = [];
   for (const notification of shown) {
     const { id, createdAt, readAt } = notification;
@@ -96,7 +97,17 @@ export function selectInbox(tables: Tables): InboxItem[] {
     ) {
       const postId = notification.postId;
       if (postId === null) continue;
-      const { title } = nameOf(textsOf(parts.get(postId) ?? [], images));
+      const to = inChannelOrder(targets.get(postId) ?? [], order);
+      // By what did not go out, where accounts get different texts.
+      const failed = to.filter(
+        ({ status }) => status === "error" || status === "uncertain",
+      );
+      const [shown] = versionsOf(
+        parts.get(postId) ?? [],
+        failed.length > 0 ? failed : to,
+        images,
+      );
+      const { title } = nameOf([shown.parts]);
       if (notification.kind === "post_held") {
         items.push({ ...about, kind: "post_held", postId, title });
         continue;
@@ -106,7 +117,7 @@ export function selectInbox(tables: Tables): InboxItem[] {
         kind: "post_failed",
         postId,
         title,
-        deliveries: (targets.get(postId) ?? []).map((target) => ({
+        deliveries: to.map((target) => ({
           account: accountOf(tables.channel.get(target.channelId)),
           arrived: target.status === "sent",
           unknown: target.status === "uncertain",

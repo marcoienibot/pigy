@@ -110,6 +110,13 @@ export function namingLines(
   return name ? [name] : [];
 }
 
+/** `parts`, which are one text in its order, with what each has attached. */
+export const withAttached = (
+  parts: readonly { id: string; text: string }[],
+  images: PartImages,
+): NamedPart[] =>
+  parts.map(({ id, text }) => ({ id, text, attached: imagesOf(images, id) }));
+
 /**
  * The texts of a post among its `parts`: its own first, and then those that
  * are written for single accounts, each in the order it is read in.
@@ -124,7 +131,5 @@ export function textsOf(
   return [
     ownParts(parts),
     ...forAccounts.map((targetId) => partsFor(parts, targetId)),
-  ].map((text) =>
-    text.map(({ id, text }) => ({ id, text, attached: imagesOf(images, id) })),
-  );
+  ].map((text) => withAttached(text, images));
 }

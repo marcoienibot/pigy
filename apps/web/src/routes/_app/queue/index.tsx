@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ArrowUpToLine,
   CalendarClock,
+  ChevronDown,
   ListPlus,
   MoreHorizontal,
   PenLine,
@@ -12,10 +13,18 @@ import {
   TriangleAlert,
   Undo2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { Avatar } from "@/components/avatar";
 import { EmptyState } from "@/components/page";
+import { Versions } from "@/components/post-versions";
 import { ScheduleDialog } from "@/components/schedule-dialog";
 import { ShowMore } from "@/components/show-more";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -50,6 +59,7 @@ import {
 } from "@/lib/queue";
 import { useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { versionsLabel } from "@/lib/versions";
 import { forgetWasScheduled, noteWasScheduled } from "@/lib/was-scheduled";
 import { useMutate, useSynced, useSyncedNow, useSyncState } from "@/sync/react";
 
@@ -424,6 +434,11 @@ function QueueRow({
     (channel) => channel.status === "needs_reconnect",
   );
   const { up, down, top } = moves;
+  const versions = versionsLabel(item.versions.length);
+  const parts = item.versions[0].parts.length;
+  const [open, setOpen] = useState(false);
+  const wholeId = useId();
+  const snippetId = useId();
 
   return (
     <li
@@ -551,28 +566,64 @@ function QueueRow({
           </div>
         )}
 
-        <div className="min-w-0">
-          <p
-            dir="auto"
-            className={cn(
-              "truncate text-left",
-              !item.title && "text-muted-foreground",
+        {/* What the post begins with, and on a press all that goes out:
+            nothing of it is on the page before that, its pictures least. */}
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={open ? wholeId : undefined}
+          // The same whether it is open or not, with the words on it.
+          aria-label={`What goes out: ${title}`}
+          aria-describedby={!open && item.snippet ? snippetId : undefined}
+          onClick={() => setOpen(!open)}
+          className="-mx-1.5 flex min-w-0 items-start gap-2 rounded-md px-1.5 py-0.5 text-left outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <span className="min-w-0 flex-1">
+            {open ? (
+              <span className="text-muted-foreground">What goes out</span>
+            ) : (
+              <>
+                <span
+                  dir="auto"
+                  className={cn(
+                    "block truncate text-left",
+                    !item.title && "text-muted-foreground",
+                  )}
+                >
+                  {title}
+                </span>
+                {item.snippet && (
+                  <span
+                    id={snippetId}
+                    dir="auto"
+                    className="block truncate text-left text-muted-foreground"
+                  >
+                    {item.snippet}
+                  </span>
+                )}
+              </>
             )}
-          >
-            {title}
-          </p>
-          {item.snippet && (
-            <p dir="auto" className="truncate text-left text-muted-foreground">
-              {item.snippet}
-            </p>
-          )}
-        </div>
+          </span>
+          <ChevronDown
+            aria-hidden="true"
+            className={cn(
+              "mt-0.5 size-4 shrink-0 text-muted-foreground",
+              open && "rotate-180",
+            )}
+          />
+        </button>
+        {open && (
+          <div id={wholeId}>
+            <Versions versions={item.versions} />
+          </div>
+        )}
 
         <ul
           aria-label="Goes to"
           className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground"
         >
-          {item.parts > 1 && <li>{item.parts} parts</li>}
+          {versions && <li>{versions}</li>}
+          {parts > 1 && <li>{parts} parts</li>}
           {item.channels.map((channel) => (
             <li key={channel.id} className="flex min-w-0 items-center gap-1.5">
               <Avatar

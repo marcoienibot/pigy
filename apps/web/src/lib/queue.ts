@@ -9,16 +9,21 @@ import {
   type MutatorName,
   maxApiTime,
   maxScheduled,
-  ownParts,
   type Row,
   sameTimeZone,
   settingsId,
   type Tables,
   timeOf,
 } from "@pigy/core";
-import { type Channel, selectChannels } from "@/lib/channels";
+import {
+  type Channel,
+  channelOrder,
+  inChannelOrder,
+  selectChannels,
+} from "@/lib/channels";
 import { selectPartImages } from "@/lib/media";
-import { namingLines, textsOf } from "@/lib/post-name";
+import { namingLines } from "@/lib/post-name";
+import { type Version, versionsOf } from "@/lib/versions";
 
 /**
  * What the Queue screen, the calendar and the posting schedule show: the
@@ -244,6 +249,9 @@ export function movedNote(before: Tables, after: Tables): string | undefined {
     : `${posts} in the queue ${have} another time now.`;
 }
 
+/** What some of the accounts of a scheduled post get. */
+export type QueueVersion = Version<{ id: string; channel: Channel }>;
+
 /** A post that is scheduled, as the Queue screen shows it. */
 export type QueueItem = {
   /** The ID of the post. */
@@ -268,13 +276,14 @@ export type QueueItem = {
   position: number | null;
   /**
    * The first line that has something in it, or for a post without words
-   * what it has attached. Empty for a post with nothing in it.
+   * what it has attached: of the first of `versions`, which an account
+   * gets. Empty for a post with nothing in it.
    */
   title: string;
   /** What follows the title, on one line. */
   snippet: string;
-  /** How many parts its text has. */
-  parts: number;
+  /** What goes out, and to which accounts. */
+  versions: [QueueVersion, ...QueueVersion[]];
   /** The accounts that it goes to, in the order of the Channels screen. */
   channels: Channel[];
 };
@@ -302,11 +311,12 @@ export function selectQueue(tables: Tables): QueueItem[] {
   }
   const images = selectPartImages(tables);
   const channels = selectChannels(tables);
-  const goesTo = new Map<string, Set<string>>();
+  // The target of each post for each channel.
+  const goesTo = new Map<string, Map<string, string>>();
   for (const target of tables.post_target.values()) {
     if (!scheduled.has(target.postId)) continue;
-    const of = goesTo.get(target.postId) ?? new Set();
-    of.add(target.channelId);
+    const of = goesTo.get(target.postId) ?? new Map();
+    of.set(target.channelId, target.id);
     goesTo.set(target.postId, of);
   }
 
@@ -324,9 +334,12 @@ export function selectQueue(tables: Tables): QueueItem[] {
 
   const items = [...scheduled.values()].map((post): QueueItem => {
     const all = parts.get(post.id) ?? [];
-    // A post whose every account has a text of its own can have none
-    // itself: it is called by what one of them gets.
-    const lines = namingLines(textsOf(all, images));
+    const targets = channels.flatMap((channel) => {
+      const id = goesTo.get(post.id)?.get(channel.id);
+      return id ? [{ id, channel }] : [];
+    });
+    const versions = versionsOf(all, targets, images);
+    const lines = namingLines([versions[0].parts]);
     return {
       id: post.id,
       mode: post.mode === "queue" ? "queue" : "custom",
@@ -335,8 +348,8 @@ export function selectQueue(tables: Tables): QueueItem[] {
       position: post.mode === "queue" ? (places.get(post.id) ?? null) : null,
       title: lines[0] ?? "",
       snippet: lines.slice(1).join(" ").slice(0, snippetLength),
-      parts: ownParts(all).length,
-      channels: channels.filter(({ id }) => goesTo.get(post.id)?.has(id)),
+      versions,
+      channels: targets.map(({ channel }) => channel),
     };
   });
   return items.sort(
@@ -683,15 +696,27 @@ export type CalendarEntry = {
    * post that went out: `sending`, `sent` or `failed`.
    */
   kind: "scheduled" | "queued" | "held" | "sending" | "sent" | "failed";
+  /** What the post is called, as in the list that the entry leads to. */
   title: string;
+  /** How many versions of it go out, or went. */
+  versions: number;
 };
 
 /**
- * The posts that have a day: those that are scheduled and have a time,
- * and those that went out, at the time they were sent, or were asked for
- * if they were not. In the order of their times.
+ * The posts that have a day in the weeks of `month`: those that are
+ * scheduled and have a time, and those that went out, at the time they were
+ * sent, or were asked for if they were not. In the order of their times.
+ *
+ * The weeks are taken with a day to spare on each side, for the zones, and
+ * `entriesByDay` says the days. What a post is called is worked out for
+ * these alone, and not for all that ever went out, at every change.
  */
-export function selectCalendar(tables: Tables): CalendarEntry[] {
+export function selectCalendar(
+  tables: Tables,
+  { year, month }: Month,
+): CalendarEntry[] {
+  const from = Date.UTC(year, month - 1, 1 - 7);
+  const until = Date.UTC(year, month, 1 + 7);
   const texts = new Map<string, Row<"post_part">[]>();
   for (const part of tables.post_part.values()) {
     const of = texts.get(part.postId);
@@ -699,19 +724,30 @@ export function selectCalendar(tables: Tables): CalendarEntry[] {
     else texts.set(part.postId, [part]);
   }
   const went = new Map<string, number>();
-  for (const { postId, sentAt, queuedAt } of tables.post_target.values()) {
+  const targets = new Map<string, Row<"post_target">[]>();
+  for (const target of tables.post_target.values()) {
+    const { postId, sentAt, queuedAt } = target;
+    const of = targets.get(postId);
+    if (of) of.push(target);
+    else targets.set(postId, [target]);
     const time = sentAt ?? queuedAt;
     if (time !== null && time > (went.get(postId) ?? 0)) went.set(postId, time);
   }
   const images = selectPartImages(tables);
+  const order = channelOrder(tables);
   const entries: CalendarEntry[] = [];
   for (const post of tables.post.values()) {
     if (post.status === "draft" || post.trashedAt !== null) continue;
     const time = post.status === "scheduled" ? post.dueAt : went.get(post.id);
     // A post of a queue that is paused or has no slots has no day.
     if (time === null || time === undefined) continue;
-    const all = texts.get(post.id) ?? [];
-    const [title = ""] = namingLines(textsOf(all, images));
+    if (time < from || time >= until) continue;
+    const versions = versionsOf(
+      texts.get(post.id) ?? [],
+      inChannelOrder(targets.get(post.id) ?? [], order),
+      images,
+    );
+    const [title = ""] = namingLines([versions[0].parts]);
     entries.push({
       id: post.id,
       time,
@@ -726,6 +762,7 @@ export function selectCalendar(tables: Tables): CalendarEntry[] {
             ? "failed"
             : post.status,
       title,
+      versions: versions.length,
     });
   }
   return entries.sort((a, b) => a.time - b.time || (a.id < b.id ? -1 : 1));

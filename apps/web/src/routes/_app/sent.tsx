@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
+  ChevronDown,
   ExternalLink,
   Eye,
   Heart,
@@ -24,6 +25,7 @@ import { Avatar } from "@/components/avatar";
 import { PostImages } from "@/components/image-strip";
 import { MarkedText } from "@/components/marked-text";
 import { EmptyState, Page } from "@/components/page";
+import { VersionParts } from "@/components/post-versions";
 import { ShowMore } from "@/components/show-more";
 import {
   AlertDialog,
@@ -52,6 +54,7 @@ import {
   canDelete,
   compactCount,
   ownTextHeading,
+  partsJoined,
   postStatusWords,
   postTimeWord,
   publishedPosts,
@@ -68,6 +71,7 @@ import {
 } from "@/lib/sent";
 import { timeAgo, useNow, whenAgo } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { versionsLabel } from "@/lib/versions";
 import {
   useConfirmed,
   useMutate,
@@ -302,6 +306,14 @@ const SentItem = memo(function SentItem({
 }) {
   const textId = `${post.id}-text`;
   const words = postStatusWords(post);
+  const versions = versionsLabel(post.versions);
+  // Those that got the text that is shown.
+  const networks = post.targets.flatMap(({ channel, ownText }) =>
+    channel && !ownText ? [channel.network] : [],
+  );
+  const joined = partsJoined(post);
+  // Whether all parts are shown, and not the first alone.
+  const [open, setOpen] = useState(false);
 
   return (
     <article
@@ -318,7 +330,12 @@ const SentItem = memo(function SentItem({
         <p
           id={textId}
           dir="auto"
-          className="line-clamp-6 min-w-0 flex-1 break-words whitespace-pre-wrap"
+          className={
+            open
+              ? // Its parts take the place, and it goes on being called this.
+                "hidden"
+              : "line-clamp-6 min-w-0 flex-1 break-words whitespace-pre-wrap"
+          }
         >
           {!post.inWords ? (
             // The name of its images, or of a post with nothing in it.
@@ -330,15 +347,19 @@ const SentItem = memo(function SentItem({
             // got this text take them.
             <MarkedText
               text={post.title}
-              marks={marksOf(
-                post.title,
-                post.targets.flatMap(({ channel, ownText }) =>
-                  channel && !ownText ? [channel.network] : [],
-                ),
-              )}
+              marks={marksOf(post.title, networks)}
             />
           )}
         </p>
+        {open && (
+          <VersionParts
+            parts={post.parts}
+            networks={networks}
+            label="All parts"
+            joined={joined}
+            className="min-w-0 flex-1 gap-3"
+          />
+        )}
         {canDelete(post) && (
           <Tooltip>
             <TooltipTrigger
@@ -361,9 +382,13 @@ const SentItem = memo(function SentItem({
           </Tooltip>
         )}
       </header>
-      <div className="px-3">
-        <PostImages attached={post.images} />
-      </div>
+      {!open && (
+        <div className="px-3">
+          <PostImages
+            attached={post.parts.flatMap(({ attached }) => attached)}
+          />
+        </div>
+      )}
       <p className="flex flex-wrap items-center gap-x-2 px-3 pt-1 pb-2 text-xs text-muted-foreground">
         <Status words={words} />
         <span aria-hidden="true">·</span>
@@ -373,7 +398,26 @@ const SentItem = memo(function SentItem({
         {post.parts.length > 1 && (
           <>
             <span aria-hidden="true">·</span>
-            <span>Thread of {post.parts.length} parts</span>
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => setOpen(!open)}
+              className="inline-flex items-center gap-0.5 rounded-sm py-0.5 underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {joined
+                ? `${post.parts.length} parts as one post`
+                : `Thread of ${post.parts.length} parts`}
+              <ChevronDown
+                aria-hidden="true"
+                className={cn("size-3.5", open && "rotate-180")}
+              />
+            </button>
+          </>
+        )}
+        {versions && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span>{versions}</span>
           </>
         )}
       </p>
@@ -492,23 +536,13 @@ function TargetRow({
         {target.ownText && (
           <div className="text-xs">
             <p className="text-muted-foreground">{ownTextHeading(target)}</p>
-            <ol
-              aria-label={`Text for ${handle}`}
-              className="mt-0.5 flex flex-col gap-1 border-l-2 pl-2"
-            >
-              {target.ownText.map(({ id, text }) => (
-                <li
-                  key={id}
-                  dir="auto"
-                  className="line-clamp-4 break-words whitespace-pre-wrap"
-                >
-                  <MarkedText
-                    text={text}
-                    marks={marksOf(text, channel ? [channel.network] : [])}
-                  />
-                </li>
-              ))}
-            </ol>
+            <VersionParts
+              brief
+              parts={target.ownText}
+              networks={channel ? [channel.network] : []}
+              label={`Text for ${handle}`}
+              className="mt-0.5 gap-1 border-l-2 pl-2"
+            />
           </div>
         )}
         {published.length > 0 && (

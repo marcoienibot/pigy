@@ -15,6 +15,7 @@ import {
   canDelete,
   compactCount,
   ownTextHeading,
+  partsJoined,
   postStatusWords,
   postTimeWord,
   publishedPosts,
@@ -213,7 +214,9 @@ describe("selectSent", () => {
         part_media: [partMedia(two.id, second.id), partMedia(one.id, first.id)],
       }),
     );
-    expect(item?.images.map(({ media }) => media)).toEqual([first, second]);
+    expect(
+      item?.parts.map(({ attached }) => attached.map(({ media }) => media)),
+    ).toEqual([[first], [second]]);
   });
 
   it("has the published parts of a thread in the order of the post", () => {
@@ -577,6 +580,8 @@ describe("a text of its own on a network that makes one post of a thread", () =>
   it("is one post with one link, under the text that the account got", () => {
     const published = post({ status: "sent" });
     const own = part(published.id, { text: "The post" });
+    // Another account gets the post's, which the item is called by.
+    const follows = target(published.id, ada.id, { status: "sent" });
     const customized = target(published.id, linkedin.id, {
       status: "sent",
       queuedAt: 1,
@@ -595,8 +600,8 @@ describe("a text of its own on a network that makes one post of a thread", () =>
       tablesOf({
         post: [published],
         post_part: [own, second, first],
-        channel: [linkedin],
-        post_target: [customized],
+        channel: [linkedin, ada],
+        post_target: [customized, follows],
         // LinkedIn has one post, which the result of every part names.
         target_part_result: [
           result(customized.id, second.id, { remoteId: "urn:li:share:1" }),
@@ -604,7 +609,7 @@ describe("a text of its own on a network that makes one post of a thread", () =>
         ],
       }),
     );
-    const [toGrace] = item?.targets ?? [];
+    const toGrace = item?.targets.find(({ channel }) => channel === linkedin);
     expect(toGrace?.ownText?.map(({ text }) => text)).toEqual([
       "For Grace, one",
       "For Grace, two",
@@ -618,10 +623,40 @@ describe("a text of its own on a network that makes one post of a thread", () =>
     );
   });
 
+  it("is one post also where the item is called by it", () => {
+    const shown = (accounts = [linkedin], connected = accounts) => {
+      const published = post({ status: "sent" });
+      const targets = accounts.map(({ id }) =>
+        target(published.id, id, { status: "sent" }),
+      );
+      const [item] = selectSent(
+        tablesOf({
+          channel: connected,
+          post: [published],
+          post_part: [
+            part(published.id, { text: "Of nobody" }),
+            ...targets.flatMap(({ id }) =>
+              ["One", "Two"].map((text, position) =>
+                part(published.id, { targetId: id, text, position }),
+              ),
+            ),
+          ],
+          post_target: targets,
+        }),
+      );
+      return item && { joined: partsJoined(item), first: item.parts[0]?.text };
+    };
+    expect(shown()).toEqual({ joined: true, first: "One" });
+    // Ada got the same text as a thread, and so may have an account that
+    // is disconnected, whose network nobody knows any more.
+    expect(shown([linkedin, ada])?.joined).toBe(false);
+    expect(shown([linkedin, ada], [linkedin])?.joined).toBe(false);
+  });
+
   it("is called a thread where the network has threads, and neither for one part or before it is sent", () => {
     const two = [
-      { id: "a", text: "One" },
-      { id: "b", text: "Two" },
+      { id: "a", text: "One", attached: [] },
+      { id: "b", text: "Two", attached: [] },
     ];
     expect(
       ownTextHeading({ status: "sent", ownText: two, channel: channel() }),

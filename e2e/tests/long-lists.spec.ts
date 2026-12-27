@@ -341,11 +341,15 @@ test("the address leads to a post far down the Queue, and a row that a pause of 
   await expect(number(95)).toHaveAttribute("aria-posinset", "96");
 
   // Without a time while the queue is paused, its posts are the last. Not
-  // the row that the address named: the one that the person went to.
+  // the row that the address named: the one that the person went to, which
+  // stays open.
+  const whole = number(60).getByRole("button", { name: /^What goes out/ });
+  await whole.click();
   await number(60).focus();
   await page.keyboard.press("p");
   await expect(number(60)).toHaveAttribute("aria-posinset", "361");
   await expect(number(60)).toBeFocused();
+  await expect(whole).toHaveAttribute("aria-expanded", "true");
   // Not with all of the 300 that are in between.
   expect(await posts.count()).toBeLessThan(250);
 });

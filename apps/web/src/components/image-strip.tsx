@@ -14,6 +14,7 @@ import {
   thumbnailPath,
   usePicture,
 } from "@/lib/media";
+import { cn } from "@/lib/utils";
 
 /**
  * Pictures in a row, for reading: the images of a post on the Sent
@@ -40,19 +41,42 @@ export function SandboxCardPicture({ id }: { id: string }) {
   ) : null;
 }
 
-/** One picture, once its address is there, and its description until then. */
-function Picture({ path, alt }: { path: string | undefined; alt: string }) {
+/**
+ * One picture, once its address is there, and its description until then.
+ * With `described` the description stands next to it, for everybody.
+ */
+function Picture({
+  path,
+  alt,
+  described = false,
+}: {
+  path: string | undefined;
+  alt: string;
+  described?: boolean;
+}) {
   const src = usePicture(path);
+  // Said once: next to the picture, or by the picture.
+  const said = described ? "" : alt;
   return (
-    <li className="size-20 shrink-0 overflow-hidden rounded border bg-muted">
-      {src ? (
-        <img src={src} alt={alt} className="size-full object-cover" />
-      ) : (
+    <li className={cn(described && "flex w-full items-start gap-2")}>
+      <span className="block size-20 shrink-0 overflow-hidden rounded border bg-muted">
+        {src ? (
+          <img src={src} alt={said} className="size-full object-cover" />
+        ) : (
+          <span
+            dir="auto"
+            className="line-clamp-4 p-1 text-[0.65rem] text-muted-foreground"
+          >
+            {said || "Image"}
+          </span>
+        )}
+      </span>
+      {described && (
         <span
           dir="auto"
-          className="line-clamp-4 p-1 text-[0.65rem] text-muted-foreground"
+          className="min-w-0 flex-1 text-xs break-words whitespace-pre-wrap text-muted-foreground"
         >
-          {alt || "Image"}
+          {alt.trim() === "" ? "No description" : alt}
         </span>
       )}
     </li>
@@ -125,9 +149,16 @@ function Video({
 
 /**
  * The images and the videos that are attached to a post of the workspace
- * on screen.
+ * on screen, the images with their descriptions to read if `described`. A
+ * video has its own under it in any case.
  */
-export function PostImages({ attached }: { attached: readonly PartImage[] }) {
+export function PostImages({
+  attached,
+  described = false,
+}: {
+  attached: readonly PartImage[];
+  described?: boolean;
+}) {
   const { workspace } = useRouteContext({ from: "/_app" });
   const videos = attached.filter(isVideo);
   const images = attached.filter((image) => !isVideo(image));
@@ -156,12 +187,20 @@ export function PostImages({ attached }: { attached: readonly PartImage[] }) {
           </p>
         ),
       )}
-      {images.length > 0 && <PostPictures images={images} />}
+      {images.length > 0 && (
+        <PostPictures images={images} described={described} />
+      )}
     </>
   );
 }
 
-function PostPictures({ images }: { images: readonly PartImage[] }) {
+function PostPictures({
+  images,
+  described,
+}: {
+  images: readonly PartImage[];
+  described: boolean;
+}) {
   const { workspace } = useRouteContext({ from: "/_app" });
   return (
     <Strip label="Images of the post">
@@ -169,6 +208,7 @@ function PostPictures({ images }: { images: readonly PartImage[] }) {
         <Picture
           key={id}
           alt={alt}
+          described={described}
           path={media && thumbnailPath(workspace.id, media.id)}
         />
       ))}
