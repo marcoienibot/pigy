@@ -138,14 +138,14 @@ function fitsOwnText(parts: readonly { text: string }[]): boolean {
   );
 }
 
-/** Whether the list and the editor are side by side: `md` in Tailwind. */
-function isWide(): boolean {
-  return window.matchMedia("(min-width: 48rem)").matches;
-}
+// The sidebar takes 14rem and the list 20rem. Leave the editor at least
+// 36rem when it stands next to them, also for the controls of an image.
+const sideBySide = window.matchMedia("(min-width: 70rem)");
+const isWide = () => sideBySide.matches;
 
 /**
  * The drafts: a list, and the editor of the one that is open. Side by side
- * on a wide screen. On a phone the list, then the editor in its place.
+ * on a wide screen. Otherwise the list, then the editor in its place.
  *
  * Everything here reads the local copy and changes it through mutators, so
  * nothing waits for the network.
@@ -158,8 +158,25 @@ function Drafts() {
   const mutate = useMutate();
   const newDraft = useNewDraft();
   const open = drafts.find((draft) => draft.id === openId);
+  const [wide, setWide] = useState(isWide);
   const list = useRef<HTMLDivElement>(null);
+  const newButton = useRef<HTMLButtonElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => {
+    const resize = () => {
+      // Before hiding a focused row, move the keyboard into the text.
+      // It would be left on the page otherwise.
+      const beside = isWide();
+      if (!beside && list.current?.contains(document.activeElement))
+        takeFocus(editor.current);
+      setWide(beside);
+    };
+    sideBySide.addEventListener("change", resize);
+    resize();
+    return () => sideBySide.removeEventListener("change", resize);
+  }, []);
+
   /**
    * The drafts that were deleted and can still be brought back, each with
    * what went with it and the notice that offers it. The one that was
@@ -172,11 +189,21 @@ function Drafts() {
   const tablesNow = useSyncedNow();
 
   const rowOf = (id: string) =>
-    list.current?.querySelector<HTMLElement>(`[data-draft="${id}"]`);
+    list.current?.querySelector<HTMLElement>(
+      `[data-draft="${CSS.escape(id)}"]`,
+    );
 
-  /** Opens the draft `id`, or none, in place of the one that is open. */
-  const show = (id: string | undefined) =>
+  // The keyboard can go back to a row only once the list is visible.
+  const returning = useRef<string>(undefined);
+  const show = (id: string | undefined, back = openId) => {
+    if (!id) returning.current = back;
     void navigate({ search: id ? { draft: id } : {}, replace: true });
+  };
+  useLayoutEffect(() => {
+    if (openId || !returning.current) return;
+    takeFocus(rowOf(returning.current) ?? newButton.current);
+    returning.current = undefined;
+  });
 
   // A draft that was open and is gone was deleted, here or on another
   // device: the editor closes. One that was never there is another matter,
@@ -244,9 +271,10 @@ function Drafts() {
     }
     // The notice that was pressed leaves the page, and the keyboard with
     // it: it goes into the text of the draft, and not to the page, where
-    // the next ⌫ would delete the draft again. The keys leave the
-    // keyboard where it is.
-    if (fromNotice) focusWhenOpened(id);
+    // the next ⌫ would delete the draft again. So does the row that had
+    // the keyboard when the keys were pressed, where the editor takes the
+    // place of the list. Next to the list they leave it where it is.
+    if (fromNotice || !wide) focusWhenOpened(id);
     show(id);
   };
 
@@ -256,10 +284,10 @@ function Drafts() {
     if (draft.id === openId) {
       // Where to go from here is decided here, not by the effect above.
       seen.current = undefined;
-      // Next to the list, the editor moves on to the neighbour. On a
-      // phone, the list comes back.
-      const next = isWide() ? neighbour?.id : undefined;
-      show(next);
+      // Next to the list the editor moves on to the neighbour.
+      // Otherwise the list comes back.
+      const next = wide ? neighbour?.id : undefined;
+      show(next, neighbour?.id);
       if (next) rowOf(next)?.focus();
     } else if (neighbour && rowOf(draft.id) === document.activeElement) {
       // The focus would go with the row, and the next key press would be
@@ -310,9 +338,7 @@ function Drafts() {
     const neighbour = drafts[index + 1] ?? drafts[index - 1];
     // Where to go from here is decided here, not by the effect above.
     seen.current = undefined;
-    show(undefined);
-    // The keyboard stays in the list, next to where the draft was.
-    if (isWide() && neighbour) rowOf(neighbour.id)?.focus();
+    show(undefined, neighbour?.id);
   };
 
   /** The draft whose row in the list has the focus, if one has. */
@@ -323,15 +349,17 @@ function Drafts() {
     return drafts.find((draft) => draft.id === row?.dataset.draft);
   };
 
-  /** Opens the draft that is `step` rows from the open one. */
-  const move = (step: 1 | -1) => {
-    const index = open ? drafts.indexOf(open) : -1;
+  // Where opening a draft hides the list, the arrows just move the
+  // keyboard through the rows. Enter opens the one it has reached.
+  const move = (step: 1 | -1, event: KeyboardEvent) => {
+    const current = wide ? open : focused(event);
+    const index = current ? drafts.indexOf(current) : -1;
     const next =
       drafts[
         index < 0 ? 0 : Math.min(drafts.length - 1, Math.max(0, index + step))
       ];
     if (!next) return;
-    show(next.id);
+    if (wide) show(next.id);
     rowOf(next.id)?.focus();
   };
 
@@ -339,11 +367,13 @@ function Drafts() {
     switch (event.key.toLowerCase()) {
       case "j":
       case "arrowdown":
-        move(1);
+        if (!wide && openId) return;
+        move(1, event);
         break;
       case "k":
       case "arrowup":
-        move(-1);
+        if (!wide && openId) return;
+        move(-1, event);
         break;
       case "enter": {
         // On a link or a button, Enter is theirs. The row of a draft is a
@@ -351,8 +381,10 @@ function Drafts() {
         // on the row of the draft that is open already is there nothing
         // left for the link to do: there Enter goes on into the text.
         const target = event.target as HTMLElement;
+        const row = focused(event);
+        if (!wide && row) focusWhenOpened(row.id);
         if (!open) return;
-        if (target.closest("a, button") && focused(event) !== open) return;
+        if (target.closest("a, button") && row !== open) return;
         // At the end of the text of the first part, to go on writing.
         const field = editor.current;
         field?.focus();
@@ -367,7 +399,10 @@ function Drafts() {
       case "delete": {
         // The draft that the keyboard is on: the row with the focus, which
         // Tab can take away from the open draft, and otherwise that one.
-        const draft = focused(event) ?? open;
+        // Where the editor takes the place of the list there is no row to
+        // see that by: a key press that has slipped out of the text would
+        // delete what is being written.
+        const draft = focused(event) ?? (wide ? open : undefined);
         if (!draft) return;
         remove(draft);
         break;
@@ -398,7 +433,13 @@ function Drafts() {
       title="Drafts"
       fill
       actions={
-        <Button variant="outline" size="sm" onClick={() => newDraft()}>
+        <Button
+          ref={newButton}
+          className={!wide && openId ? "hidden" : undefined}
+          variant="outline"
+          size="sm"
+          onClick={() => newDraft()}
+        >
           <Plus aria-hidden="true" />
           New draft
           <Kbd className="hidden md:inline-flex">C</Kbd>
@@ -408,8 +449,12 @@ function Drafts() {
       <div
         ref={list}
         className={cn(
-          "min-h-0 w-full flex-col overflow-y-auto md:flex md:w-80 md:shrink-0 md:border-r",
-          openId ? "hidden" : "flex",
+          "min-h-0 flex-col overflow-y-auto",
+          wide
+            ? "flex w-80 shrink-0 border-r"
+            : openId
+              ? "hidden"
+              : "flex w-full",
         )}
       >
         {drafts.length === 0 ? (
@@ -423,15 +468,14 @@ function Drafts() {
         aria-label="Draft"
         className={cn(
           "min-h-0 min-w-0 flex-1 flex-col bg-background",
-          // On a phone the editor takes the whole app, navigation
-          // included, and the list is a step back. Only the banner of the
-          // sandbox stays above it: the shell is what this is placed in,
-          // and it keeps the sides and the top out of the edges that a
-          // phone keeps for itself. The bottom is the tab bar's, which
-          // this covers.
-          openId
-            ? "absolute inset-0 z-40 flex pb-safe md:static md:z-auto md:pb-0"
-            : "hidden md:flex",
+          // On a phone the editor covers the tab bar and keeps the
+          // bottom inset itself. From md the shell keeps that inset
+          // and the sidebar (w-56) stays in reach.
+          wide
+            ? "flex"
+            : openId
+              ? "absolute inset-0 z-40 flex pb-safe md:left-56 md:pb-0"
+              : "hidden",
         )}
       >
         {open ? (
@@ -440,9 +484,10 @@ function Drafts() {
             // carried over.
             key={open.id}
             draft={open}
+            wide={wide}
             ref={editor}
             onLeave={() => {
-              if (isWide()) rowOf(open.id)?.focus();
+              if (wide) rowOf(open.id)?.focus();
               else show(undefined);
             }}
             onDelete={() => remove(open)}
@@ -714,12 +759,14 @@ let revealOnOpen:
  */
 function Editor({
   draft,
+  wide,
   ref,
   onLeave,
   onDelete,
   onPublished,
 }: {
   draft: Draft;
+  wide: boolean;
   /** The field of the first part of the text that is shown. */
   ref: RefObject<HTMLTextAreaElement | null>;
   /** The person wants out of the field. */
@@ -1054,26 +1101,27 @@ function Editor({
   return (
     <>
       <header className="flex h-11 shrink-0 items-center gap-1 border-b px-2 md:h-9 md:px-3">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Back to drafts"
-          className="md:hidden"
-          onClick={onLeave}
-        >
-          <ArrowLeft aria-hidden="true" />
-        </Button>
+        {!wide && (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Back to drafts"
+            onClick={onLeave}
+          >
+            <ArrowLeft aria-hidden="true" />
+          </Button>
+        )}
         {!alone && (
           <span className="pl-2 text-xs text-muted-foreground md:pl-1">
             Thread of {parts.length} parts
           </span>
         )}
         <span className="ml-auto" />
-        {/* The header of the screen, which has it, is under the editor. */}
+        {/* Only on a phone is there no sidebar with the indicator. */}
         <div className="md:hidden">
           <SyncIndicator placement="header" />
         </div>
-        <Hint label="Delete draft" keys={["⌫"]}>
+        <Hint label="Delete draft" keys={wide ? ["⌫"] : []}>
           <Button
             variant="ghost"
             size="icon-sm"

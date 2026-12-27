@@ -121,6 +121,88 @@ test("images are attached to a draft, described, moved and removed, and all of i
   await uploaded(page, 1);
 });
 
+test("a tablet leaves room to describe, move and remove each image", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "The test sets the width of the window itself");
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("An older draft");
+  await editor(page).press("Escape");
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("The harbour");
+  await choose(page, [file("boats.png", png(80, 60))]);
+  await uploaded(page, 1);
+  await description(image(page, 1)).fill("Boats");
+
+  for (const width of [768, 820, 1024, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const row = draftRow(page, "The harbour");
+    const wide = width === 1280;
+    await expect(row).toBeVisible({ visible: wide });
+    await expect(page.getByRole("button", { name: "New draft" })).toBeVisible({
+      visible: wide,
+    });
+    // The editor must leave the sidebar in reach.
+    await page
+      .getByRole("navigation", { name: "Main" })
+      .getByRole("link", { name: "Sent" })
+      .click({ trial: true });
+    await choose(page, [file("pier.png", png(60, 80))]);
+    await uploaded(page, 2);
+    await description(image(page, 2)).fill("The pier");
+    await image(page, 2)
+      .getByRole("button", { name: /earlier$/ })
+      .click();
+    expect(await descriptions(page)).toEqual(["The pier", "Boats"]);
+    // At 768 and 820 the second tile used to take this press.
+    await image(page, 1)
+      .getByRole("button", { name: /^Remove/ })
+      .click();
+    expect(await descriptions(page)).toEqual(["Boats"]);
+    expect(await overflowOf(page)).toBe(0);
+
+    await editor(page).press("Escape");
+    await expect(row).toBeFocused();
+    await expect(editor(page)).toBeVisible({ visible: wide });
+    if (!wide) {
+      // Moving down the list must not open the editor over it.
+      await page.keyboard.press("ArrowDown");
+      await expect(draftRow(page, "An older draft")).toBeFocused();
+      await page.keyboard.press("ArrowUp");
+      await expect(row).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(editor(page)).toBeFocused();
+    }
+  }
+
+  // At 1280 the row has the focus. Narrowing the window hides it.
+  await page.setViewportSize({ width: 820, height: 900 });
+  await expect(editor(page)).toBeFocused();
+
+  // So does a draft that the keys bring back.
+  await editor(page).press("Escape");
+  await page.keyboard.press("Backspace");
+  await expect(draftRow(page, "The harbour")).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(editor(page)).toHaveValue("The harbour");
+  await expect(editor(page)).toBeFocused();
+  // Backspace deletes no draft that covers the list, wherever the
+  // keyboard has gone. Escape works from there, so the key press before
+  // it was heard.
+  await editor(page).evaluate((field) => field.blur());
+  await page.keyboard.press("Backspace");
+  await expect(editor(page)).toHaveValue("The harbour");
+  await page.keyboard.press("Escape");
+  await expect(draftRow(page, "The harbour")).toBeFocused();
+
+  // An address can name anything, and Escape still leads to the list.
+  await page.goto("/?draft=foo%22bar");
+  await expect(page.getByText("Draft not found")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "New draft" })).toBeFocused();
+});
+
 test("a file that is no image is not taken, and a part takes four images", async ({
   ownPage: page,
 }) => {

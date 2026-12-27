@@ -753,7 +753,10 @@ test("where the browser does not size a field by its text, a field shows all of 
   // Two parts: the one part of a post takes the room that there is, and
   // the parts of a thread are as high as their text.
   await editor(page).fill("First");
-  const text = `Several lines that wrap, with a ${link} and a #tag: ${"words and more words ".repeat(12)}`;
+  // At 896 px the list gives up its place to the editor. The field is
+  // only 64 px narrower than at 1280 px, so give it enough text to wrap
+  // onto another line even then.
+  const text = `Several lines that wrap, with a ${link} and a #tag: ${"words and more words ".repeat(48)}`;
   await addPart(page, 2, text);
   const field = partField(page, 2);
   /** The field against its text, and against the layer behind it. */

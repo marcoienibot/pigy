@@ -226,7 +226,7 @@ function Tile({
   return (
     <li
       data-image={image.id}
-      className="flex w-full gap-2 rounded-md border p-2 sm:w-[calc(50%-0.25rem)]"
+      className="flex min-w-0 gap-2 rounded-md border p-2"
     >
       <div className="relative size-20 shrink-0 overflow-hidden rounded bg-muted">
         {picture && (
@@ -363,11 +363,11 @@ export function PartImagesField({
   };
 
   return (
-    <div className="flex flex-col gap-2 px-4 pb-1 md:px-6">
+    <div className="@container flex flex-col gap-2 px-4 pb-1 md:px-6">
       {images.length > 0 && (
         <ul
           aria-label={video ? `Video of ${label}` : `Images of ${label}`}
-          className="flex flex-wrap gap-2"
+          className="grid grid-cols-1 gap-2 @min-[36rem]:grid-cols-2"
         >
           {images.map((image, index) => (
             <Tile
