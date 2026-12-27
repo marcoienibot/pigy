@@ -101,6 +101,34 @@ async function comeBackTo(page: Page): Promise<void> {
   );
 }
 
+/**
+ * Stops the clock of `page`. "Reload to update" gives the server ten
+ * seconds to come up with a newer version, `updateCheckMs` in
+ * apps/web/src/lib/service-worker.ts, and loads the page again without
+ * one when they are over. While the clock stands still they do not pass,
+ * so a reload is one that did not wait them out.
+ */
+async function stopClock(page: Page): Promise<void> {
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 1_000);
+}
+
+/**
+ * Does what makes `page` load itself again, waits until it has, and lets
+ * the clock that `stopClock` stopped run again, for the page that starts:
+ * it gives the newer version a time to take over, too.
+ */
+async function reloadedBy(
+  page: Page,
+  act: () => void | Promise<void>,
+): Promise<void> {
+  const loaded = page.waitForEvent("domcontentloaded");
+  await act();
+  await loaded;
+  await page.clock.resume();
+}
+
 test("a new version waits while the app is in use, and takes over when the app is opened again", async ({
   page,
   context,
@@ -183,7 +211,9 @@ test("the new version is loaded at once for somebody who asks in Settings", asyn
   await expect(reload).toHaveCount(0);
 
   await comeBackTo(page);
-  await reload.click();
+  await expect(reload).toBeVisible();
+  await stopClock(page);
+  await reloadedBy(page, () => reload.click());
 
   await expectNewerVersion(page);
   await expect(page.getByRole("heading", { name: "Appearance" })).toBeVisible();
@@ -238,15 +268,11 @@ test("a window that is too old for the server loads the new version when it is r
     .getByRole("dialog")
     .getByRole("button", { name: "Reload" });
   await expect(reload).toBeVisible();
-  // The button gives the server ten seconds to come up with a newer
-  // version, and loads the page again without one when they are over:
-  // rightly so, and as the older version. The test holds the newer one for
-  // as long as its next steps take, which is longer than that on a machine
-  // that is busy enough. So the clock of the page stands still while the
-  // newer version is held, and the ten seconds do not pass.
-  const now = Date.now();
-  await page.clock.install({ time: now });
-  await page.clock.pauseAt(now + 1_000);
+  // The test holds the newer version for as long as its next steps take,
+  // which is longer than the ten seconds of the button on a machine that
+  // is busy enough. The page would then load itself again without one,
+  // rightly so, and as the older version.
+  await stopClock(page);
   await reload.click();
 
   // The button has the window wait for the newer version: it is the page
@@ -256,13 +282,9 @@ test("a window that is too old for the server loads the new version when it is r
   await expect(reload).toBeDisabled();
   expect(await markOf(page)).toEqual({ sameLoad: true, leaving: false });
 
-  installNewer();
-  // The clock runs again, for the page that starts: it gives the newer
-  // version a time to take over, too.
-  await page.clock.resume();
-
   // Now there is a newer version to start as, and the reload that waited
   // for it does.
+  await reloadedBy(page, installNewer);
   await expectNewerVersion(page);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Drafts");
 });

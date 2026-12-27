@@ -26,7 +26,7 @@ async function invite(admin: Page, email: string): Promise<Locator> {
   return row;
 }
 
-test("an admin invites a member and changes their role", async ({
+test("an admin invites a member", async ({
   signedInPage: admin,
   newPerson,
 }, testInfo) => {
@@ -60,15 +60,9 @@ test("an admin invites a member and changes their role", async ({
 
   await admin.reload();
   await expect(row).toContainText("Has signed in");
-
-  // A new role applies to the member's next step, without signing in again.
-  await row.getByLabel(`Role of ${email}`).selectOption("Admin");
-  await expect(row.getByLabel(`Role of ${email}`)).toHaveValue("admin");
-  await member.getByRole("link", { name: "About" }).click();
-  await expect(member.getByRole("link", { name: "Access" })).toBeVisible();
 });
 
-test("a member whom an admin removes is signed out and cannot get back in", async ({
+test("a member who was made an admin and is removed is signed out and cannot get back in", async ({
   signedInPage: admin,
   newPerson,
 }, testInfo) => {
@@ -78,6 +72,18 @@ test("a member whom an admin removes is signed out and cannot get back in", asyn
   const member = await newPerson();
   await signIn(member, email);
   await expect(member.getByRole("heading", { level: 1 })).toHaveText("Drafts");
+  await member
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("link", { name: "Settings" })
+    .click();
+  await expect(member.getByRole("link", { name: "About" })).toBeVisible();
+  await expect(member.getByRole("link", { name: "Access" })).toHaveCount(0);
+
+  // A new role applies to the member's next step, without signing in again.
+  await row.getByLabel(`Role of ${email}`).selectOption("Admin");
+  await expect(row.getByLabel(`Role of ${email}`)).toHaveValue("admin");
+  await member.getByRole("link", { name: "About" }).click();
+  await expect(member.getByRole("link", { name: "Access" })).toBeVisible();
 
   // Removal asks first, and cancelling keeps the member.
   await row.getByRole("button", { name: `Remove ${email}` }).click();
