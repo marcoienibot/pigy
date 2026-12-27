@@ -1,6 +1,12 @@
 import { expect, it } from "vitest";
+import { maxSlots } from "../sync/tables.ts";
 import { createApiKeyRequestSchema, maxApiTime } from "./keys.ts";
-import { apiPostSchema, apiTime, createPostRequestSchema } from "./v1.ts";
+import {
+  apiPostSchema,
+  apiTime,
+  createPostRequestSchema,
+  putPostingScheduleRequestSchema,
+} from "./v1.ts";
 
 const timeSchema = apiPostSchema.shape.createdAt;
 
@@ -43,4 +49,32 @@ it("takes no time that it could not say, and none before 1970", () => {
     }).success;
   expect(key(maxApiTime)).toBe(true);
   expect(key(maxApiTime + 1)).toBe(false);
+});
+
+it("counts the posting times of all days together", () => {
+  /** The first `count` minutes of a day. */
+  const times = (count: number) =>
+    Array.from(
+      { length: count },
+      (_, minute) =>
+        `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`,
+    );
+  const put = (monday: string[], tuesday: string[]) =>
+    putPostingScheduleRequestSchema.safeParse({
+      schedule: [
+        { day: "mon", times: monday },
+        { day: "tue", times: tuesday },
+      ],
+    });
+  expect(put(times(maxSlots - 1), times(1)).success).toBe(true);
+  // The workspace takes a time that a day has twice for one.
+  expect(put(times(maxSlots - 1), ["09:00", "09:00"]).success).toBe(true);
+
+  // Named as the list that all of them are in, and not as one day.
+  expect(put(times(maxSlots - 1), times(2)).error?.issues).toEqual([
+    expect.objectContaining({
+      path: ["schedule"],
+      message: `A queue has at most ${maxSlots} posting times`,
+    }),
+  ]);
 });

@@ -2,6 +2,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   type Environment,
+  MutationRejected,
   maxAltLength,
   maxImagesPerPart,
   maxParts,
@@ -9,6 +10,7 @@ import {
   maxSlots,
   maxWorldVideoBytes,
   memoryBytes,
+  mutators,
   requeues,
   type SandboxPost,
   sandboxFeedSchema,
@@ -1233,12 +1235,8 @@ it("sets the posting schedule: the times, the zone and the pause, and refuses wh
     }),
   ).toMatchObject({ field: "schedule" });
   await refuse({});
-  // None of those gets as far as the workspace. This one does: its zone
-  // is one, and each of its days has as many times as a day may have.
-  // Together they are more than a queue has, so the workspace pauses the
-  // queue, sets the zone, replaces times, and is refused by the mutator
-  // that adds the one too many.
-  const before = await scheduleOf(api);
+  // Each day has as many times as a day may have, and together they are
+  // more than a queue has.
   const minutes = Array.from(
     { length: maxSlots / 2 + 1 },
     (_, minute) =>
@@ -1246,13 +1244,33 @@ it("sets the posting schedule: the times, the zone and the pause, and refuses wh
   );
   expect(
     await refuse({
-      timeZone: "America/New_York",
       schedule: [
         { day: "mon", times: minutes },
         { day: "tue", times: minutes },
       ],
     }),
-  ).toMatchObject({ message: expect.stringContaining(`${maxSlots}`) });
+  ).toEqual({
+    error: "InvalidInputError",
+    message: `schedule: A queue has at most ${maxSlots} posting times`,
+    field: "schedule",
+  });
+  // None of those gets as far as the workspace. This one does, and the
+  // mutator refuses it, for the test: by then the workspace has paused the
+  // queue, set the zone and removed the time that it had.
+  const before = await scheduleOf(api);
+  const add = vi
+    .spyOn(mutators["slot.add"], "apply")
+    .mockImplementationOnce(() => {
+      throw new MutationRejected("too_many_slots", "No more posting times");
+    });
+  expect(
+    await refuse({
+      timeZone: "America/New_York",
+      schedule: [{ day: "mon", times: ["09:00"] }],
+    }),
+  ).toMatchObject({ message: "No more posting times" });
+  expect(add).toHaveBeenCalledTimes(1);
+  add.mockRestore();
   // A refusal changed nothing: not the zone, which was set first, not
   // the pause, which the workspace made for the change, not a time, and
   // not the time of the post in the queue.

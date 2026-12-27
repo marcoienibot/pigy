@@ -736,7 +736,15 @@ export const putPostingScheduleRequestSchema = named(
       .refine(
         (days) => new Set(days.map(({ day }) => day)).size === days.length,
         "A day is listed twice",
-      ),
+      )
+      .refine(
+        // A time that a day lists twice is one posting time.
+        (days) =>
+          days.reduce((sum, { times }) => sum + new Set(times).size, 0) <=
+          maxSlots,
+        `A queue has at most ${maxSlots} posting times`,
+      )
+      .describe(`At most ${maxSlots} posting times, all days together.`),
   }),
 );
 
