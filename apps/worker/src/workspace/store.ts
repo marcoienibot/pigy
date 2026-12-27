@@ -96,7 +96,14 @@ import {
   targetPartResults,
   workspaceRecord,
 } from "./schema.ts";
-import { deleteRow, findRows, readRow, readRows, writeRow } from "./synced.ts";
+import {
+  deleteRow,
+  findRows,
+  readRow,
+  readRows,
+  rowsById,
+  writeRow,
+} from "./synced.ts";
 
 /**
  * How many of the latest changes the change log covers. A client that has
@@ -3291,11 +3298,23 @@ export class WorkspaceStore {
       .from(changeLog)
       .where(gt(changeLog.seq, cursor))
       .all();
+    // Read a table's rows together, but put them into the patch in
+    // the order of the log. An ID is unique only within its table.
+    const ids = new Map<TableName, string[]>();
+    for (const { table, id } of changed) {
+      const group = ids.get(table);
+      if (group) group.push(id);
+      else ids.set(table, [id]);
+    }
+    const rows = new Map<TableName, Map<string, Row<TableName>>>();
+    for (const [table, group] of ids) {
+      rows.set(table, rowsById(this.db, table, group));
+    }
     return {
       from: cursor,
       to: seq,
       changes: changed.map(({ table, id }) => {
-        const row = readRow(this.db, table, id);
+        const row = rows.get(table)?.get(id);
         return row ? put(table, row) : { op: "delete", table, id };
       }),
     };

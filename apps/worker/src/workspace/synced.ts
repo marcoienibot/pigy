@@ -245,6 +245,16 @@ export function findRowsIn<Table extends TableName>(
   return rows;
 }
 
+/** The rows for a list of distinct IDs, leaving out those that no longer exist. */
+export function rowsById<Table extends TableName>(
+  db: Database,
+  table: Table,
+  ids: string[],
+): Map<string, Row<Table>> {
+  const rows = findRowsIn(db, table, "id", ids);
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
 /** The API's walk down the index can take the post with it. */
 export function selectPosts(db: Database) {
   return db.select(synced.post.columns).from(posts);

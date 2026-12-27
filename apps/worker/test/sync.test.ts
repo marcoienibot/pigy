@@ -419,6 +419,57 @@ it("sends a client that connects again only what it missed", async () => {
   expect(client.table("post").map(({ id }) => id)).toContain(untouched.postId);
 });
 
+it("reads a catch-up patch in batches and keeps changes in log order", async () => {
+  const { workspace, client } = await connected();
+  // Each table has more than 100 IDs. IDs need only be unique within
+  // a table, so the part and its post can have the same one.
+  const ids = Array.from({ length: 101 }, () => newId());
+  for (let i = 0; i < ids.length; i += syncLimits.mutationsPerMessage) {
+    const mutations = ids
+      .slice(i, i + syncLimits.mutationsPerMessage)
+      .map((id) =>
+        client.mutation("post.create", { id, partId: id, text: id }),
+      );
+    client.send({ type: "mutate", mutations });
+    await client.patch();
+  }
+  const gone = ids[50];
+  if (!gone) throw new Error("Missing post");
+  client.mutate("post.delete", { id: gone });
+  await client.patch();
+
+  const { patch, statements } = await runInDurableObject(
+    objectOf(workspace),
+    (_, state) => {
+      const store = new WorkspaceStore(state.storage);
+      using calls = vi.spyOn(state.storage.sql, "exec");
+      return {
+        patch: store.changesSince(0),
+        statements: calls.mock.calls.length,
+      };
+    },
+  );
+  // Each row appears once in its original place, even a row now gone.
+  expect(
+    patch.changes.map((change) => [
+      change.table,
+      change.op,
+      change.op === "put" ? change.row.id : change.id,
+    ]),
+  ).toEqual(
+    ids.flatMap((id) =>
+      ["post", "post_part"].map((table) => [
+        table,
+        id === gone ? "delete" : "put",
+        id,
+      ]),
+    ),
+  );
+  // A read for the workspace and log, then a few for each table.
+  expect(statements).toBeGreaterThan(0);
+  expect(statements).toBeLessThan(12);
+});
+
 it("tells a client that missed nothing that it is up to date", async () => {
   const { browser, workspace, client } = await connected();
   await createPost(client, "Hello");
