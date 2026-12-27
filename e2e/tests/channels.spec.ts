@@ -454,8 +454,13 @@ test("an address that the sandbox does not have is refused next to the field", a
     "Enter the server of the account.",
   );
 
-  // With the server of the sandbox the way is clear, and the refusal gone.
-  await server.fill(sandboxServer);
+  // With the server of the sandbox the way is clear, also when it is named
+  // by the handle of an account there. The form goes on saying that this
+  // is the only server: a sandbox asks none outside.
+  await server.fill(grace);
+  await expect(server).toHaveAccessibleDescription(
+    new RegExp(`${sandboxServer} is the simulated server of the sandbox`),
+  );
   await page.keyboard.press("Enter");
   await page.waitForURL(({ pathname }) => pathname.startsWith("/sim/network/"));
 });
@@ -528,13 +533,25 @@ test("a connection that is called off while it is being begun does not take the 
   await page.getByRole("button", { name: "Connect account" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Mastodon" }).click();
-  await dialog.getByLabel("Server").fill("mastodon.example.invalid");
+  // The account is named by its handle, and the form says which server it
+  // takes out of that before it asks there.
+  const server = dialog.getByLabel("Server");
+  await server.fill("@grace@mastodon.example.invalid");
+  await expect(server).toHaveAccessibleDescription(
+    /^pigy will ask the server mastodon\.example\.invalid\. /,
+  );
   await dialog.getByRole("button", { name: "Continue to Mastodon" }).click();
-  // The request is on its way, and the form says so.
+  // The request is on its way, and the form says so. What it says of the
+  // server stays true until the answer: the field cannot be changed.
   await expect(
     dialog.getByRole("button", { name: "Connecting…" }),
   ).toBeDisabled();
+  await expect(server).not.toBeEditable();
   await expect.poll(() => held).toHaveLength(1);
+  expect(held[0]?.request().postDataJSON()).toEqual({
+    network: "mastodon",
+    identifier: "mastodon.example.invalid",
+  });
 
   // The person thinks better of it, and goes on to the sandbox.
   await dialog.getByRole("button", { name: "Cancel" }).click();

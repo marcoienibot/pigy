@@ -33,6 +33,14 @@ type NetworkInfo = {
       hint: string;
       /** What to enter for the account of `channel`, to connect it again. */
       of(channel: Row<"channel">): string;
+      /**
+       * The host of the server that is in what a person typed, where they
+       * can name their account in place of it: the form says which one that
+       * is and sends it. Null for everything else, which is sent as it is typed,
+       * for the server of pigy to judge. Left out for a network that asks
+       * for no server.
+       */
+      serverIn?(typed: string): string | null;
     };
     /**
      * What a person should know before they connect, said in the form:
@@ -74,6 +82,35 @@ type NetworkInfo = {
   cannotGiveBack?: { endsWithin: string };
 };
 
+/**
+ * The host of the server in the handle of a Mastodon account,
+ * "@name@server" or "name@server", or in the address of its profile there,
+ * "https://server/@name", the forms in which people know and copy their
+ * account. Null for what is not exactly one of them. A handle can have
+ * another domain than the server of its account, which only the person
+ * knows. This only takes the host out: whether that is one to send a
+ * request to is for `parseInstanceDomain` of `@pigy/providers` to say.
+ */
+export function mastodonServerIn(typed: string): string | null {
+  const text = typed.trim();
+  const [, server] =
+    /^@?[\w.-]+@([^@/]+)$/.exec(text) ??
+    /^https:\/\/([^@/]+)\/@[\w.-]+$/i.exec(text) ??
+    [];
+  // A name with a dot in it and nothing else: no port, no query, and not
+  // the first letters of a server that is still being typed.
+  if (!server || !/^[^\s\\?#:[\]%.]+(\.[^\s\\?#:[\]%.]+)+$/.test(server)) {
+    return null;
+  }
+  // As it is asked, and not as it is written: a letter that only looks
+  // like another one shows in Punycode.
+  try {
+    return new URL(`https://${server}`).hostname;
+  } catch {
+    return null;
+  }
+}
+
 export const networkInfo: Record<Network, NetworkInfo> = {
   mastodon: {
     label: "Mastodon",
@@ -82,9 +119,10 @@ export const networkInfo: Record<Network, NetworkInfo> = {
       identifier: {
         label: "Server",
         placeholder: "mastodon.social",
-        hint: "The address of the server that the account is on, such as mastodon.social.",
+        hint: "The server that the account is on, such as mastodon.social, or the full handle of the account.",
         // A handle is "@name@server".
         of: ({ handle }) => handle.slice(handle.lastIndexOf("@") + 1),
+        serverIn: mastodonServerIn,
       },
       revoke: "Preferences → Account → Authorized apps",
     },

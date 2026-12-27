@@ -653,6 +653,11 @@ function ConnectForm({
   const [identifier, setIdentifier] = useState(
     again && asked ? asked.of(again) : (simulated?.value ?? ""),
   );
+  // The server of an account that is named in place of one. The form says
+  // which it is before anything is sent, and the field keeps what was
+  // typed. In a sandbox it goes on saying which server there is: none
+  // other is asked.
+  const server = asked?.serverIn?.(identifier) ?? null;
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   // From the click until the browser has left for the network.
   const [busy, setBusy] = useState(false);
@@ -687,7 +692,7 @@ function ConnectForm({
     try {
       const url = await beginConnect(
         workspace.id,
-        { network, ...(asked && { identifier: typed }) },
+        { network, ...(asked && { identifier: server ?? typed }) },
         signal,
       );
       // Called off while the answer was on its way, which came anyway.
@@ -743,17 +748,31 @@ function ConnectForm({
             placeholder={asked.placeholder}
             maxLength={maxConnectIdentifierLength}
             value={identifier}
+            // What the form says is what it has sent.
+            readOnly={busy}
             aria-invalid={refusal?.atField || undefined}
             aria-describedby={`${id}-hint${refusal?.atField ? ` ${id}-error` : ""}`}
             onChange={(event) => setIdentifier(event.target.value)}
           />
           {refusal?.atField && (
-            <p id={`${id}-error`} role="alert" className="text-destructive">
+            <p
+              id={`${id}-error`}
+              role="alert"
+              className="text-destructive wrap-anywhere"
+            >
               {refusal.message}
             </p>
           )}
-          <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-            {simulated ? simulated.hint : asked.hint}
+          <p
+            id={`${id}-hint`}
+            aria-live="polite"
+            className="text-xs text-muted-foreground wrap-anywhere"
+          >
+            {simulated
+              ? simulated.hint
+              : server !== null
+                ? `pigy will ask the server ${server}. If the server of the account has another address, enter that.`
+                : asked.hint}
           </p>
         </div>
       )}
@@ -761,7 +780,7 @@ function ConnectForm({
       {refusal && !refusal.atField && (
         <p
           role="alert"
-          className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive"
+          className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 wrap-anywhere text-destructive"
         >
           {refusal.message}
         </p>

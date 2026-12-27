@@ -31,8 +31,9 @@ export const connectRequestSchema = z.strictObject({
   network: networkSchema,
   /**
    * What the person typed to say where their account lives, on the networks
-   * that ask: the domain of the instance on Mastodon, the handle on
-   * Bluesky. Left out on the others. A sandbox has what
+   * that ask: the domain of the instance on Mastodon, which the form of the
+   * app takes out of a full handle, and the handle on Bluesky. Left out on
+   * the others. A sandbox has what
    * `sandboxIdentifiers` says.
    */
   identifier: z.string().max(maxConnectIdentifierLength).optional(),
