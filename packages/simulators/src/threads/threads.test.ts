@@ -960,6 +960,10 @@ describe("images and videos", () => {
     ["a trailing movie header", videoFile()],
     ["a picture edit list", videoFile({ moovFirst: true, editList: "video" })],
     ["a sound edit list", videoFile({ moovFirst: true, editList: "audio" })],
+    [
+      "MP3 in an mp4a entry",
+      videoFile({ moovFirst: true, sound: { objectType: 0x6b } }),
+    ],
   ] as const)("refuses a video with %s", async (_, bytes) => {
     const url = "https://pigy.example/movie";
     const sim = withWeb({ [url]: bytes });

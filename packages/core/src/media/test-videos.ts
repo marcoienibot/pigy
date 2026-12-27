@@ -59,6 +59,27 @@ export const fullBox = (
   ...parts: Uint8Array[]
 ) => box(type, be(version, 1), be(flags, 3), ...parts);
 
+export type SoundOptions = {
+  /**
+   * The object type of the `esds` box: 0x40 for AAC, 0x6b for MP3. Null
+   * for a box without a descriptor in it.
+   */
+  objectType?: number | null;
+  /** How many bytes each length in the `esds` box takes. */
+  lengthBytes?: 1 | 2 | 3 | 4;
+  /**
+   * Whether the descriptor of the stream has all of its optional fields:
+   * another stream, an address of three bytes and a clock.
+   */
+  optionalFields?: boolean;
+  /**
+   * The version of the entry. QuickTime's 1 and 2 have more fields, and
+   * put the `esds` box into a `wave` box. "iso" is the version 1 of
+   * ISO/IEC 14496-12, which has neither.
+   */
+  version?: 0 | 1 | 2 | "iso";
+};
+
 export type VideoFileOptions = {
   /** The major brand: "isom" for MP4, "qt  " for QuickTime. */
   brand?: string;
@@ -75,6 +96,8 @@ export type VideoFileOptions = {
   videoFormat?: string;
   /** The format of the sound's, or null for a video without sound. */
   audioFormat?: string | null;
+  /** What the description of the sound says besides its format. */
+  sound?: SoundOptions;
   /** How the track header turns the picture, in degrees. */
   rotation?: 0 | 90 | 180 | 270;
   /** Where the movie header is: after the media data, as phones write it. */
@@ -140,6 +163,7 @@ function trackBox({
   id,
   handler,
   entry,
+  entryTable = 0,
   samples,
   timescale,
   delta,
@@ -153,6 +177,8 @@ function trackBox({
   id: number;
   handler: string;
   entry: Uint8Array;
+  /** The version of the box that `entry` is in. */
+  entryTable?: number;
   samples: Samples;
   timescale: number;
   delta: number;
@@ -215,7 +241,7 @@ function trackBox({
   );
   const stbl = box(
     "stbl",
-    fullBox("stsd", 0, 0, be(1, 4), entry),
+    fullBox("stsd", entryTable, 0, be(1, 4), entry),
     fullBox("stts", 0, 0, be(1, 4), be(count, 4), be(delta, 4)),
     fullBox("stsc", 0, 0, be(1, 4), be(1, 4), be(1, 4), be(1, 4)),
     fullBox(
@@ -271,17 +297,63 @@ export function visualEntry(format: string, width: number, height: number) {
 }
 
 /** An audio sample entry of `format`: stereo, 48 kHz. */
-export function audioEntry(format: string) {
+export function audioEntry(format: string, sound: SoundOptions = {}) {
+  const {
+    objectType = 0x40,
+    lengthBytes = 1,
+    optionalFields = false,
+    version = 0,
+  } = sound;
+  // The length of a descriptor has seven bits in each byte, and the first
+  // bit of all but the last says that another follows.
+  const descriptor = (tag: number, ...parts: Uint8Array[]) => {
+    const body = concat(...parts);
+    const length = Array.from({ length: lengthBytes }, (_, index) => {
+      const after = lengthBytes - 1 - index;
+      return ((body.length >> (7 * after)) & 0x7f) | (after > 0 ? 0x80 : 0);
+    });
+    return concat(be(tag, 1), Uint8Array.from(length), body);
+  };
+  const esds = fullBox(
+    "esds",
+    0,
+    0,
+    objectType === null
+      ? be(0, 4)
+      : descriptor(
+          3,
+          be(2, 2),
+          ...(optionalFields
+            ? [be(0xe0, 1), be(1, 2), be(3, 1), utf8("a.b"), be(9, 2)]
+            : [be(0, 1)]),
+          descriptor(
+            4,
+            be(objectType, 1),
+            be(0x15, 1),
+            be(0, 3),
+            be(128_000, 4),
+            be(128_000, 4),
+            // AAC LC, 48 kHz, stereo. MP3 has no configuration.
+            ...(objectType === 0x40 ? [descriptor(5, be(0x1190, 2))] : []),
+          ),
+          descriptor(6, be(2, 1)),
+        ),
+  );
+  const quickTime = version === 1 || version === 2;
   return box(
     format,
     be(0, 6),
     be(1, 2),
-    be(0, 8),
+    be(version === "iso" ? 1 : version, 2),
+    be(0, 6),
     be(2, 2),
     be(16, 2),
     be(0, 4),
     be(48000 * 0x10000, 4),
-    fullBox("esds", 0, 0, be(0, 4)),
+    be(0, version === 1 ? 16 : version === 2 ? 36 : 0),
+    quickTime
+      ? box("wave", box("frma", fourCc(format)), box(format, be(0, 4)), esds)
+      : esds,
   );
 }
 
@@ -300,6 +372,7 @@ export function videoFile(options: VideoFileOptions = {}): Uint8Array {
     frameBytes = 64,
     videoFormat = "avc1",
     audioFormat = "mp4a",
+    sound = {},
     rotation = 0,
     moovFirst = false,
     editList,
@@ -406,7 +479,8 @@ export function videoFile(options: VideoFileOptions = {}): Uint8Array {
         trackBox({
           id: 2,
           handler: "soun",
-          entry: audioEntry(audioFormat),
+          entry: audioEntry(audioFormat, sound),
+          entryTable: sound.version === "iso" ? 1 : 0,
           samples: placedAudio,
           timescale: 48000,
           delta: Math.round((48000 * frames) / frameRate / audioSamples.length),

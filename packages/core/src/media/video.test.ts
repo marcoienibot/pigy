@@ -10,6 +10,7 @@ import {
   fullBox,
   inPieces,
   largeBox,
+  type SoundOptions,
   soundFill,
   utf8,
   videoFile,
@@ -155,6 +156,93 @@ describe("what a video is", () => {
     expect(facts.audioCodec).toBeNull();
   });
 
+  test.each([
+    [0x40, "aac"],
+    [0x66, "aac"],
+    [0x67, "aac"],
+    [0x68, "aac"],
+    [0x69, "mp3"],
+    [0x6b, "mp3"],
+    [0xa5, "ac3"],
+    [0xa6, "eac3"],
+    [0xad, "opus"],
+    // Forbidden, and not specified: they say nothing.
+    [0x00, "aac"],
+    [0xff, "aac"],
+  ])("mp4a sound of the object type %i is %s", async (objectType, codec) => {
+    const { facts } = await scan(videoFile({ sound: { objectType } }));
+    expect(facts.audioCodec).toBe(codec);
+  });
+
+  // MP3 in each, because AAC is what a scan says that finds no object type.
+  test.each<[string, SoundOptions]>([
+    ["isom", { lengthBytes: 1 }],
+    ["isom", { lengthBytes: 4 }],
+    ["isom", { optionalFields: true }],
+    ["qt  ", { version: 1 }],
+    ["qt  ", { version: 2 }],
+    ["isom", { version: 1 }],
+    ["isom", { version: "iso" }],
+  ])("the object type is found in %s with %j", async (brand, options) => {
+    const sound = { ...options, objectType: 0x6b };
+    const { facts } = await scan(videoFile({ brand, sound }));
+    expect(facts.audioCodec).toBe("mp3");
+  });
+
+  /** MP3 with `count` empty boxes ahead of the `esds` box. */
+  const crowded = (count: number, wave: boolean) =>
+    replaceInTrack(
+      videoFile({ sound: { objectType: 0x6b } }),
+      `${table}/stsd`,
+      (entries) => {
+        const at = indexOf(entries, utf8("esds")) - 4;
+        const boxes = concat(
+          ...Array.from({ length: count }, () => box("free")),
+          entries.subarray(at),
+        );
+        return fullBox(
+          "stsd",
+          0,
+          0,
+          be(1, 4),
+          box(
+            "mp4a",
+            entries.subarray(24, at),
+            wave ? box("wave", boxes) : boxes,
+          ),
+        );
+      },
+      2,
+    );
+
+  test.each([false, true])(
+    "the object type is found behind thousands of boxes, each counted once, in wave: %s",
+    async (wave) => {
+      const { facts } = await scan(crowded(6000, wave));
+      expect(facts.audioCodec).toBe("mp3");
+    },
+  );
+
+  test.each([false, true])(
+    "more boxes in the sound entry than a header may have are refused and not taken for AAC, in wave: %s",
+    async (wave) => {
+      const error = await refusal(crowded(10_000, wave));
+      expect(error.message).toContain("more boxes than a video has");
+    },
+  );
+
+  test("mp4a sound whose object type cannot be read is taken for AAC", async () => {
+    const empty = videoFile({ sound: { objectType: null } });
+    expect((await scan(empty)).facts.audioCodec).toBe("aac");
+    // The descriptor of the stream, the second byte of what is in the
+    // box: longer than the box, and with a length that does not end.
+    for (const length of [be(0x7f, 1), be(0xffffffff, 4)]) {
+      const file = videoFile({ sound: { objectType: 0x6b } });
+      file.set(length, indexOf(file, utf8("esds")) + 9);
+      expect((await scan(file)).facts.audioCodec).toBe("aac");
+    }
+  });
+
   test("lengths of 64 bits, as a file of more than 4 GiB has them", async () => {
     const { facts } = await scan(videoFile({ largeSizes: true }));
     expect(facts.duration).toBe(1000);
@@ -218,6 +306,15 @@ describe("what is not taken", () => {
   test("sound coded in a way that pigy does not know", async () => {
     expect((await refusal(videoFile({ audioFormat: "samr" }))).code).toBe(
       "unsupported",
+    );
+  });
+
+  test("mp4a sound of an object type that pigy does not know", async () => {
+    // DTS.
+    const error = await refusal(videoFile({ sound: { objectType: 0xa9 } }));
+    expect(error.code).toBe("unsupported");
+    expect(error.message).toContain(
+      'its sound is coded in a way that pigy does not know, "mp4a.a9"',
     );
   });
 

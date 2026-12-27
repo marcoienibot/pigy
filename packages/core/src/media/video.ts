@@ -143,9 +143,7 @@ export const codecNames: Record<VideoCodec | AudioCodec, string> = {
 };
 
 // The formats of a sample description, as ISO/IEC 14496-15 and the
-// registrations of the MP4 registration authority name them. `mp4a` is
-// AAC as nearly every file has it: MP3 in MP4 is `mp4a` too, with an
-// object type that is not read here, and is said as AAC.
+// registrations of the MP4 registration authority name them.
 const videoFormats: Record<string, VideoCodec> = {
   avc1: "h264",
   avc3: "h264",
@@ -155,8 +153,26 @@ const videoFormats: Record<string, VideoCodec> = {
   vp09: "vp9",
 };
 
+// `mp4a` is a family. Its `esds` box has the object type, which is said
+// here as the codecs parameter of RFC 6381 says it: AAC, of MPEG-4 and
+// the three profiles of MPEG-2, MP3, of MPEG-2 and of MPEG-1, or AC-3 and
+// E-AC-3, which mostly have entries of their own, as Opus has. By itself,
+// for an entry whose `esds` cannot be read, it is AAC, as in nearly every
+// file, and so it is where the type is 0, which is forbidden, or 0xff,
+// which stands for none: FFmpeg reads both as AAC.
 const audioFormats: Record<string, AudioCodec> = {
   mp4a: "aac",
+  "mp4a.00": "aac",
+  "mp4a.ff": "aac",
+  "mp4a.40": "aac",
+  "mp4a.66": "aac",
+  "mp4a.67": "aac",
+  "mp4a.68": "aac",
+  "mp4a.69": "mp3",
+  "mp4a.6b": "mp3",
+  "mp4a.a5": "ac3",
+  "mp4a.a6": "eac3",
+  "mp4a.ad": "opus",
   ".mp3": "mp3",
   Opus: "opus",
   "ac-3": "ac3",
@@ -452,6 +468,8 @@ type Track = {
   /** The format of the first sample description, and how many there are. */
   format: string;
   descriptions: number;
+  /** The version of the box that the sample descriptions are in. */
+  descriptionVersion: number;
   entry?: Box;
   /** The size of the picture as the sample description says it. */
   codedWidth: number;
@@ -497,6 +515,7 @@ function readTrack(
     duration: 0,
     format: "",
     descriptions: 0,
+    descriptionVersion: 0,
     codedWidth: 0,
     codedHeight: 0,
     sampleCount: 0,
@@ -703,6 +722,7 @@ function readTable(
       case "stsd": {
         if (track.entry) throw duplicateTable();
         if (length < 16) throw damaged("a sample description is too short");
+        track.descriptionVersion = bytes[at] ?? 0;
         track.descriptions = u32(bytes, at + 4);
         if (!track.descriptions) throw damaged("a track describes no samples");
         const entry = boxAt(bytes, at + 8, box.body + 8, box.end, false);
@@ -773,6 +793,108 @@ function readTable(
       throw unsupported("it has more chunks than pigy reads");
     }
   }
+}
+
+/**
+ * What is in the descriptor that `bytes` begins with, if that is one of
+ * `tag` and ends within them. ISO/IEC 14496-1 writes its length in one to
+ * four bytes, seven bits in each: the first bit says that another follows.
+ */
+function descriptor(bytes: Uint8Array, tag: number): Uint8Array | null {
+  if (bytes[0] !== tag) return null;
+  let length = 0;
+  for (let at = 1; at <= 4; at++) {
+    const byte = bytes[at];
+    if (byte === undefined) return null;
+    length = length * 128 + (byte & 0x7f);
+    if (byte < 0x80) {
+      const end = at + 1 + length;
+      return end <= bytes.length ? bytes.subarray(at + 1, end) : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * The object type of the sound that an `esds` box describes, or null if
+ * it cannot be read. `bytes` are the contents of the box: a version and
+ * flags, and a descriptor of the stream with one of its decoder in it.
+ */
+function objectTypeOf(bytes: Uint8Array): number | null {
+  const stream = descriptor(bytes.subarray(4), 3);
+  if (!stream) return null;
+  // Two bytes of an ID and one of flags, for fields that can follow: the
+  // stream that this one depends on, an address, and a clock.
+  const flags = stream[2] ?? 0;
+  let at = 3;
+  if (flags & 0x80) at += 2;
+  if (flags & 0x40) at += 1 + (stream[at] ?? 0);
+  if (flags & 0x20) at += 2;
+  return descriptor(stream.subarray(at), 4)?.[0] ?? null;
+}
+
+/**
+ * The `esds` box among the boxes from `from` up to `to`, which follow the
+ * fields of an `mp4a` entry, or in a `wave` box there. A box that does not
+ * fit ends the search and refuses nothing: QuickTime can close the list
+ * with four zeros, and a player needs none of it to find the samples. Too
+ * many boxes refuse the file here as anywhere.
+ */
+function findSoundBox(
+  bytes: Uint8Array,
+  base: number,
+  from: number,
+  to: number,
+  counter: MovieCounts,
+): Box | undefined {
+  try {
+    for (const box of childrenOf(bytes, base, from, to, counter)) {
+      if (box.type === "esds") return box;
+      if (box.type !== "wave") continue;
+      for (const inner of childrenOf(bytes, base, box.body, box.end, counter)) {
+        if (inner.type === "esds") return inner;
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof VideoRefused) || counter.boxes > maxMovieBoxes) {
+      throw error;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * How the sound of `track` is coded, as a key of `audioFormats`. The
+ * `esds` of an `mp4a` entry is one of the boxes after the fields of the
+ * entry, or in the `wave` box there, where QuickTime puts it.
+ */
+function soundFormat(
+  bytes: Uint8Array,
+  base: number,
+  track: Track,
+  type: VideoType,
+  counter: MovieCounts,
+): string {
+  const { entry, format } = track;
+  if (!entry || format !== "mp4a") return format;
+  // Versions 1 and 2 of QuickTime's entry have more fields. ISO/IEC
+  // 14496-12 has a version 1 of its own, without more, which only a table
+  // of descriptions of version 1 can hold.
+  const version = u16(bytes, entry.body - base + 8);
+  const iso = track.descriptionVersion === 1 && type === "video/mp4";
+  const fields = iso || version === 0 ? 28 : version === 1 ? 44 : 64;
+  const esds = findSoundBox(
+    bytes,
+    base,
+    entry.body + fields,
+    entry.end,
+    counter,
+  );
+  const objectType =
+    esds && objectTypeOf(bytes.subarray(esds.body - base, esds.end - base));
+  return objectType == null
+    ? format
+    : `${format}.${objectType.toString(16).padStart(2, "0")}`;
 }
 
 /** The bits per channel where the name of the format itself says. */
@@ -1075,10 +1197,11 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
       `its picture is coded in a way that pigy does not know, "${printable(video.format)}". pigy takes H.264, HEVC, AV1 and VP9`,
     );
   }
-  const audioCodec = audio ? audioFormats[audio.format] : null;
+  const sound = audio && soundFormat(header, base, audio, type, counter);
+  const audioCodec = sound === undefined ? null : audioFormats[sound];
   if (audioCodec === undefined) {
     throw unsupported(
-      `its sound is coded in a way that pigy does not know, "${printable(audio?.format ?? "")}"`,
+      `its sound is coded in a way that pigy does not know, "${printable(sound ?? "")}"`,
     );
   }
   for (const track of [video, audio]) {

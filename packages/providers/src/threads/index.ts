@@ -2,6 +2,7 @@ import {
   type Clock,
   type ContentImage,
   type ContentVideo,
+  codecNames,
   type Fetch,
   type Limits,
   scanVideo,
@@ -379,9 +380,9 @@ const shaped = (
 
 /**
  * Meta requires the movie header before the media and no edit lists.
- * The layout is not in the media row. Read the clean copy in the same
- * bounded windows as at intake. Moving boxes or dropping edits here
- * could change what the person sees or hears.
+ * The layout is not in the media row, whose codec may be out of date.
+ * Read the clean copy in the same bounded windows as at intake. Moving
+ * boxes or dropping edits here could change what the person sees or hears.
  */
 async function checkVideo(media: MediaSource, video: ContentVideo) {
   let scan: VideoScan;
@@ -427,6 +428,14 @@ async function checkVideo(media: MediaSource, video: ContentVideo) {
     throw new ProviderError(
       "fail",
       `${problem} For Threads, export the video with fast start (the movie header at the front) and no edit lists, then attach the new file.`,
+    );
+  }
+  // The media row can be from before pigy told MP3 from AAC.
+  const { audioCodec } = scan.facts;
+  if (audioCodec !== null && audioCodec !== "aac") {
+    throw new ProviderError(
+      "fail",
+      `The sound of this video is in ${codecNames[audioCodec]}. For Threads, export the video with AAC sound, then attach the new file.`,
     );
   }
 }

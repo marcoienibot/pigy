@@ -1353,6 +1353,7 @@ describe("videos", () => {
     { brand: "qt  " },
     { videoFormat: "hvc1" },
     { audioFormat: "mp3 " },
+    { sound: { objectType: 0x6b } },
   ])("fails processing of an unsupported file %j", async (fields) => {
     const { send, finalize, status, post } = await uploading(
       videoFile({ frames: 90, frameBytes: 1600, ...fields }),

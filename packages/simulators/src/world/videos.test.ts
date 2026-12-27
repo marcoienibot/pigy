@@ -42,6 +42,25 @@ describe("videoInfo", () => {
     });
   });
 
+  it("tells MP3 from AAC in an mp4a entry, also where QuickTime describes it", () => {
+    const formatOf = (options: Parameters<typeof videoFile>[0]) =>
+      videoInfo(videoFile(options))?.audioFormat;
+    for (const objectType of [0x67, 0x00, 0xff]) {
+      expect(formatOf({ sound: { objectType } })).toBe("mp4a");
+    }
+    for (const sound of [
+      { version: 0, lengthBytes: 4 },
+      { optionalFields: true },
+      { version: 1 },
+      { version: 2 },
+      { version: "iso" },
+    ] as const) {
+      expect(formatOf({ sound: { ...sound, objectType: 0x6b } })).toBe(
+        "mp4a.6b",
+      );
+    }
+  });
+
   it("takes nothing that is no video, and nothing whose boxes do not fit", async () => {
     expect(videoInfo(await pngFile(4, 4))).toBeNull();
     expect(videoInfo(new TextEncoder().encode("<html>"))).toBeNull();

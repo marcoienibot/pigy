@@ -1247,7 +1247,13 @@ describe("images and videos", () => {
     const test = await withImages();
     test.bytesOf.set("movie", bytes);
     const { facts } = await scanVideo(memoryBytes(bytes));
-    const video = { id: "movie", alt: "Waves", ...facts };
+    // A row from before pigy told MP3 from AAC says AAC of both.
+    const video = {
+      id: "movie",
+      alt: "Waves",
+      ...facts,
+      audioCodec: "aac" as const,
+    };
     const parts: PostContent["parts"] = [
       ...(reply ? [{ text: "First" }] : []),
       { text: "Images", video },
@@ -1295,6 +1301,11 @@ describe("images and videos", () => {
       "an edit on the sound",
       videoFile({ moovFirst: true, editList: "audio" }),
       "edit list",
+    ],
+    [
+      "MP3, whatever the media row says,",
+      videoFile({ moovFirst: true, sound: { objectType: 0x6b } }),
+      "is in MP3. For Threads, export the video with AAC sound",
     ],
   ] as const)(
     "refuses %s before handing a link to Threads",
