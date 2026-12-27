@@ -1,10 +1,17 @@
 import { readFileSync } from "node:fs";
 import {
+  channelChoice,
   connectionOf,
+  connectSimulated,
+  deliveryTo,
   draftRow,
   draftRows,
+  editor,
   expectSync,
+  grace,
   openScreen,
+  publishPanel,
+  sentPost,
   serviceWorkerAnswersFor,
   writeDraft,
 } from "../app.ts";
@@ -73,6 +80,39 @@ test("the app starts without a connection, takes a new draft and syncs it when t
   await expectSync(page, "Synced");
   const other = await otherDevice();
   await expect(draftRow(other, "Written without a connection")).toBeVisible();
+});
+
+test("the app says soon that the connection is gone, in every tab, and that a post waits for it", async ({
+  ownPage: page,
+  context,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("Written in a tunnel");
+  await channelChoice(page, grace).click();
+  // A tab beside it that nobody does anything in, and that has no socket
+  // of its own.
+  const other = await context.newPage();
+  await other.goto("/");
+  await expectSync(other, "Synced");
+  await expectSync(page, "Synced");
+
+  await context.setOffline(true);
+  // Nothing is sent, so only the browser can have told the app: a quiet
+  // socket is asked every half a minute, far longer than this waits.
+  await expectSync(page, "Offline");
+  await expectSync(other, "Offline");
+
+  await publishPanel(page).getByRole("button", { name: "Publish now" }).click();
+  await openScreen(page, "Sent");
+  const delivery = deliveryTo(sentPost(page, "Written in a tunnel"), grace);
+  await expect(delivery).toContainText("Waits for a connection");
+
+  await context.setOffline(false);
+  await expect(delivery).toContainText("Sent");
+  await expect(delivery).not.toContainText("Waits");
 });
 
 test("a screen that is opened by its address works without a connection", async ({

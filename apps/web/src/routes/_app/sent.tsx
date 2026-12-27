@@ -49,12 +49,13 @@ import {
   type StatName,
   type StatusWords,
   selectSent,
+  serverHas,
   targetExplanation,
   targetStatusWords,
 } from "@/lib/sent";
 import { timeAgo, useNow, whenAgo } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { useMutate, useSynced, useSyncState } from "@/sync/react";
+import { useConfirmed, useMutate, useSynced, useSyncState } from "@/sync/react";
 
 type SentSearch = {
   /** The ID of a post to bring into view, such as one just published. */
@@ -338,6 +339,20 @@ function SentItem({
 const linkStyle =
   "inline-flex items-center gap-1 font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:underline";
 
+/** What the status of a delivery means, where its word does not say it. */
+function Explanation({ target }: { target: SentTarget }) {
+  const { connection, outdated } = useSyncState();
+  const confirmed = useConfirmed((tables) => serverHas(target, tables));
+  // A window that is too old for the server waits for a reload, as its
+  // sync indicator says, and not for a connection.
+  const offline = connection === "offline" && !outdated;
+  const words = targetExplanation(
+    target,
+    confirmed ? null : offline ? "offline" : "sending",
+  );
+  return words && <p className="text-xs text-muted-foreground">{words}</p>;
+}
+
 function TargetRow({
   target,
   sandbox,
@@ -351,7 +366,6 @@ function TargetRow({
   const { channel, status, error, published, reconnect } = target;
   const handle = channel?.handle ?? "A disconnected account";
   const network = channel && networkInfo[channel.network].label;
-  const explanation = targetExplanation(target);
 
   return (
     <li
@@ -395,9 +409,8 @@ function TargetRow({
             {error}
           </p>
         )}
-        {explanation && (
-          <p className="text-xs text-muted-foreground">{explanation}</p>
-        )}
+        {/* Most of a long list is sent, and has nothing to follow. */}
+        {status !== "sent" && <Explanation target={target} />}
         {status === "uncertain" && channel && (
           <p className="text-xs">
             <AccountLink channel={channel} sandbox={sandbox} />

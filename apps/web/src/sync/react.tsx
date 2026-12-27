@@ -84,6 +84,17 @@ export function useSyncState(): SyncState {
 }
 
 /**
+ * Whether `holds` is true of the synced tables as the server has them, as
+ * far as this device has heard: without the changes that are not confirmed.
+ */
+export function useConfirmed(holds: (tables: Tables) => boolean): boolean {
+  const store = useStore();
+  return useSyncExternalStore(store.subscribe, () =>
+    holds(store.getConfirmed()),
+  );
+}
+
+/**
  * Whether the copy has ever been given what the server has. It has not on
  * a device that has not reached the server since the person signed in on
  * it, or since a new version of the app emptied the copy to fill it again

@@ -1,3 +1,4 @@
+import type { Row } from "@pigy/core";
 import { describe, expect, it } from "vitest";
 import {
   channel,
@@ -16,6 +17,7 @@ import {
   postTimeWord,
   publishedPosts,
   selectSent,
+  serverHas,
   statsOf,
   targetExplanation,
 } from "@/lib/sent";
@@ -366,6 +368,48 @@ describe("targetExplanation", () => {
     expect(unknownTo(channel(), "pigy lost track.")).toBe(
       "If the post is there, do not try again, or it is posted twice.",
     );
+  });
+});
+
+describe("a delivery that waits", () => {
+  const published = post({ status: "sending" });
+  const row = target(published.id, ada.id, { status: "queued", queuedAt: 1 });
+  const [item] = selectSent(
+    tablesOf({
+      post: [published],
+      post_part: [part(published.id)],
+      channel: [ada],
+      post_target: [row],
+    }),
+  );
+  const waiting = item?.targets[0];
+  if (!waiting) throw new Error("The post has a delivery");
+
+  it("waits its turn only once the server knows of it, and for a connection while there is none", () => {
+    expect(targetExplanation(waiting, null)).toContain("Waits its turn");
+    expect(targetExplanation(waiting, "offline")).toContain(
+      "Waits for a connection",
+    );
+    // The connection can have broken after the request arrived.
+    expect(targetExplanation(waiting, "offline")).toContain(
+      "if it has not already",
+    );
+    // On its way to the server: a moment, in which neither is known to be
+    // so.
+    expect(targetExplanation(waiting, "sending")).toBeNull();
+  });
+
+  it("is known to the server only as the server's own rows have it", () => {
+    const has = (...rows: Row<"post_target">[]) =>
+      serverHas(waiting, tablesOf({ post_target: rows }));
+
+    expect(has(row)).toBe(true);
+    // Published or scheduled here, and tried again here: the server has the
+    // draft, and the failure.
+    expect(has({ ...row, status: "pending" })).toBe(false);
+    expect(has({ ...row, status: "error" })).toBe(false);
+    // The post itself has not left the device.
+    expect(has()).toBe(false);
   });
 });
 

@@ -323,6 +323,23 @@ export const targetStatusWords: Record<TargetStatus, StatusWords> = {
 };
 
 /**
+ * How a request of this device for a delivery stands, until the server has
+ * confirmed that it has it: `sending` while it is on its way there, and
+ * `offline` while there is no connection for it to go out on. Null for a
+ * delivery that the server knows of.
+ */
+export type Unconfirmed = "sending" | "offline" | null;
+
+/**
+ * Whether the server has the delivery `target` as the screen shows it, by
+ * the rows that the server is known to have: `confirmed`. Not where a change
+ * that waits on this device has asked for it, whichever change that is.
+ */
+export function serverHas(target: SentTarget, confirmed: Tables): boolean {
+  return confirmed.post_target.get(target.id)?.status === target.status;
+}
+
+/**
  * What a status of a delivery means, said under the target where the
  * status alone does not say it: PLAN.md section 5.
  *
@@ -331,9 +348,18 @@ export const targetStatusWords: Record<TargetStatus, StatusWords> = {
  * first: every such reason does. What is said under it is then only what
  * the reason does not say, and not the same again in other words.
  */
-export function targetExplanation(target: SentTarget): string | null {
+export function targetExplanation(
+  target: SentTarget,
+  unconfirmed: Unconfirmed = null,
+): string | null {
   switch (target.status) {
     case "queued":
+      // Not in a line behind other posts before the server has it.
+      if (unconfirmed === "sending") return null;
+      // It may have reached the server all the same, whose answer was lost.
+      if (unconfirmed === "offline") {
+        return "Waits for a connection. The post goes out when this device is back online, if it has not already.";
+      }
       return "Waits its turn: posts to one account go out one after the other.";
     case "uncertain": {
       // The network of a channel where pigy can neither look for a post

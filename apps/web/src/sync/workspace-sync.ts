@@ -363,6 +363,9 @@ async function open(
   // where the socket may be. The timers of such a tab hardly run: left to
   // them, it would connect again a minute later.
   const online = () => connection.wake();
+  // The same goes for a connection that is lost: a socket that is quiet
+  // says nothing of it before its next ping.
+  const offline = () => connection.probe();
   // A tab that comes to the front has slept, and the tab with the socket
   // may be asleep still: whichever one that is, it is asked to look.
   const visible = () => {
@@ -376,12 +379,14 @@ async function open(
   };
   const disconnect = () => {
     window.removeEventListener("online", online);
+    window.removeEventListener("offline", offline);
     waiting.abort();
     // The store says why, where this tab held the socket: the indicator
     // must not go on saying that the copy follows the server.
     connection.stop("signed-out");
   };
   window.addEventListener("online", online);
+  window.addEventListener("offline", offline);
   window.addEventListener("pagehide", leaving);
   document.addEventListener("visibilitychange", visible);
   stores.set(name, store);
@@ -393,6 +398,7 @@ async function open(
     disconnect,
     close() {
       window.removeEventListener("online", online);
+      window.removeEventListener("offline", offline);
       window.removeEventListener("pagehide", leaving);
       document.removeEventListener("visibilitychange", visible);
       waiting.abort();

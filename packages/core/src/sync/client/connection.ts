@@ -84,6 +84,12 @@ export const syncTimings = {
   pingEvery: 30_000,
   /** How long the answer to a ping may take. */
   pong: 10_000,
+  /**
+   * How long the answer may take when there is a hint that the connection
+   * is gone. Short, because a person is told what comes of it, and long
+   * enough for a server that is far away.
+   */
+  probe: 1_500,
   /** How long the server may take to say why a handshake failed. */
   access: 10_000,
   /**
@@ -147,6 +153,11 @@ export class SyncConnection {
   private cancelAnswer: (() => void) | undefined;
   private cancelPing: (() => void) | undefined;
   private cancelPong: (() => void) | undefined;
+  /**
+   * Ends the wait for the answer to a `probe()`, or for that of the socket
+   * which `wake()` has opened in the place of the one that was asked.
+   */
+  private cancelProbe: (() => void) | undefined;
   /** Ends the wait for the answer to why a handshake failed. */
   private cancelAccess: (() => void) | undefined;
 
@@ -223,15 +234,46 @@ export class SyncConnection {
    * For when there is reason to think that the network has changed, such
    * as the browser saying so: connects now if it was waiting to, and makes
    * sure that a socket which seems open still is. It also looks for what
-   * other tabs have stored without this one hearing of it.
+   * other tabs have stored without this one hearing of it. While the
+   * socket is being asked because of a hint, it connects anew: the socket is
+   * in doubt, and its time would run out although the network is back.
    */
   wake(): void {
     if (this.state !== "running") return;
     this.reconcile();
-    // Waiting for a pause to end, or for the server to say why the last
-    // handshake failed: the next handshake is a better question.
-    if (this.cancelRetry || this.cancelAccess) this.connect();
-    else if (this.ready) this.ping();
+    if (this.cancelRetry || this.cancelAccess) {
+      // Waiting for a pause to end, or for the server to say why the last
+      // handshake failed: the next handshake is a better question.
+      this.connect();
+    } else if (this.ready && this.cancelProbe) {
+      this.connect();
+      // The network may be gone all the same, or go again, and the store
+      // still says "online". So the new socket has as long to answer as the
+      // old one had. Then the store says that it is offline, and the
+      // handshake goes on: a slow network can take longer.
+      this.cancelProbe = this.options.schedule(
+        () => this.options.store.setConnection("offline"),
+        syncTimings.probe,
+      );
+    } else if (this.ready) this.ping();
+  }
+
+  /**
+   * For when there is a hint that the connection is gone, such as the
+   * browser saying that the device is offline. It is a hint and not a fact:
+   * a server on this machine still answers then. So the socket is asked,
+   * and given up only if it stays silent, soon: nobody who looks at the
+   * app sees anything of a hint that was wrong. A second hint does not put
+   * off what the first has begun. Without a socket that works there is
+   * nothing to ask: the handshake or the pause that is on goes on.
+   */
+  probe(): void {
+    if (!this.ready || !this.socket || this.cancelProbe) return;
+    this.cancelProbe = this.options.schedule(
+      () => this.retry(),
+      syncTimings.probe,
+    );
+    this.socket.send(pingMessageText);
   }
 
   /** The store has changed. */
@@ -279,10 +321,34 @@ export class SyncConnection {
           opened = true;
           this.hello();
         }),
-      message: (data) => handle(() => this.receive(data)),
-      close: (code) => handle(() => this.closed(code, opened)),
+      message: (data) => {
+        if (generation === this.generation) this.heard();
+        handle(() => this.receive(data));
+      },
+      close: (code) => {
+        if (generation === this.generation) {
+          // Nothing is left to ask. A question that ran out before the code
+          // is handled would connect again, whatever the code says.
+          this.heard();
+          this.socket = undefined;
+        }
+        handle(() => this.closed(code, opened));
+      },
     });
     this.expectAnswer();
+  }
+
+  /**
+   * The socket has said something, or that it is closed: whoever asked
+   * whether it is alive has the answer. This is noted as it arrives and not
+   * when it is handled, which can be after the storage is done with the
+   * messages before it.
+   */
+  private heard(): void {
+    this.cancelPong?.();
+    this.cancelPong = undefined;
+    this.cancelProbe?.();
+    this.cancelProbe = undefined;
   }
 
   /** Gives the socket up, if there is one, and everything that waits. */
@@ -293,6 +359,7 @@ export class SyncConnection {
       this.cancelAnswer,
       this.cancelPing,
       this.cancelPong,
+      this.cancelProbe,
       this.cancelAccess,
     ]) {
       cancel?.();
@@ -301,6 +368,7 @@ export class SyncConnection {
     this.cancelAnswer = undefined;
     this.cancelPing = undefined;
     this.cancelPong = undefined;
+    this.cancelProbe = undefined;
     this.ready = false;
     this.awaiting = undefined;
     this.parts = [];
@@ -405,9 +473,6 @@ export class SyncConnection {
         cause: error,
       });
     }
-    // Whatever it says, the socket is alive.
-    this.cancelPong?.();
-    this.cancelPong = undefined;
     switch (message.type) {
       case "pong":
         break;
@@ -637,7 +702,8 @@ export class SyncConnection {
 
   /** Asks the server for a sign of life. */
   private ping(): void {
-    this.socket?.send(pingMessageText);
+    if (!this.socket) return;
+    this.socket.send(pingMessageText);
     this.cancelPong ??= this.options.schedule(
       () => this.retry(),
       syncTimings.pong,

@@ -250,6 +250,12 @@ export class SyncStore {
 
   readonly getState = (): SyncState => this.state;
 
+  /**
+   * The rows as the server has them, as far as this device has heard: the
+   * view without the mutations that are not confirmed.
+   */
+  readonly getConfirmed = (): Tables => this.copy?.tables ?? emptyTables();
+
   /** The rejected mutations that the person has not dismissed. */
   readonly getRejections = (): readonly StoredRejection[] =>
     this.copy?.head.rejections ?? noRejections;

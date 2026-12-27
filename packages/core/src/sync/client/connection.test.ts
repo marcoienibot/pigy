@@ -812,6 +812,191 @@ it("checks a socket that seems open when it is told that the network has changed
   expect(socket.closed).toBe(true);
 });
 
+it("says offline soon after a hint that the connection is gone, and connects again", async () => {
+  const { device, store, socket, connection } = await online();
+  // A tab that shows the same workspace and has no socket. It hears the
+  // hint too, and has nothing to ask with.
+  const other = await device.tab();
+  expect(other.store.getState().connection).toBe("online");
+
+  connection.probe();
+  other.connection.probe();
+  expect(socket.frames.at(-1)).toBe(pingMessageText);
+  expect(device.sockets).toHaveLength(1);
+  // It is a hint: nothing is said before the socket had its time.
+  await device.advance(syncTimings.probe - 1);
+  expect(store.getState().connection).toBe("online");
+
+  await device.advance(1);
+  expect(socket.closed).toBe(true);
+  expect(store.getState().connection).toBe("offline");
+  expect(other.store.getState().connection).toBe("offline");
+
+  // As after every socket that is lost.
+  await device.advance(syncTimings.retry[0]);
+  expect(device.sockets).toHaveLength(2);
+});
+
+it("keeps a socket that answers after such a hint, and says nothing of it", async () => {
+  const { device, store, socket, connection } = await online();
+  const said: string[] = [];
+  store.subscribe(() => said.push(store.getState().connection));
+
+  connection.probe();
+  await device.advance(syncTimings.probe - 1);
+  await socket.send(pongMessageText);
+  await device.advance(syncTimings.probe);
+
+  expect(socket.closed).toBe(false);
+  expect(said).not.toContain("offline");
+
+  // The next hint is a new question.
+  connection.probe();
+  await device.advance(syncTimings.probe);
+  expect(store.getState().connection).toBe("offline");
+});
+
+it("takes an answer for a sign of life also while the storage is busy with what came before it", async () => {
+  const { device, store, socket, connection } = await online();
+  const release = holdNextWrite(device);
+  // Its write waits, and everything that arrives after it waits for that.
+  await socket.send(patch({ from: 0, to: 1, changes: draft("Slow").puts() }));
+
+  connection.probe();
+  await socket.send(pongMessageText);
+  await device.advance(syncTimings.probe);
+  expect(socket.closed).toBe(false);
+
+  release();
+  await settle();
+  expect(texts(store)).toEqual(["Slow"]);
+});
+
+it("does not put its answer off when the hint comes twice", async () => {
+  const { device, store, socket, connection } = await online();
+
+  connection.probe();
+  await device.advance(syncTimings.probe - 1);
+  connection.probe();
+  expect(
+    socket.frames.filter((frame) => frame === pingMessageText),
+  ).toHaveLength(1);
+
+  await device.advance(1);
+  expect(store.getState().connection).toBe("offline");
+});
+
+it("leaves the pause and the handshake alone when such a hint comes without a socket that works", async () => {
+  const { device, store, socket, connection } = await online();
+  await socket.close(1006);
+
+  // In the pause: it neither ends nor begins anew.
+  connection.probe();
+  await device.advance(syncTimings.retry[0] - 1);
+  expect(device.sockets).toHaveLength(1);
+  await device.advance(1);
+  expect(device.sockets).toHaveLength(2);
+
+  // In the handshake: a browser throws when something is sent then.
+  connection.probe();
+  await device.advance(syncTimings.probe);
+  expect(device.socket.frames).toEqual([]);
+  expect(device.socket.closed).toBe(false);
+  await device.socket.open();
+  await device.socket.send(patch({ from: 0, to: 0 }));
+  expect(store.getState().connection).toBe("online");
+  expect(device.errors).toEqual([]);
+});
+
+it("connects at once when the network is back while a hint is being looked into", async () => {
+  const { device, store, socket, connection } = await online();
+
+  connection.probe();
+  await device.advance(syncTimings.probe / 2);
+  connection.wake();
+  await settle();
+  expect(device.sockets).toHaveLength(2);
+  expect(socket.closed).toBe(true);
+  await device.socket.open();
+  await device.socket.send(patch({ from: 0, to: 0 }));
+
+  // The time of the question that was on runs out for nobody.
+  await device.advance(syncTimings.probe);
+  expect(device.socket.closed).toBe(false);
+  expect(store.getState().connection).toBe("online");
+});
+
+it("says offline soon also when the network is gone again before the new socket answers, and goes on with it", async () => {
+  const { device, store, connection } = await online();
+
+  connection.probe();
+  await device.advance(syncTimings.probe / 2);
+  // The browser says that the network is back, or a tab came to the front.
+  connection.wake();
+  await settle();
+  await device.advance(syncTimings.probe / 2);
+  // Neither begins anew or puts off what is on.
+  connection.probe();
+  connection.wake();
+  await settle();
+  expect(device.sockets).toHaveLength(2);
+  await device.advance(syncTimings.probe / 2 - 1);
+  expect(store.getState().connection).toBe("online");
+  await device.advance(1);
+  expect(store.getState().connection).toBe("offline");
+
+  // It was only slow.
+  expect(device.socket.closed).toBe(false);
+  await device.socket.open();
+  await device.socket.send(patch({ from: 0, to: 0 }));
+  expect(store.getState().connection).toBe("online");
+  expect(device.sockets).toHaveLength(2);
+});
+
+it("connects at once then also after many failures, and not after the longest pause", async () => {
+  const { device, store, socket, connection } = await online();
+  await socket.close(1006);
+  for (const pause of syncTimings.retry) {
+    await device.advance(pause);
+    await device.socket.close(1006);
+  }
+  await device.advance(syncTimings.retry.at(-1) ?? 0);
+  await device.socket.open();
+  // Answers its hello, which does not end the count of the failures.
+  await device.socket.send(patch({ from: 0, to: 0 }));
+  const opened = device.sockets.length;
+
+  connection.probe();
+  connection.wake();
+  await settle();
+  expect(device.sockets).toHaveLength(opened + 1);
+  await device.socket.open();
+  await device.socket.send(patch({ from: 0, to: 0 }));
+  await device.advance(syncTimings.probe);
+  expect(store.getState().connection).toBe("online");
+});
+
+it("goes by the code of a socket that closes while it is asked, however long the storage takes to get to it", async () => {
+  const { device, store, socket, connection } = await online();
+  const release = holdNextWrite(device);
+  await socket.send(patch({ from: 0, to: 1, changes: draft("Slow").puts() }));
+
+  connection.probe();
+  await socket.close(syncCloseCodes.replaced);
+  // Another hint and the network back, about a socket that is closed.
+  connection.probe();
+  connection.wake();
+  await device.advance(syncTimings.pong);
+  // No other socket: it would close the one that replaced this one.
+  expect(device.sockets).toHaveLength(1);
+
+  release();
+  await settle();
+  await device.advance(syncTimings.answer);
+  expect(store.getState().connection).toBe("replaced");
+  expect(device.sockets).toHaveLength(1);
+});
+
 it("connects at once when a tab without the socket says that the network has changed", async () => {
   const { device, socket } = await online();
   const other = await device.tab();

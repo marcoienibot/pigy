@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { browser, draft, newId, settle } from "../../../test/sync-browser.ts";
+import type { Change } from "../protocol.ts";
 import { appendMutations, applyPatch } from "./copy.ts";
 import {
   type SyncStore,
@@ -248,6 +249,64 @@ it("says in every tab whether a mutation of the device waits to be confirmed, an
   expect(told).toBeGreaterThan(0);
   expect(two.store.holdsUnconfirmed(creates(id))).toBe(false);
   expect(one.store.holdsUnconfirmed(creates(id))).toBe(false);
+});
+
+it("tells the rows that the server has from what this device has asked for", async () => {
+  const device = browser();
+  const { store } = await device.tab();
+  const { post, puts } = draft("Late");
+  const target = {
+    id: newId(),
+    postId: post.id,
+    channelId: newId(),
+    status: "pending",
+    attempt: 0,
+    error: null,
+    queuedAt: null,
+    sentAt: null,
+    disconnected: false,
+  } as const;
+  const receive = (changes: Change[], from: number | null, last: number) =>
+    store.transact((head) =>
+      applyPatch(
+        head,
+        {
+          from,
+          to: (from ?? 0) + 1,
+          changes,
+          lastMutationId: last,
+          rejected: [],
+        },
+        newId(),
+      ),
+    );
+  await receive(
+    [...puts(), { op: "put", table: "post_target", row: target }],
+    null,
+    0,
+  );
+  const shown = () => store.getView().post_target.get(target.id)?.status;
+  const known = () => store.getConfirmed().post_target.get(target.id)?.status;
+
+  // For a time that has just passed by the clock of `browser()`, which
+  // publishes it without "post.publish".
+  const dueAt = Date.UTC(2026, 10, 14) - 1_000;
+  store.mutate("post.schedule", { id: post.id, dueAt });
+  await settle();
+  expect([shown(), known()]).toEqual(["queued", "pending"]);
+
+  await receive(
+    [
+      {
+        op: "put",
+        table: "post_target",
+        row: { ...target, status: "queued", queuedAt: 1 },
+      },
+    ],
+    1,
+    1,
+  );
+  expect([shown(), known()]).toEqual(["queued", "queued"]);
 });
 
 it("tells a tab that opens how the tab with the socket is getting on", async () => {
