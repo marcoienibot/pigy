@@ -13,6 +13,7 @@ import {
 } from "@pigy/core";
 import type { Channel } from "@/lib/channels";
 import { networkInfo } from "@/lib/networks";
+import { isolated } from "@/lib/post-name";
 
 /**
  * What the editor of a draft knows about publishing it: where it can go,
@@ -498,7 +499,7 @@ export function splitOffer(
   const note = "The other accounts get the parts too.";
   if (!customizable) return { note };
   return {
-    note: `${note} To keep the text whole for them, press ${new Intl.ListFormat("en").format(over.map((handle) => `“Customize for ${handle}”`))} first, and split it there.`,
+    note: `${note} To keep the text whole for them, choose ${new Intl.ListFormat("en").format(over.map(isolated))} under “Customize…” first, and split it there.`,
   };
 }
 

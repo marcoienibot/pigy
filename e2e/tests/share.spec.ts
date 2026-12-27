@@ -289,7 +289,9 @@ test("what is shared can be saved in the other workspace: it stays when the pers
   await expect(page.getByText("The draft is saved in Live.")).toBeVisible();
   await save(page).click();
   await expect(editor(page)).toHaveValue('"For real"');
-  await expectWorkspace(page, "Live");
+  // By the title of the tab, which would name the sandbox: on a phone the
+  // editor covers the header with the switch.
+  await expect(page).toHaveTitle("Drafts · pigy");
 });
 
 test("somebody who is signed out signs in first, and what was shared is there then, as it came", async ({

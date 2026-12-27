@@ -1023,7 +1023,8 @@ test("a window that waits after its session has ended makes way for somebody els
   await page.reload();
   expect(questions).toBe(2);
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Drafts");
+  // By the title of the tab: on a phone the editor covers the header.
+  await expect(page).toHaveTitle(/^Drafts · /);
   await expect(draftRow(page, "Nobody else is to see this")).toHaveCount(0);
   await expect(draftRow(page, "Written while there was room")).toHaveCount(0);
   // It left once, by loading itself again, and not for the sign-in page,

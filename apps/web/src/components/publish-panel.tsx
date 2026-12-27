@@ -30,6 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
+import { readAlike } from "@/lib/channels";
 import { type Draft, restoreOwnText } from "@/lib/drafts";
 import { offerEditorCommands } from "@/lib/editor-commands";
 import { installOfferOnce } from "@/lib/install";
@@ -438,164 +439,195 @@ export function PublishPanel({
   const notes = choices.filter((choice) => choice.troubled);
   // What a network without threads makes of one, said in advance.
   const joined = choices.filter((choice) => choice.joined);
+  const alike = readAlike(choices.map(({ channel }) => channel));
 
   return (
     <section
       aria-label="Publish"
-      className="flex max-h-1/2 shrink-0 flex-col gap-2 overflow-y-auto border-t px-4 py-3 md:px-6"
+      className="@container relative flex max-h-1/2 shrink-0 flex-col gap-2 overflow-y-auto border-t py-3"
     >
-      {goesTo.length > 0 && (
-        // For the first field of the editor, which is described by it: a
-        // new draft begins with accounts, and the keys that publish it are
-        // pressed in the text, before a screen reader gets to the choice.
-        <p id={`${draft.id}-goes`} hidden>
-          The post goes to{" "}
-          {new Intl.ListFormat("en").format(
-            goesTo.map(({ channel }) => accountOn(channel)),
-          )}
-          .
-        </p>
-      )}
-      {was && (
-        <div className="flex items-center justify-between gap-3">
+      {/* What there is to say can be long, and scrolls where the window is
+          low, over the buttons, which stay in sight. It keeps the height of
+          a row of accounts, and on a phone with two rows most of the
+          second, which is cut then and says that there is more, or a
+          handle of three lines. Where the buttons leave less, as with a
+          large text, all of the panel scrolls. */}
+      <div
+        className={cn(
+          "relative flex min-h-9 flex-col gap-2 overflow-y-auto px-4 md:px-6",
+          choices.length > 2 && "max-md:min-h-15",
+          choices.length > 1 && "@max-[21.75rem]:min-h-18",
+        )}
+      >
+        {goesTo.length > 0 && (
+          // For the first field of the editor, which is described by it: a
+          // new draft begins with accounts, and the keys that publish it are
+          // pressed in the text, before a screen reader gets to the choice.
+          <p id={`${draft.id}-goes`} hidden>
+            The post goes to{" "}
+            {new Intl.ListFormat("en").format(
+              goesTo.map(({ channel }) => accountOn(channel)),
+            )}
+            .
+          </p>
+        )}
+        {was && (
+          <div className="flex items-center justify-between gap-3">
+            <p
+              // The first field of the editor is described by it as well.
+              id={`${draft.id}-was`}
+              className="flex min-w-0 items-start gap-1.5 text-xs"
+            >
+              <CalendarClock
+                aria-hidden="true"
+                className="mt-px size-3.5 shrink-0"
+              />
+              <span className="min-w-0">
+                {wasWords(was, now, schedule)}{" "}
+                <span className="text-muted-foreground">
+                  As a draft it does not go out.
+                </span>
+              </span>
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="shrink-0"
+              aria-describedby={`${draft.id}-was`}
+              disabled={blocked !== null}
+              onClick={putBack}
+            >
+              {wasDue !== null && wasDue <= now
+                ? "Schedule again…"
+                : "Put back"}
+            </Button>
+          </div>
+        )}
+
+        {meant && (
           <p
-            // The first field of the editor is described by it as well.
             id={`${draft.id}-was`}
-            className="flex min-w-0 items-start gap-1.5 text-xs"
+            className="flex items-start gap-1.5 text-xs"
           >
             <CalendarClock
               aria-hidden="true"
               className="mt-px size-3.5 shrink-0"
             />
             <span className="min-w-0">
-              {wasWords(was, now, schedule)}{" "}
-              <span className="text-muted-foreground">
-                As a draft it does not go out.
-              </span>
+              Meant for {meant.name}.
+              {meant.time !== null && (
+                <span className="text-muted-foreground">
+                  {" "}
+                  “Schedule…” begins with that day.
+                </span>
+              )}
             </span>
           </p>
-          <Button
-            variant="outline"
-            size="sm"
-            className="shrink-0"
-            aria-describedby={`${draft.id}-was`}
-            disabled={blocked !== null}
-            onClick={putBack}
-          >
-            {wasDue !== null && wasDue <= now ? "Schedule again…" : "Put back"}
-          </Button>
-        </div>
-      )}
+        )}
 
-      {meant && (
-        <p id={`${draft.id}-was`} className="flex items-start gap-1.5 text-xs">
-          <CalendarClock
-            aria-hidden="true"
-            className="mt-px size-3.5 shrink-0"
-          />
-          <span className="min-w-0">
-            Meant for {meant.name}.
-            {meant.time !== null && (
-              <span className="text-muted-foreground">
-                {" "}
-                “Schedule…” begins with that day.
-              </span>
+        {choices.length === 0 ? (
+          <p className="text-muted-foreground">
+            {sandbox
+              ? "Connect a simulated account to publish this draft to."
+              : "Connect an account to publish this draft to."}{" "}
+            {network && (
+              <Link
+                to="/channels"
+                search={{ add: network }}
+                className="font-medium text-foreground underline underline-offset-4"
+              >
+                Connect {sandbox ? "a simulated" : "an"} account
+              </Link>
             )}
-          </span>
-        </p>
-      )}
-
-      {choices.length === 0 ? (
-        <p className="text-muted-foreground">
-          {sandbox
-            ? "Connect a simulated account to publish this draft to."
-            : "Connect an account to publish this draft to."}{" "}
-          {network && (
-            <Link
-              to="/channels"
-              search={{ add: network }}
-              className="font-medium text-foreground underline underline-offset-4"
+          </p>
+        ) : (
+          <fieldset className="min-w-0">
+            <legend className="mb-1.5 text-xs text-muted-foreground [@media(max-height:36rem)]:sr-only">
+              Publish to
+            </legend>
+            {/* On a phone in two columns, whatever the length of a handle:
+                every account is in sight, and the text above keeps its
+                room. In one, and each in full, where the text is so large
+                that two would show too little of a handle: see
+                `shownOfCut` of lib/channels.ts. */}
+            <div
+              ref={chips}
+              className="grid grid-cols-1 items-center gap-1.5 py-0.5 @min-[21.75rem]:grid-cols-2 md:flex md:flex-wrap"
             >
-              Connect {sandbox ? "a simulated" : "an"} account
-            </Link>
-          )}
-        </p>
-      ) : (
-        <fieldset className="min-w-0">
-          <legend className="mb-1.5 text-xs text-muted-foreground">
-            Publish to
-          </legend>
-          <div ref={chips} className="flex flex-wrap items-center gap-1.5">
-            {choices.map((choice) => (
-              <ChannelChip
-                key={choice.channel.id}
-                choice={choice}
-                describedBy={
-                  choice.troubled ? noteId(choice.channel.id) : undefined
-                }
-                onToggle={() => toggle(choice)}
-              />
+              {choices.map((choice) => (
+                <ChannelChip
+                  key={choice.channel.id}
+                  choice={choice}
+                  inFull={alike.has(choice.channel.id)}
+                  describedBy={
+                    choice.troubled ? noteId(choice.channel.id) : undefined
+                  }
+                  onToggle={() => toggle(choice)}
+                />
+              ))}
+            </div>
+          </fieldset>
+        )}
+
+        {notes.length > 0 && (
+          <ul className="flex flex-col gap-1 text-xs">
+            {notes.map(({ channel, needsReconnect, refuses }) => (
+              <li
+                key={channel.id}
+                id={noteId(channel.id)}
+                className="flex items-start gap-1.5 text-amber-700 dark:text-amber-400"
+              >
+                <TriangleAlert
+                  aria-hidden="true"
+                  className="mt-px size-3.5 shrink-0"
+                />
+                <span className="min-w-0">
+                  {needsReconnect ? (
+                    <>
+                      {channel.handle} has to be connected again before pigy can
+                      post to it.{" "}
+                      <Link
+                        to="/channels"
+                        search={{ reconnect: channel.id }}
+                        className="font-medium underline underline-offset-4"
+                      >
+                        Reconnect {channel.handle}
+                      </Link>
+                    </>
+                  ) : (
+                    <>
+                      {networkInfo[channel.network].label} would refuse this for{" "}
+                      {channel.handle}: {refuses.join(" ")}
+                    </>
+                  )}
+                </span>
+              </li>
             ))}
-          </div>
-        </fieldset>
-      )}
+          </ul>
+        )}
 
-      {notes.length > 0 && (
-        <ul className="flex flex-col gap-1 text-xs">
-          {notes.map(({ channel, needsReconnect, refuses }) => (
-            <li
-              key={channel.id}
-              id={noteId(channel.id)}
-              className="flex items-start gap-1.5 text-amber-700 dark:text-amber-400"
-            >
-              <TriangleAlert
-                aria-hidden="true"
-                className="mt-px size-3.5 shrink-0"
-              />
-              <span className="min-w-0">
-                {needsReconnect ? (
-                  <>
-                    {channel.handle} has to be connected again before pigy can
-                    post to it.{" "}
-                    <Link
-                      to="/channels"
-                      search={{ reconnect: channel.id }}
-                      className="font-medium underline underline-offset-4"
-                    >
-                      Reconnect {channel.handle}
-                    </Link>
-                  </>
-                ) : (
-                  <>
-                    {networkInfo[channel.network].label} would refuse this for{" "}
-                    {channel.handle}: {refuses.join(" ")}
-                  </>
-                )}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
+        {joined.length > 0 && (
+          <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
+            {joined.map(({ channel }) => (
+              <li key={channel.id} className="flex items-start gap-1.5">
+                <Info aria-hidden="true" className="mt-px size-3.5 shrink-0" />
+                <span className="min-w-0">
+                  {networkInfo[channel.network].label} has no threads:{" "}
+                  {channel.handle} gets the parts as one post, with an empty
+                  line between them.
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
 
-      {joined.length > 0 && (
-        <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
-          {joined.map(({ channel }) => (
-            <li key={channel.id} className="flex items-start gap-1.5">
-              <Info aria-hidden="true" className="mt-px size-3.5 shrink-0" />
-              <span className="min-w-0">
-                {networkInfo[channel.network].label} has no threads:{" "}
-                {channel.handle} gets the parts as one post, with an empty line
-                between them.
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-2 px-4 md:px-6">
         <p
           role="status"
-          className="min-w-0 flex-1 basis-48 text-xs text-muted-foreground"
+          // It takes no place in the row of the buttons while it is empty,
+          // and stays on the page for a screen reader to hear of a change.
+          className="min-w-0 flex-1 basis-48 text-xs text-muted-foreground empty:absolute"
         >
           {blocked && blocked !== "no-channels"
             ? reason
@@ -603,16 +635,17 @@ export function PublishPanel({
               ? "You are offline. What you publish now goes out when this device is back online."
               : null}
         </p>
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        {/* In one row on a phone, which has no room for their icons. */}
+        <div className="flex flex-wrap items-center justify-end gap-1.5 md:gap-2">
           <div className="flex items-center gap-px">
             <Button
               variant="outline"
-              className="rounded-r-none"
+              className="rounded-r-none max-md:px-2"
               disabled={blocked !== null}
               title={`Add to queue (${modKey}+Alt+Enter)`}
               onClick={() => enqueue(false)}
             >
-              <ListPlus aria-hidden="true" />
+              <ListPlus aria-hidden="true" className="max-md:hidden" />
               Add to queue
             </Button>
             <DropdownMenu>
@@ -640,10 +673,11 @@ export function PublishPanel({
           </div>
           <Button
             variant="outline"
+            className="max-md:px-2"
             disabled={blocked !== null}
             onClick={() => setScheduling(true)}
           >
-            <CalendarClock aria-hidden="true" />
+            <CalendarClock aria-hidden="true" className="max-md:hidden" />
             Schedule…
             <span className="hidden items-center gap-0.5 md:inline-flex">
               <Kbd>{modKey}</Kbd>
@@ -651,8 +685,12 @@ export function PublishPanel({
               <Kbd>S</Kbd>
             </span>
           </Button>
-          <Button disabled={blocked !== null} onClick={publish}>
-            <Send aria-hidden="true" />
+          <Button
+            className="max-md:px-2"
+            disabled={blocked !== null}
+            onClick={publish}
+          >
+            <Send aria-hidden="true" className="max-md:hidden" />
             Publish now
             <span className="hidden items-center gap-0.5 md:inline-flex">
               <Kbd>{modKey}</Kbd>
@@ -683,10 +721,13 @@ export function PublishPanel({
  */
 function ChannelChip({
   choice,
+  inFull,
   describedBy,
   onToggle,
 }: {
   choice: Choice;
+  /** Whether its handle cannot be cut: another would read like it. */
+  inFull: boolean;
   /** The ID of the note that says what is wrong with the channel. */
   describedBy: string | undefined;
   onToggle: () => void;
@@ -701,7 +742,11 @@ function ChannelChip({
       disabled={needsReconnect && !chosen}
       onClick={onToggle}
       className={cn(
-        "inline-flex h-8 max-w-full items-center gap-1.5 rounded-full border py-1 pr-3 pl-1 text-sm outline-none",
+        "inline-flex min-h-8 max-w-full min-w-0 items-center gap-1.5 rounded-2xl border py-0.5 pr-3 pl-1 text-sm outline-none",
+        // One that has a row to itself is as long as its handle.
+        inFull
+          ? "max-md:col-span-full max-md:justify-self-start"
+          : "max-md:last:odd:col-span-full max-md:last:odd:justify-self-start",
         "hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
         "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent",
         chosen
@@ -716,7 +761,17 @@ function ChannelChip({
         network={channel.network}
         className="mr-1.5 size-6 text-[0.5625rem]"
       />
-      <span className="truncate">{channel.handle}</span>
+      <span
+        dir="auto"
+        className={cn(
+          "min-w-0 max-md:flex-1 max-md:text-left max-md:text-[0.8rem]",
+          inFull
+            ? "text-left wrap-anywhere"
+            : "@min-[21.75rem]:truncate @max-[21.75rem]:wrap-anywhere",
+        )}
+      >
+        {channel.handle}
+      </span>
       <span className="sr-only"> on {networkInfo[channel.network].label}</span>
       {own && (
         <>

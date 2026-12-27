@@ -15,18 +15,25 @@ import { cn } from "@/lib/utils";
  * A screen that asks for the `heading` can send the keyboard to it: the
  * title can take the focus then, from code and not with Tab. That is where
  * the focus goes when what had it is gone and nothing else can take it.
+ *
+ * A screen that lays something over all of itself, as the drafts lay the
+ * editor over the list on a phone, says that the header is `covered`: it
+ * is taken off the page then, or Tab and a screen reader would still get
+ * to what nobody sees.
  */
 export function Page({
   title,
   heading,
   actions,
   fill = false,
+  covered = false,
   children,
 }: {
   title: string;
   heading?: Ref<HTMLHeadingElement>;
   actions?: ReactNode;
   fill?: boolean;
+  covered?: boolean;
   children: ReactNode;
 }) {
   const { workspace } = useRouteContext({ from: "/_app" });
@@ -39,7 +46,12 @@ export function Page({
           here, next to what the screen puts in: the header is closer set
           there, and its title gives way before the page grows wider than
           its window. */}
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b px-3 md:px-4">
+      <header
+        className={cn(
+          "flex h-11 shrink-0 items-center gap-2 border-b px-3 md:px-4",
+          covered && "hidden",
+        )}
+      >
         <h1
           ref={heading}
           tabIndex={heading ? -1 : undefined}

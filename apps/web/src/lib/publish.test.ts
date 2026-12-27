@@ -652,8 +652,12 @@ describe("splitOffer", () => {
 
   it("says how the accounts that would take the text whole keep it, and only when there are some", () => {
     expect(offerOf("a".repeat(400), mastodon, bluesky)?.note).toContain(
-      "“Customize for @ada.bsky.test”",
+      "choose @ada.bsky.test under “Customize…” first",
     );
+    // A name from right to left does not turn the sentence around.
+    expect(
+      offerOf("a".repeat(400), mastodon, { ...bluesky, handle: "עדה" })?.note,
+    ).toContain("choose \u2068עדה\u2069 under “Customize…” first");
     expect(offerOf("a".repeat(501), mastodon, bluesky)).toEqual({ note: null });
     // Where that button is disabled, the note does not send anybody there.
     const gauges = gaugesOf([mastodon, bluesky]);

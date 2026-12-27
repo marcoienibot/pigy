@@ -683,7 +683,8 @@ test("the command palette creates a draft, changes the theme and goes to a scree
   await palette.getByRole("combobox").fill("new draft");
   await page.keyboard.press("Enter");
   await expect(editor(page)).toBeFocused();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Drafts");
+  // By the title of the tab: on a phone the editor covers the header.
+  await expect(page).toHaveTitle(/^Drafts · /);
   // The palette opens while typing too, and the key is not text then.
   await page.keyboard.type("k");
   await page.keyboard.press("ControlOrMeta+k");

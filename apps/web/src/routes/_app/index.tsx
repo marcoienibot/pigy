@@ -11,7 +11,15 @@ import {
   uuidv7,
 } from "@pigy/core";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowDown, ArrowLeft, ArrowUp, Plus, Trash2, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  ChevronDown,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   memo,
   type ReactNode,
@@ -32,6 +40,14 @@ import { PublishPanel } from "@/components/publish-panel";
 import { ShowMore } from "@/components/show-more";
 import { SyncIndicator } from "@/components/sync-indicator";
 import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import {
   Tooltip,
@@ -440,11 +456,12 @@ function Drafts() {
     <Page
       title="Drafts"
       fill
+      // The editor is over all of the screen then: see below.
+      covered={!wide && Boolean(openId)}
       actions={
         <Button
           ref={newButton}
           data-new-draft=""
-          className={!wide && openId ? "hidden" : undefined}
           variant="outline"
           size="sm"
           onClick={() => newDraft()}
@@ -477,7 +494,9 @@ function Drafts() {
         aria-label="Draft"
         data-editor=""
         className={cn(
-          "min-h-0 min-w-0 flex-1 flex-col bg-background",
+          // All of it scrolls where the text and the panel under it have no
+          // room together, as over the keyboard of a phone held sideways.
+          "min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-background",
           // On a phone the tab bar is not there while the editor is open,
           // which keeps the bottom inset itself. From md the shell keeps
           // it. The sidebar, the banner and the notices stay in reach: the
@@ -1269,10 +1288,10 @@ function Editor({
         if (from) attachAgain(mutate, id, imagesOf(partImages, from.id));
       });
     });
-    // The text is there with the next render, and shown then. The button
-    // that was pressed is gone by then, and the keyboard would be left on
-    // the page, where the next letter is a shortcut: it goes into the
-    // first part of the new text.
+    // The text is there with the next render, and shown then, with the
+    // keyboard in its first part. The menu that was chosen from can be gone
+    // by then, and the keyboard would be left on the page, where the next
+    // letter is a shortcut.
     setShown(channel.id);
     const [first] = parts;
     if (first) awaited.current = { id: first.id, at: "end" };
@@ -1367,7 +1386,7 @@ function Editor({
         </Hint>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div className="relative flex min-h-20 flex-1 flex-col overflow-y-auto [@media(max-height:15rem)]:min-h-32">
         {/* Above the text and scrolled with it: a phone has little room. */}
         {(customized.length > 0 || customizable.length > 0) && (
           <div className="flex shrink-0 flex-col gap-1.5 border-b px-4 py-2 text-xs md:px-6">
@@ -1405,35 +1424,14 @@ function Editor({
                   ))}
                 </div>
               )}
-              {customizable.map(({ channel }) => (
-                <button
-                  key={channel.id}
-                  type="button"
-                  disabled={!fitsOwnText(draft.parts)}
-                  title={
-                    fitsOwnText(draft.parts)
-                      ? `Write another text for ${channel.handle}, beginning with this one`
-                      : "This text is too long to begin another from"
-                  }
-                  className="inline-flex h-7 max-w-full items-center rounded-full border border-dashed px-2.5 text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                  onClick={() => customize(channel)}
-                >
-                  {/* Holds what is for screen readers alone, which would
-                      stand beyond the cut of a long handle otherwise. */}
-                  <span className="relative truncate">
-                    Customize for{" "}
-                    <NetworkMark
-                      network={channel.network}
-                      className="mr-1 inline size-3 align-[-0.125em]"
-                    />
-                    {channel.handle}
-                    <span className="sr-only">
-                      {" "}
-                      on {networkInfo[channel.network].label}
-                    </span>
-                  </span>
-                </button>
-              ))}
+              {customizable.length > 0 && (
+                <CustomizeMenu
+                  channels={customizable.map(({ channel }) => channel)}
+                  fits={fitsOwnText(draft.parts)}
+                  onCustomize={customize}
+                  field={ref}
+                />
+              )}
             </div>
             {unread && (
               <p role="status" className="break-words text-muted-foreground">
@@ -1519,6 +1517,79 @@ function Editor({
         onPublished={onPublished}
       />
     </>
+  );
+}
+
+/**
+ * Gives an account a text of its own: one button, however many accounts
+ * there are to choose from. They are listed once under the text already,
+ * and a phone has no room for a second list.
+ */
+function CustomizeMenu({
+  channels,
+  fits,
+  onCustomize,
+  field,
+}: {
+  /** The chosen accounts that get the post's text. */
+  channels: readonly Channel[];
+  /** Whether the post's text can become that of an account: `fitsOwnText`. */
+  fits: boolean;
+  onCustomize: (channel: Channel) => void;
+  /** Where the keyboard goes once an account is chosen. */
+  field: RefObject<HTMLElement | null>;
+}) {
+  // An account was chosen, and the menu was not just closed again.
+  const chosen = useRef(false);
+  return (
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) chosen.current = false;
+      }}
+    >
+      <DropdownMenuTrigger
+        disabled={!fits}
+        title={
+          fits
+            ? "Write another text for one account, beginning with this one"
+            : "This text is too long to begin another from"
+        }
+        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-dashed px-2.5 text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-expanded:bg-accent aria-expanded:text-foreground"
+      >
+        Customize…
+        <ChevronDown aria-hidden="true" className="size-3 shrink-0" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        className="w-auto max-w-[min(20rem,var(--available-width))]"
+        // The menu gives the keyboard back to its button. Here it goes on
+        // into the text that was asked for.
+        finalFocus={() => (chosen.current ? field.current : true)}
+      >
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Write another text for</DropdownMenuLabel>
+          {channels.map((channel) => (
+            <DropdownMenuItem
+              key={channel.id}
+              // As high as a finger needs on a phone.
+              className="max-md:py-2"
+              onClick={() => {
+                chosen.current = true;
+                onCustomize(channel);
+              }}
+            >
+              <NetworkMark network={channel.network} className="size-3.5" />
+              <span dir="auto" className="min-w-0 text-left break-words">
+                {channel.handle}
+              </span>
+              <span className="sr-only">
+                {" "}
+                on {networkInfo[channel.network].label}
+              </span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

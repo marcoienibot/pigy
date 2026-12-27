@@ -2,6 +2,7 @@ import {
   channelChoice,
   connectionOf,
   connectSimulated,
+  customizeFor,
   draftRow,
   editor,
   expectSync,
@@ -72,7 +73,7 @@ test("a notice covers nothing that can be pressed, in the editor, over a dialog 
   await expect(removed).toHaveCSS("font-family", /^"Inter Variable"/);
 
   // A second one, of several lines, in front of the first.
-  await page.getByRole("button", { name: `Customize for ${grace}` }).click();
+  await customizeFor(page, grace);
   await page.getByRole("textbox", { name: `for ${grace}` }).fill("Own");
   await channelChoice(page, grace).click();
   await expect(notice(page, `${grace} left out`)).toBeVisible();
@@ -123,7 +124,7 @@ test("on a phone on its side a notice covers nothing that can be pressed, and th
   await page.getByRole("button", { name: "New draft" }).click();
   await editor(page).fill("Two");
   await channelChoice(page, grace).click();
-  await page.getByRole("button", { name: `Customize for ${grace}` }).click();
+  await customizeFor(page, grace);
   await channelChoice(page, grace).click();
   await expect(notice(page, `${grace} left out`)).toBeVisible();
   await channelChoice(page, grace).click();

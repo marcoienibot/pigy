@@ -18,6 +18,39 @@ export function selectChannels(tables: Tables): Channel[] {
   );
 }
 
+/**
+ * How many characters of a handle can be told apart where it is cut, at
+ * least: with the marks that an account can have next to it, on a phone
+ * 360 pixels wide. Where there is less room, as with larger text, the
+ * accounts are one below the other and no handle is cut.
+ */
+const shownOfCut = 4;
+
+/**
+ * The IDs of the `channels` whose handles can read alike where they are
+ * cut, as "@newsroom@one.example" and "@newsroom@two.example" do:
+ * another account on the same network begins with the same characters.
+ * Whoever takes one for the other posts to the wrong account, so these are
+ * shown in full. It goes by few characters: a handle that is shown in full
+ * without need costs a line.
+ */
+export function readAlike(
+  channels: readonly Pick<Channel, "id" | "network" | "handle">[],
+): ReadonlySet<string> {
+  const beginning = ({ network, handle }: (typeof channels)[number]) =>
+    `${network} ${[...handle.toLowerCase()].slice(0, shownOfCut).join("")}`;
+  const seen = new Map<string, number>();
+  for (const channel of channels) {
+    const key = beginning(channel);
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+  return new Set(
+    channels
+      .filter((channel) => (seen.get(beginning(channel)) ?? 0) > 1)
+      .map(({ id }) => id),
+  );
+}
+
 /** The place of each channel in the list of channels, by its ID. */
 export const channelOrder = (tables: Tables): ReadonlyMap<string, number> =>
   new Map(selectChannels(tables).map(({ id }, index) => [id, index]));

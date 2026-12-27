@@ -322,8 +322,8 @@ export async function writeDraft(
 
 /**
  * Waits until the sync indicator says `state`: "Synced", "Offline" and so
- * on. On a phone with a draft open there are two of them, the one of the
- * screen under the one of the editor. They say the same.
+ * on. There is one in the sidebar, one in the header of a phone and one in
+ * its editor: only the one for what is on screen shows.
  */
 export async function expectSync(
   page: Page,
@@ -814,6 +814,27 @@ export async function chooseChannel(page: Page, handle: string): Promise<void> {
     await choice.click();
   }
   await expect(choice).toHaveAttribute("aria-pressed", "true");
+}
+
+/**
+ * Opens the menu of the open draft that gives an account a text of its
+ * own, and returns what it offers for the account of `handle`.
+ */
+export async function customizeOffer(
+  page: Page,
+  handle: string,
+): Promise<Locator> {
+  await page.getByRole("button", { name: "Customize…" }).click();
+  return page.getByRole("menuitem", {
+    name: new RegExp(`^${literally(handle)} on `),
+  });
+}
+
+/** Gives the account of `handle` a text of its own in the open draft. */
+export async function customizeFor(page: Page, handle: string): Promise<void> {
+  await (await customizeOffer(page, handle)).click();
+  // The menu fades out, and is in the way of the next press until then.
+  await expect(page.getByRole("menu")).toHaveCount(0);
 }
 
 /**

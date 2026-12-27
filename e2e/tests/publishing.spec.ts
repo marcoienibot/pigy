@@ -10,6 +10,7 @@ import {
   connectSimulatedLinkedIn,
   connectSimulatedThreads,
   counterOf,
+  customizeOffer,
   deliveryTo,
   draftRow,
   draftRows,
@@ -52,6 +53,8 @@ function heading(page: Page) {
 function notice(page: Page, text: string) {
   return page.getByRole("listitem").filter({ hasText: text });
 }
+
+const ada = `@ada@${sandboxServer}`;
 
 test("a draft goes out to a simulated account, shows on Sent with where it went, and is in the feed of the account", async ({
   ownPage: page,
@@ -159,6 +162,34 @@ test("the editor leads to connecting an account, and does not publish what a cho
   );
 });
 
+/** How many pixels of the height of an element are on screen. */
+const heightInSight = (element: Locator) =>
+  element.evaluate(
+    (node) =>
+      new Promise<number>((resolve) => {
+        const observer = new IntersectionObserver(([entry]) => {
+          observer.disconnect();
+          resolve(entry?.intersectionRect.height ?? 0);
+        });
+        observer.observe(node);
+      }),
+  );
+
+/** How many pixels of `handle` are cut off where `choice` shows it. */
+async function cutOff(choice: Locator, handle: string): Promise<number> {
+  const shown = choice.getByText(handle);
+  await expect(shown).toBeVisible();
+  return shown.evaluate(
+    ({ scrollWidth, clientWidth }) => scrollWidth - clientWidth,
+  );
+}
+
+/** What the setting of the browser for the size of texts does to a page. */
+const setTextSize = (page: Page, size: string) =>
+  page.evaluate((fontSize) => {
+    document.documentElement.style.fontSize = fontSize;
+  }, size);
+
 test("in the editor, accounts of one person are told apart by the mark of their network, the one that the Channels screen shows next to its name", async ({
   ownPage: page,
   isMobile,
@@ -207,47 +238,189 @@ test("in the editor, accounts of one person are told apart by the mark of their 
     await expect(choice).toHaveAttribute("aria-pressed", "true");
     expect(await markIn(choice)).toBe(marks.get(handle));
     // Offered once the account is chosen.
-    const customize = page.getByRole("button", {
-      name: `Customize for ${handle} on ${network}`,
-      exact: true,
-    });
-    await expect(customize).toBeVisible();
+    const customize = await customizeOffer(page, handle);
+    await expect(customize).toHaveAccessibleName(`${handle} on ${network}`);
     expect(await markIn(customize)).toBe(marks.get(handle));
+    // The menu gives the keyboard back when nothing is chosen from it.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Customize…" }),
+    ).toBeFocused();
   }
   expect(await overflowOf(page)).toBe(0);
 });
 
-test("a long handle in the buttons that customize a text does not widen the page of a phone", async ({
+test("on a phone with four accounts the editor keeps the text, every account and every button in sight in what the keyboard leaves of the window, and Tab in what is on screen", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  test.skip(!isMobile, "The editor covers the screen on a phone alone");
+  // Four accounts go through their consent pages.
+  test.slow();
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await connectSimulatedBluesky(page, graceOnBluesky);
+  await connectSimulatedLinkedIn(page, graceOnLinkedIn);
+  await connectSimulatedThreads(page, graceOnThreads);
+  const handles = [grace, graceOnBluesky, graceOnLinkedIn, graceOnThreads];
+
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  // Too long for Bluesky, so that there is more to say than there is room.
+  await editor(page).fill("a".repeat(301));
+  for (const handle of handles) await chooseChannel(page, handle);
+  const panel = publishPanel(page);
+  const buttons = ["Add to queue", "More ways to queue", "Schedule…"].map(
+    (name) => panel.getByRole("button", { name }),
+  );
+  buttons.push(panel.getByRole("button", { name: "Publish now" }));
+  const refusal = panel.getByText("Bluesky would refuse this");
+
+  for (const text of ["a".repeat(301), "Short"]) {
+    await editor(page).fill(text);
+    await expect(refusal).toHaveCount(text === "Short" ? 0 : 1);
+    for (const [width, height] of [
+      [390, 460],
+      [360, 420],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      for (const button of buttons) {
+        await expect(button).toBeInViewport({ ratio: 1 });
+      }
+      for (const handle of handles) {
+        await expect(channelChoice(page, handle)).toBeInViewport({ ratio: 1 });
+      }
+      // Four lines of the text at least, under one line of offers.
+      const [field, offers, top] = await Promise.all([
+        editor(page).boundingBox(),
+        page.getByRole("button", { name: "Customize…" }).boundingBox(),
+        panel.boundingBox(),
+      ]);
+      if (!field || !offers || !top) throw new Error("Not on the page");
+      expect(offers.y + offers.height).toBeLessThan(field.y);
+      expect(top.y - field.y).toBeGreaterThan(100);
+      expect(await overflowOf(page)).toBe(0);
+      // Nor does anything scroll that is not meant to.
+      const tooHigh = await page.evaluate(
+        () => document.documentElement.scrollHeight - window.innerHeight,
+      );
+      expect(tooHigh).toBe(0);
+    }
+  }
+  // What an account refuses is marked at the account, and said in full
+  // where the panel scrolls.
+  await editor(page).fill("a".repeat(301));
+  // A phone with everything at 200 %: not all of it at once has room, and
+  // all of it can be scrolled to.
+  await page.setViewportSize({ width: 195, height: 422 });
+  for (const reached of [
+    ...handles.map((handle) => channelChoice(page, handle)),
+    refusal,
+    ...buttons,
+    // Back up from the last button.
+    channelChoice(page, grace),
+  ]) {
+    await reached.scrollIntoViewIfNeeded();
+    // The refusal has more lines than there is room for at once.
+    await expect(reached).toBeInViewport({
+      ratio: reached === refusal ? 0 : 1,
+    });
+  }
+  expect(await overflowOf(page)).toBe(0);
+  await page.setViewportSize({ width: 360, height: 420 });
+  await refusal.scrollIntoViewIfNeeded();
+  await expect(refusal).toBeInViewport();
+  // Held sideways, the keyboard leaves less than the text and the panel
+  // need together. The line that is typed is in sight, and the rest
+  // scrolls.
+  for (const height of [170, 122]) {
+    await page.setViewportSize({ width: 740, height });
+    await editor(page).press("ControlOrMeta+End");
+    await editor(page).pressSequentially("ab");
+    // A line is 26 pixels high.
+    expect(await heightInSight(editor(page))).toBeGreaterThanOrEqual(26);
+    await buttons[3]?.scrollIntoViewIfNeeded();
+    for (const button of buttons) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+    }
+  }
+  await page.setViewportSize({ width: 360, height: 420 });
+  // With larger text alone, two in a row would show three letters of a
+  // handle, or none. The accounts are one below the other then, in full.
+  for (const size of ["120%", "200%"]) {
+    await setTextSize(page, size);
+    for (const handle of handles) {
+      expect(await cutOff(channelChoice(page, handle), handle)).toBe(0);
+    }
+    expect(await overflowOf(page)).toBe(0);
+  }
+  await setTextSize(page, "");
+
+  // Around the page once with the keyboard. What the editor covers is not
+  // on the way: the header of the screen and the bar under it.
+  await editor(page).fill("Short");
+  await editor(page).focus();
+  const names: string[] = [];
+  for (let step = 0; step < 40; step += 1) {
+    await page.keyboard.press("Tab");
+    const at = await page.evaluate(() => {
+      const element = document.activeElement;
+      if (!element || element === document.body) return null;
+      const covered = !element.closest("[data-editor]");
+      return `${covered ? "covered: " : ""}${element.getAttribute("aria-label") ?? element.textContent}`;
+    });
+    if (at !== null) names.push(at);
+    if (at === "Draft text") break;
+  }
+  expect(names.filter((name) => name.startsWith("covered: "))).toEqual([]);
+  // It went all the way around.
+  expect(names.some((name) => name.startsWith("Publish now"))).toBe(true);
+  expect(names).toContain("Back to drafts");
+  expect(names.at(-1)).toBe("Draft text");
+  // Nor for a screen reader, until the list is back.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(0);
+  await backToList(page, isMobile);
+  await expect(heading(page)).toHaveText("Drafts");
+});
+
+test("a long handle does not widen the page of a phone, neither in the offers to customize nor in full, as two are shown that would be cut to the same", async ({
   page,
   ownEmail,
   isMobile,
 }) => {
   test.skip(!isMobile, "On a desktop there is room for it");
-  // The accounts of a sandbox have short handles, so the test gives one a
-  // longer one on its way to the page.
+  // The accounts of a sandbox have short handles, so the test gives two
+  // longer ones on their way to the page, which differ at their end.
   const long = "@grace.brewster.murray.hopper@social.mastodon.example";
+  const other = "@grace.brewster.murray.hopper@social.mastodon.test";
   await page.routeWebSocket(/\/sync\//, (socket) => {
     const server = socket.connectToServer();
     socket.onMessage((message) => server.send(message));
     server.onMessage((message) =>
       socket.send(
         typeof message === "string"
-          ? message.replaceAll(`"${grace}"`, `"${long}"`)
+          ? message
+              .replaceAll(`"${grace}"`, `"${long}"`)
+              .replaceAll(`"${ada}"`, `"${other}"`)
           : message,
       ),
     );
   });
   await page.setViewportSize({ width: 360, height: 740 });
   await signIn(page, ownEmail);
-  await connectInSandbox(page, (await workspacesOf(page)).sandbox, grace);
+  const { sandbox } = await workspacesOf(page);
+  await connectInSandbox(page, sandbox, grace);
+  await connectInSandbox(page, sandbox, ada);
 
   await openScreen(page, "Drafts");
   await page.getByRole("button", { name: "New draft" }).click();
   await editor(page).fill("To a long handle");
   await channelChoice(page, long).click();
-  const customize = page.getByRole("button", {
-    name: `Customize for ${long} on Mastodon`,
-  });
+  for (const handle of [long, other]) {
+    expect(await cutOff(channelChoice(page, handle), handle)).toBe(0);
+  }
+  const customize = await customizeOffer(page, long);
   await expect(customize).toBeVisible();
   expect(await overflowOf(page)).toBe(0);
   await customize.click();

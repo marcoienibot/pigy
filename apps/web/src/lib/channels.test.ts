@@ -5,11 +5,42 @@ import {
   disconnectQuestion,
   handleShown,
   needsReconnecting,
+  readAlike,
 } from "@/lib/channels";
 import { dayOf } from "@/lib/time";
 
 const day = 24 * 60 * 60 * 1000;
 const now = Date.UTC(2026, 10, 15, 12);
+
+describe("readAlike", () => {
+  const alike = (...handles: string[]) => [
+    ...readAlike(
+      handles.map((handle) => ({ id: handle, network: "mastodon", handle })),
+    ),
+  ];
+
+  it("has the accounts of one network whose handles differ only where they are cut", () => {
+    expect(
+      alike(
+        "@newsroom@one.example",
+        "@ada@one.example",
+        "@Newsroom@two.example",
+      ),
+    ).toEqual(["@newsroom@one.example", "@Newsroom@two.example"]);
+    // The whole of a short handle can be the beginning of another.
+    expect(alike("@ann", "@anna")).toEqual(["@ann", "@anna"]);
+    expect(alike("@ada@one.example", "@alan@one.example")).toEqual([]);
+  });
+
+  it("leaves accounts of two networks alone, which their marks tell apart", () => {
+    expect(
+      readAlike([
+        { id: "1", network: "mastodon", handle: "@grace@one.example" },
+        { id: "2", network: "threads", handle: "@grace" },
+      ]).size,
+    ).toBe(0);
+  });
+});
 
 describe("accessEnds", () => {
   it("says nothing of an access that lasts or is renewed", () => {

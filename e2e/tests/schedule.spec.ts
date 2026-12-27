@@ -5,6 +5,7 @@ import {
   connectionOf,
   connectSimulated,
   connectSimulatedBluesky,
+  customizeFor,
   draftRow,
   editor,
   expectSync,
@@ -819,7 +820,8 @@ test("posts are added to the queue, take its slots in their order, are reordered
   // Edit takes a post back to the drafts and opens it.
   await act(page, "Second", "Edit");
   await expect(editor(page)).toHaveValue("Second");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Drafts");
+  // By the title of the tab: on a phone the editor covers the header.
+  await expect(page).toHaveTitle(/^Drafts · /);
   await backToList(page, isMobile);
 
   await openScreen(page, "Sent");
@@ -849,14 +851,11 @@ test("a queued post is called by what its accounts get, and is read in its row, 
   // Each account has a text of its own, so nobody gets the post's.
   await draftFor(page, "Hold until Tuesday");
   await channelChoice(page, graceOnBluesky).click();
-  const draft = page.getByRole("region", { name: "Draft", exact: true });
   for (const [handle, text] of [
     [grace, "Version 2 is out\n#release"],
     [graceOnBluesky, "Out now"],
   ] as const) {
-    await draft
-      .getByRole("button", { name: `Customize for ${handle}` })
-      .click();
+    await customizeFor(page, handle);
     await page.getByRole("textbox", { name: `Text for ${handle}` }).fill(text);
   }
   await page
@@ -1007,7 +1006,8 @@ test("an Undo after a delete that the server refused says where the post is, in 
   ).toHaveCount(0);
 
   await nothing.getByRole("button", { name: "Open" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Drafts");
+  // By the title of the tab: on a phone the editor covers the header.
+  await expect(page).toHaveTitle(/^Drafts · /);
   await expect(editor(page)).toHaveValue("Taken back");
   await backToList(page, isMobile);
   // The other device has it as it left it: a draft.

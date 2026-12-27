@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- The page gets smaller for the keyboard of a phone, in Chrome and
+         Firefox: without that, the keyboard lies over the buttons under a
+         text. Safari takes no notice. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <!-- What installs pigy as an app. The icons are made by `pnpm icons`.
          iOS takes its icon from the link and not from the manifest. -->

@@ -7,6 +7,7 @@ import {
   connectSimulatedBluesky,
   connectSimulatedLinkedIn,
   counterOf,
+  customizeFor,
   deliveryTo,
   draftRow,
   draftRows,
@@ -297,9 +298,7 @@ test("a thread for LinkedIn, which makes one post of it, is counted once as that
   // A text that is written for the account is counted the same way, and
   // it is that text which is counted: the post's own, which nobody gets
   // now, has no network to count for.
-  await draftEditor(page)
-    .getByRole("button", { name: `Customize for ${graceOnLinkedIn}` })
-    .click();
+  await customizeFor(page, graceOnLinkedIn);
   await page
     .getByRole("textbox", { name: `Part 2 for ${graceOnLinkedIn}` })
     .fill("c".repeat(1500));
@@ -339,12 +338,10 @@ test("a text that is too long for one of two accounts is split into a thread for
   await channelChoice(page, graceOnBluesky).click();
   // The line next to the button leads to the text of the one account.
   await expect(split).toHaveAccessibleDescription(
-    new RegExp(`press “Customize for ${graceOnBluesky}” first`),
+    new RegExp(`choose ${graceOnBluesky} under “Customize…” first`),
   );
   expect(await overflowOf(page)).toBe(0);
-  await draftEditor(page)
-    .getByRole("button", { name: `Customize for ${graceOnBluesky}` })
-    .click();
+  await customizeFor(page, graceOnBluesky);
   await expect(split).toHaveAccessibleDescription("");
 
   await split.click();
@@ -435,10 +432,7 @@ test("one account gets a text of its own while the other gets the post's, and th
   await channelChoice(page, graceOnBluesky).click();
 
   // The text for one account begins as the post's, thread and all.
-  const customizeBluesky = draftEditor(page).getByRole("button", {
-    name: `Customize for ${graceOnBluesky}`,
-  });
-  await customizeBluesky.click();
+  await customizeFor(page, graceOnBluesky);
   const forBluesky = (number: number) =>
     page.getByRole("textbox", {
       name: `Part ${number} for ${graceOnBluesky}`,
@@ -474,9 +468,7 @@ test("one account gets a text of its own while the other gets the post's, and th
 
   // A text of its own can be dropped again: the account then gets the
   // post's, and can be given another.
-  await draftEditor(page)
-    .getByRole("button", { name: `Customize for ${grace}` })
-    .click();
+  await customizeFor(page, grace);
   await expect(
     page.getByRole("textbox", { name: `Part 1 for ${grace}` }),
   ).toBeVisible();
@@ -484,7 +476,7 @@ test("one account gets a text of its own while the other gets the post's, and th
     .getByRole("button", { name: "Use the post's text" })
     .click();
   await expect(
-    draftEditor(page).getByRole("button", { name: `Customize for ${grace}` }),
+    draftEditor(page).getByRole("button", { name: "Customize…" }),
   ).toBeVisible();
   await expect(partField(page, 1)).toHaveValue("For everyone, one");
   expect(await overflowOf(page)).toBe(0);
@@ -541,9 +533,7 @@ test("a thread that is deleted comes back with all its parts in their order, and
   await openScreen(page, "Drafts");
   await writeThread(page, "First", "Second", "Third");
   await channelChoice(page, grace).click();
-  await draftEditor(page)
-    .getByRole("button", { name: `Customize for ${grace}` })
-    .click();
+  await customizeFor(page, grace);
   await page
     .getByRole("textbox", { name: `Part 2 for ${grace}` })
     .fill("Second, for Grace");
@@ -619,9 +609,7 @@ test("a post that has gone out is used again as a new draft without a connection
   await images.getByRole("textbox").fill("Boats at dusk");
   await channelChoice(page, grace).click();
   await channelChoice(page, graceOnBluesky).click();
-  await draftEditor(page)
-    .getByRole("button", { name: `Customize for ${graceOnBluesky}` })
-    .click();
+  await customizeFor(page, graceOnBluesky);
   await page
     .getByRole("textbox", { name: `Part 1 for ${graceOnBluesky}` })
     .fill("Hello, sky");
@@ -716,9 +704,7 @@ test("a draft with nothing of its own and a text for an account is no empty draf
   await page.getByRole("button", { name: "New draft" }).click();
   await editor(page).fill("To begin with");
   await channelChoice(page, grace).click();
-  await draftEditor(page)
-    .getByRole("button", { name: `Customize for ${grace}` })
-    .click();
+  await customizeFor(page, grace);
   await page
     .getByRole("textbox", { name: `Text for ${grace}` })
     .fill("Written for Grace");
@@ -756,9 +742,7 @@ test("the editor says so while no chosen account gets the post's text, and publi
   await page.getByRole("button", { name: "New draft" }).click();
   await editor(page).fill("At four");
   await channelChoice(page, grace).click();
-  await draftEditor(page)
-    .getByRole("button", { name: `Customize for ${grace}` })
-    .click();
+  await customizeFor(page, grace);
   const texts = draftEditor(page).getByRole("group", { name: "Text to edit" });
   const unread = draftEditor(page)
     .getByRole("status")
@@ -792,9 +776,7 @@ test("a text for an account that has grown longer than one step carries comes ba
   await openScreen(page, "Drafts");
   await writeThread(page, "1", "2", "3", "4", "5");
   await channelChoice(page, grace).click();
-  await draftEditor(page)
-    .getByRole("button", { name: `Customize for ${grace}` })
-    .click();
+  await customizeFor(page, grace);
   // The text begins within what `target.customize` carries, and grows
   // past it by ordinary edits: 45,000 characters, where 40,000 is the
   // most that one mutation gives an account.
@@ -860,12 +842,9 @@ test("the Undo of an account that was left out puts nothing into the text that t
   await openScreen(page, "Drafts");
   await writeThread(page, "One", "Two");
   await channelChoice(page, grace).click();
-  const customize = draftEditor(page).getByRole("button", {
-    name: `Customize for ${grace}`,
-  });
   const forGrace = (number: number) =>
     page.getByRole("textbox", { name: `Part ${number} for ${grace}` });
-  await customize.click();
+  await customizeFor(page, grace);
   await forGrace(1).fill("Old one");
   await forGrace(2).fill("Old two");
 
@@ -877,7 +856,7 @@ test("the Undo of an account that was left out puts nothing into the text that t
   // Before the notice is gone, the account is chosen again and given a
   // text anew.
   await channelChoice(page, grace).click();
-  await customize.click();
+  await customizeFor(page, grace);
   await forGrace(1).fill("New one");
 
   await leftOut.getByRole("button", { name: "Undo" }).click();
@@ -907,15 +886,12 @@ test("the text of an account that was given the post's text again can be brought
   await writeDraft(page, isMobile, "A neighbour");
   await writeThread(page, "One", "Two");
   await channelChoice(page, grace).click();
-  const customize = draftEditor(page).getByRole("button", {
-    name: `Customize for ${grace}`,
-  });
   const followPost = draftEditor(page).getByRole("button", {
     name: "Use the post's text",
   });
   const forGrace = (number: number) =>
     page.getByRole("textbox", { name: `Part ${number} for ${grace}` });
-  await customize.click();
+  await customizeFor(page, grace);
   await forGrace(2).fill("Two, for Grace");
   await draftEditor(page)
     .getByLabel("Image or video files for part 2")
@@ -980,9 +956,7 @@ test("a part that is brought back is shown before it gets the keyboard, also whe
   await writeDraft(page, isMobile, "A neighbour");
   await writeThread(page, "First", "Second");
   await channelChoice(page, grace).click();
-  await draftEditor(page)
-    .getByRole("button", { name: `Customize for ${grace}` })
-    .click();
+  await customizeFor(page, grace);
   const forGrace = (number: number) =>
     page.getByRole("textbox", { name: `Part ${number} for ${grace}` });
   const texts = draftEditor(page).getByRole("group", { name: "Text to edit" });
@@ -1038,9 +1012,7 @@ test("a part that is brought back and refused, because the account was left out 
   await openScreen(page, "Drafts");
   await writeThread(page, "First", "Second");
   await channelChoice(page, grace).click();
-  await draftEditor(page)
-    .getByRole("button", { name: `Customize for ${grace}` })
-    .click();
+  await customizeFor(page, grace);
   await page
     .getByRole("textbox", { name: `Part 2 for ${grace}` })
     .fill("Written for Grace alone");
@@ -1173,9 +1145,7 @@ test("the keyboard stays in the draft when what was pressed leaves the page: a t
   // "Customize" is gone once the account has its text. The keyboard is in
   // the first part of that text, and not on the page, where the next key
   // would open another draft or delete this one.
-  await draftEditor(page)
-    .getByRole("button", { name: `Customize for ${grace}` })
-    .click();
+  await customizeFor(page, grace);
   await expect(forGrace(1)).toBeFocused();
   // Typing shows it: at the end of the part.
   await page.keyboard.type("!");
@@ -1189,9 +1159,7 @@ test("the keyboard stays in the draft when what was pressed leaves the page: a t
 
   // The notice of an account that was left out goes when its "Undo" is
   // pressed: the keyboard is on the choice that is back.
-  await draftEditor(page)
-    .getByRole("button", { name: `Customize for ${grace}` })
-    .click();
+  await customizeFor(page, grace);
   await expect(forGrace(1)).toBeFocused();
   await channelChoice(page, grace).click();
   await notice(page, `${grace} left out, and its own text with it`)
