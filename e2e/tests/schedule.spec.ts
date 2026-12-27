@@ -63,6 +63,13 @@ function queueRow(page: Page, text: string) {
     .getByRole("article", { name: text });
 }
 
+/** The item of the list that has the post, which is what takes the keyboard. */
+function queueItem(page: Page, text: string) {
+  return page
+    .locator("[data-post]")
+    .filter({ has: page.getByRole("article", { name: text }) });
+}
+
 /** What each scheduled post is called, in the order of the screen. */
 function queueTitles(page: Page): Promise<(string | null)[]> {
   return queueRows(page).evaluateAll((rows) =>
@@ -298,8 +305,12 @@ test("a draft is scheduled for a time from its editor, leaves the drafts for the
     notice(page, "Scheduled for Tue, 6 May 2031, 09:30"),
   ).toBeVisible();
 
+  // The notice leads to the post, which gets the keyboard. Not the link of
+  // the navigation, which had it before the notice was pressed.
   await openScreen(page, "Queue");
+  await page.getByRole("button", { name: "View" }).click();
   const row = queueRow(page, text);
+  await expect(queueItem(page, text)).toBeFocused();
   await expect(row).toContainText("Tue, 6 May 2031, 09:30");
   await expect(row).toContainText("Scheduled");
   await expect(row.getByRole("list", { name: "Goes to" })).toContainText(grace);
@@ -1623,10 +1634,11 @@ test("a scheduled post that missed its time is told of in the inbox, which leads
   await expect(item).toContainText("Too late for the morning");
   expect(await overflowOf(page)).toBe(0);
 
-  // To where it is decided: the Queue screen, which marks the post.
+  // To where it is decided: the post on the Queue screen, which marks it.
   await item.getByRole("link").click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Queue");
   const row = queueRow(page, "Too late for the morning");
+  await expect(queueItem(page, "Too late for the morning")).toBeFocused();
   await expect(row).toContainText("Missed");
   // Going there was reading it.
   await expect(inboxLink(page)).toHaveAccessibleName("Inbox");

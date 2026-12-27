@@ -168,7 +168,12 @@ function Item({
           Channels screen, in the dialog that connects it again. Going
           there is reading it. */}
       {item.kind === "post_held" ? (
-        <Link to="/queue" onClick={onRead} className={link}>
+        <Link
+          to="/queue"
+          search={{ post: item.postId }}
+          onClick={onRead}
+          className={link}
+        >
           {body}
         </Link>
       ) : item.kind === "post_failed" ? (

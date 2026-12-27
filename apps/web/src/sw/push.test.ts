@@ -50,7 +50,7 @@ describe("what a push message is shown as", () => {
     });
   });
 
-  it("says that a scheduled post was not sent, and leads to the queue of its workspace", () => {
+  it("says that a scheduled post was not sent, and leads to it in the queue of its workspace", () => {
     expect(
       shownFor(sent({ kind: "post_held", environment: "live", postId })),
     ).toEqual({
@@ -61,7 +61,7 @@ describe("what a push message is shown as", () => {
       tag: `post:${postId}`,
       // The Queue screen has the post with what can be done about it:
       // the Sent screen does not have a post that has not gone out.
-      url: `/queue?inWorkspace=${workspaceId}`,
+      url: `/queue?post=${postId}&inWorkspace=${workspaceId}`,
     });
   });
 

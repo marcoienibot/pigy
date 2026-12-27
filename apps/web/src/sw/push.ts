@@ -198,7 +198,7 @@ export function shownFor(text: string | undefined, now: number): Shown {
       // after it was held and fails has what is said later in this place.
       tag: `post:${postId}`,
       // The Queue screen, which has the post with what can be done.
-      url: inWorkspace("/queue", {}, workspaceId),
+      url: inWorkspace("/queue", { post: postId }, workspaceId),
     };
   }
   if (

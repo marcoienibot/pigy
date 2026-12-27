@@ -49,7 +49,7 @@ import {
 import type { Channel } from "@/lib/channels";
 import { contentToReuse, makeDraft } from "@/lib/copy-post";
 import { focusWhenOpened } from "@/lib/drafts";
-import { useShortcuts } from "@/lib/keyboard";
+import { takeFocus, useShortcuts } from "@/lib/keyboard";
 import { useLongList } from "@/lib/long-list";
 import { marksOf } from "@/lib/markup";
 import { networkInfo } from "@/lib/networks";
@@ -190,7 +190,8 @@ function Sent() {
       `[data-post="${wanted}"]`,
     );
     item?.scrollIntoView({ block: "nearest" });
-    item?.focus({ preventScroll: true });
+    // Also from the "View" of a notice.
+    takeFocus(item);
   }, [wanted, found]);
 
   /** The post whose item has the focus, or holds it. */

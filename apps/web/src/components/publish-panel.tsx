@@ -278,13 +278,14 @@ export function PublishPanel({
     sent();
   };
 
-  /** A notice of this workspace that leads to the Queue screen. */
+  /** A notice of this workspace that leads to the post on the Queue screen. */
   const queueNotice = (message: string, description?: string) =>
     toast(message, {
       ...(description && { description }),
       action: {
         label: "View",
-        onClick: () => void navigate({ to: "/queue" }),
+        onClick: () =>
+          void navigate({ to: "/queue", search: { post: draft.id } }),
       },
     });
 

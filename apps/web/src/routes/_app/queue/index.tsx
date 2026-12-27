@@ -124,7 +124,8 @@ function QueueList() {
       `[data-post="${wanted}"]`,
     );
     row?.scrollIntoView({ block: "nearest" });
-    row?.focus({ preventScroll: true });
+    // Also from the "View" of a notice.
+    takeFocus(row);
   }, [wanted, found, shown]);
   // One that is not here, or not any more: this device can have been
   // behind when the address was opened. What the person does with it on
