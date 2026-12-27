@@ -1,6 +1,6 @@
 import type { Tables } from "@pigy/core";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,6 +9,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useNewDraft } from "@/lib/drafts";
 import { emptyPost } from "@/lib/post-name";
 import {
   addMonths,
@@ -73,7 +74,8 @@ const shownPerDay = 3;
  * the queue, at their slots, and those that went out. On a wide screen
  * it is a grid of weeks. On a phone and a tablet, where seven columns
  * leave no room for a word next to a time, it is the days of the month
- * that have a post, as a list.
+ * that have a post, as a list. A day of the grid that is not over offers
+ * to begin a draft for it.
  * Read from the local copy, on the clocks of the time zone of the
  * workspace.
  */
@@ -93,6 +95,7 @@ function Calendar() {
       [year, number],
     ),
   );
+  const newDraft = useNewDraft();
   const navigate = Route.useNavigate();
   const show = (next: Month) => {
     const search = monthToSearch(next);
@@ -171,19 +174,35 @@ function Calendar() {
                     aria-label={dayName(day)}
                     aria-current={day.key === today ? "date" : undefined}
                     className={cn(
-                      "h-24 border p-1 align-top",
+                      "group/day h-24 border p-1 align-top",
                       !day.inMonth && "bg-muted/40 text-muted-foreground",
                     )}
                   >
-                    <span
-                      className={cn(
-                        "inline-flex size-5 items-center justify-center rounded-full text-xs tabular-nums",
-                        day.key === today &&
-                          "bg-primary font-medium text-primary-foreground",
+                    <div className="flex items-start justify-between">
+                      <span
+                        className={cn(
+                          "inline-flex size-5 items-center justify-center rounded-full text-xs tabular-nums",
+                          day.key === today &&
+                            "bg-primary font-medium text-primary-foreground",
+                        )}
+                      >
+                        {day.day}
+                      </span>
+                      {day.key >= today && (
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={`Write for ${dayName(day)}`}
+                          title="Write for this day"
+                          // There all the time for a finger, which nothing
+                          // shows it to.
+                          className="-mb-1 opacity-0 group-focus-within/day:opacity-100 group-hover/day:opacity-100 pointer-coarse:opacity-100"
+                          onClick={() => newDraft("", day.key)}
+                        >
+                          <Plus aria-hidden="true" />
+                        </Button>
                       )}
-                    >
-                      {day.day}
-                    </span>
+                    </div>
                     <ul className="mt-0.5 flex flex-col gap-0.5">
                       {posts.slice(0, shownPerDay).map((entry) => (
                         <li key={entry.id}>

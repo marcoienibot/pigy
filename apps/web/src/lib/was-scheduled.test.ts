@@ -5,17 +5,20 @@ import {
   type Row,
   type TableName,
 } from "@pigy/core";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { inQueueOrder, selectQueue, selectSchedule } from "./queue.ts";
 import { channel, id, post, storage, tablesOf } from "./rows.test-support.ts";
 import {
+  dayMeantFor,
   forgetWasScheduled,
   keepWasScheduled,
   moveWasScheduled,
+  noteMeantFor,
   noteWasScheduled,
   putBackInQueue,
   wasScheduled,
   wasWords,
+  watchWasScheduled,
 } from "./was-scheduled.ts";
 
 const scheduled = (fields: Partial<Row<"post">> = {}) =>
@@ -221,6 +224,45 @@ it("remembers what each post was by itself, and hands it to the draft that an Un
   expect(wasScheduled("live", two.id, store)?.dueAt).toBe(6000);
 });
 
+it("remembers the day that a draft was begun for, which is nothing that it was, until it has been scheduled or is begun anew", () => {
+  const store = storage();
+  const one = scheduled();
+  let heard = 0;
+  const page = new EventTarget();
+  vi.stubGlobal("window", page);
+  const stop = watchWasScheduled(() => {
+    heard += 1;
+  });
+  noteMeantFor("w", one.id, "2027-01-14", store);
+  expect(heard).toBe(1);
+  // Another tab has noted something, of a draft and of something else.
+  const wrote = (key: string | null) =>
+    page.dispatchEvent(Object.assign(new Event("storage"), { key }));
+  wrote(store.key(0));
+  expect(heard).toBe(2);
+  wrote("pigy-theme");
+  expect(heard).toBe(2);
+  // The editor offers to put back what was scheduled, and this was not.
+  expect(wasScheduled("w", one.id, store)).toBeNull();
+  // Deleted, and brought back by an Undo.
+  moveWasScheduled("w", one.id, "again", store);
+  expect(dayMeantFor("w", one.id, store)).toBeNull();
+  expect(dayMeantFor("w", "again", store)).toBe("2027-01-14");
+  stop();
+  heard = 0;
+  wrote(store.key(0));
+  forgetWasScheduled("w", "again", store);
+  expect(heard).toBe(0);
+  vi.unstubAllGlobals();
+  expect(dayMeantFor("w", "again", store)).toBeNull();
+
+  // Taken out of the queue later: the time that it had is what counts.
+  noteMeantFor("w", one.id, "2027-01-14", store);
+  noteWasScheduled("w", one.id, tablesOf({ post: [one] }), store);
+  expect(dayMeantFor("w", one.id, store)).toBeNull();
+  expect(wasScheduled("w", one.id, store)?.dueAt).toBe(5000);
+});
+
 it("drops what it knows of posts that have gone out with the next edit, and nothing else", () => {
   const store = storage();
   const [one, sent, unknown, again] = [1, 2, 3, 4].map(() => scheduled());
@@ -273,6 +315,10 @@ it("knows nothing where the device holds something else", () => {
   for (const kept of ["{", "[1]", ...bad.map((of) => ({ ...good, ...of }))]) {
     store.setItem(key, typeof kept === "string" ? kept : JSON.stringify(kept));
     expect(wasScheduled("w", one.id, store)).toBeNull();
+  }
+  for (const day of ["2027-02-30", "x", 5]) {
+    store.setItem(key, JSON.stringify({ day }));
+    expect(dayMeantFor("w", one.id, store)).toBeNull();
   }
 });
 

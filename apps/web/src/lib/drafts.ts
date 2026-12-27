@@ -19,6 +19,7 @@ import {
 } from "@/lib/media";
 import { namingLines, textsOf } from "@/lib/post-name";
 import { selectDraftTargets, targetsOf } from "@/lib/publish";
+import { forgetWasScheduled, noteMeantFor } from "@/lib/was-scheduled";
 import { useMutate, useSyncedNow, useTogether } from "@/sync/react";
 
 /** One part of a text, as the editor shows it: its row. */
@@ -247,7 +248,8 @@ export function takeFocusOnOpen(id: string): boolean {
  *
  * Without `text` it is a draft to begin: it goes to the accounts that the
  * person last sent a post to on this device. One that is there already and
- * is as this one would be is opened in its place, `selectFreshDraft`.
+ * is as this one would be is opened in its place, `selectFreshDraft`. With
+ * `day`, "2026-01-31", it is meant for that day of the calendar.
  */
 export function useNewDraft() {
   const mutate = useMutate();
@@ -257,7 +259,7 @@ export function useNewDraft() {
   const { workspace } = useRouteContext({ from: "/_app" });
 
   return useCallback(
-    (text: string | readonly string[] = "") => {
+    (text: string | readonly string[] = "", day?: string) => {
       const [first = "", ...more] = typeof text === "string" ? [text] : text;
       const begins = first === "" && more.length === 0;
       const tables = read();
@@ -283,6 +285,9 @@ export function useNewDraft() {
         beginWith(mutate, id, channelIds);
       };
       if (!fresh) together(make);
+      // Also of one that is used again, which may be meant for another day.
+      if (day) noteMeantFor(workspace.id, id, day);
+      else forgetWasScheduled(workspace.id, id);
       focusOnOpen = id;
       void navigate({ to: "/", search: { draft: id } });
     },

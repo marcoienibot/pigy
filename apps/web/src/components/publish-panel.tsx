@@ -56,6 +56,7 @@ import {
 } from "@/lib/publish";
 import {
   claimTimeZone,
+  meantFor,
   noRoom,
   selectSchedule,
   whenInNotice,
@@ -63,10 +64,12 @@ import {
 import { useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import {
+  dayMeantFor,
   putBackInQueue,
   type WasScheduled,
   wasScheduled,
   wasWords,
+  watchWasScheduled,
 } from "@/lib/was-scheduled";
 import {
   useMutate,
@@ -96,7 +99,8 @@ import {
  * again when the time of the post has come. A post that is scheduled
  * leaves the drafts for the Queue screen, and is edited by taking it
  * back. The panel of such a draft says when it was to go out, and puts it
- * back there with one press.
+ * back there with one press. The one of a draft that was begun for a day of
+ * the calendar says the day, and "Schedule…" begins with it.
  */
 export function PublishPanel({
   draft,
@@ -143,8 +147,18 @@ export function PublishPanel({
   const now = useNow();
   // What the draft was before it was taken out of the queue to be edited,
   // read once: the panel is made anew for every draft.
-  const [was] = useState(() => wasScheduled(workspace.id, draft.id));
+  // The day that it was begun for in the calendar is read in the same way.
+  const read = () => ({
+    was: wasScheduled(workspace.id, draft.id),
+    day: dayMeantFor(workspace.id, draft.id),
+  });
+  const [{ was, day }, setNoted] = useState(read);
+  // And again when "New draft" takes up the open draft, which is empty,
+  // here or in another tab.
+  const readAgain = useEffectEvent(() => setNoted(read()));
+  useEffect(() => watchWasScheduled(() => readAgain()), []);
   const wasDue = was?.mode === "custom" ? was.dueAt : null;
+  const meant = day === null ? null : meantFor(day, now, schedule);
 
   const toggle = ({ channel, chosen }: Choice) => {
     if (!chosen) {
@@ -472,6 +486,24 @@ export function PublishPanel({
         </div>
       )}
 
+      {meant && (
+        <p id={`${draft.id}-was`} className="flex items-start gap-1.5 text-xs">
+          <CalendarClock
+            aria-hidden="true"
+            className="mt-px size-3.5 shrink-0"
+          />
+          <span className="min-w-0">
+            Meant for {meant.name}.
+            {meant.time !== null && (
+              <span className="text-muted-foreground">
+                {" "}
+                “Schedule…” begins with that day.
+              </span>
+            )}
+          </span>
+        </p>
+      )}
+
       {choices.length === 0 ? (
         <p className="text-muted-foreground">
           {sandbox
@@ -633,7 +665,7 @@ export function PublishPanel({
         onOpenChange={setScheduling}
         title="Schedule this post"
         schedule={schedule}
-        initial={wasDue}
+        initial={wasDue ?? meant?.time ?? null}
         onSchedule={scheduleFor}
         // Another device may have disconnected the account meanwhile, which
         // disables the button, or removed the part that had the keyboard.

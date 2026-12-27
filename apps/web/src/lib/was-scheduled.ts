@@ -1,6 +1,7 @@
 import type { Tables } from "@pigy/core";
 import {
   inQueueOrder,
+  isDay,
   type Mutate,
   type Schedule,
   selectQueue,
@@ -8,9 +9,11 @@ import {
 } from "@/lib/queue";
 
 /**
- * What a draft was before "Edit" on the Queue screen took it out of the
- * queue: `post.unschedule` clears it from the row, and the editor of the
- * draft says it and offers to put the post back.
+ * What the device knows of when a draft is to go out: what it was before
+ * "Edit" on the Queue screen took it out of the queue, or the day of the
+ * calendar that it was begun for, `noteMeantFor`. The first is cleared from
+ * the row by `post.unschedule`, and the editor of the draft says it and
+ * offers to put the post back.
  *
  * It is a memory of this device alone, in `localStorage`, so that it is
  * there when somebody fixes a typo, closes the app and comes back: the
@@ -18,9 +21,10 @@ import {
  * times and nothing of the text, one entry for each post, so that two
  * tabs never write over each other's.
  *
- * The next "Edit" of the post writes it anew, and "Back to drafts" drops
- * it. Otherwise it is just there: it is read for a draft alone. "Edit"
- * also drops those of posts that have gone out, and all of them go with
+ * The next "Edit" of the post writes it anew. "Back to drafts" drops it,
+ * and so does deleting the draft, once an Undo is no longer offered.
+ * Otherwise it is just there: it is read for a draft alone. "Edit" also
+ * drops those of posts that have gone out, and all of them go with
  * what else the device holds of a person, `keepWasScheduled`.
  */
 export type WasScheduled = {
@@ -52,36 +56,85 @@ const isTime = (value: unknown) =>
 const areIds = (value: unknown) =>
   Array.isArray(value) && value.every((id) => typeof id === "string");
 
+/** What is noted of the draft `id`, as it was written, or null. */
+function notedOf(workspaceId: string, id: string, store: Store) {
+  try {
+    return JSON.parse(store.getItem(keyOf(workspaceId, id)) ?? "null");
+  } catch {
+    return null;
+  }
+}
+
 /** What the draft `id` was, or null for one that nothing is known of. */
 export function wasScheduled(
   workspaceId: string,
   id: string,
   store: Store = localStorage,
 ): WasScheduled | null {
-  try {
-    const was = JSON.parse(store.getItem(keyOf(workspaceId, id)) ?? "null");
-    return (was?.mode === "queue" || was?.mode === "custom") &&
-      (was.dueAt === null || isTime(was.dueAt)) &&
-      areIds(was.before) &&
-      areIds(was.after)
-      ? was
-      : null;
-  } catch {
-    return null;
-  }
+  const was = notedOf(workspaceId, id, store);
+  return (was?.mode === "queue" || was?.mode === "custom") &&
+    (was.dueAt === null || isTime(was.dueAt)) &&
+    areIds(was.before) &&
+    areIds(was.after)
+    ? was
+    : null;
+}
+
+/**
+ * The day of the calendar that the draft `id` was begun for, "2026-01-31"
+ * on the clocks of the workspace, or null for every other.
+ */
+export function dayMeantFor(
+  workspaceId: string,
+  id: string,
+  store: Store = localStorage,
+): string | null {
+  const day = notedOf(workspaceId, id, store)?.day;
+  return isDay(day) ? day : null;
 }
 
 function keep(
   workspaceId: string,
   id: string,
-  was: WasScheduled,
+  what: WasScheduled | { day: string },
   store: Store,
 ): void {
   try {
-    store.setItem(keyOf(workspaceId, id), JSON.stringify(was));
+    store.setItem(keyOf(workspaceId, id), JSON.stringify(what));
   } catch {
     // A device that cannot keep it has an editor that says nothing.
   }
+  for (const heard of watching) heard();
+}
+
+const watching = new Set<() => void>();
+
+/** Calls `heard` when a tab notes or forgets something of a draft. */
+export function watchWasScheduled(heard: () => void): () => void {
+  // The browser tells the other tabs, and not the one that wrote.
+  const elsewhere = ({ key }: StorageEvent) => {
+    if (key?.startsWith(prefix)) heard();
+  };
+  watching.add(heard);
+  window.addEventListener("storage", elsewhere);
+  return () => {
+    watching.delete(heard);
+    window.removeEventListener("storage", elsewhere);
+  };
+}
+
+/**
+ * Notes that the draft `id` was begun for the day `day` of the calendar.
+ * Nothing is scheduled by it: the editor says it, and "Schedule…" there
+ * begins with it. What the draft was before is forgotten.
+ */
+export function noteMeantFor(
+  workspaceId: string,
+  id: string,
+  day: string,
+  store: Store = localStorage,
+): void {
+  keep(workspaceId, id, { day }, store);
 }
 
 export function forgetWasScheduled(
@@ -90,17 +143,18 @@ export function forgetWasScheduled(
   store: Store = localStorage,
 ): void {
   store.removeItem(keyOf(workspaceId, id));
+  for (const heard of watching) heard();
 }
 
-/** Hands what the draft `from` was to `to`, which an Undo made of it. */
+/** Hands what is noted of the draft `from` to `to`, which an Undo made of it. */
 export function moveWasScheduled(
   workspaceId: string,
   from: string,
   to: string,
   store: Store = localStorage,
 ): void {
-  const was = wasScheduled(workspaceId, from, store);
-  if (was) keep(workspaceId, to, was, store);
+  const noted = notedOf(workspaceId, from, store);
+  if (noted) keep(workspaceId, to, noted, store);
   forgetWasScheduled(workspaceId, from, store);
 }
 

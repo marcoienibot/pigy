@@ -107,7 +107,7 @@ import {
 import { useTextLimit } from "@/lib/text-limit";
 import { timeAgo, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { moveWasScheduled } from "@/lib/was-scheduled";
+import { forgetWasScheduled, moveWasScheduled } from "@/lib/was-scheduled";
 import {
   useHasSynced,
   useMutate,
@@ -309,7 +309,15 @@ function Drafts() {
     );
     mutate("post.delete", { id: draft.id });
     // Nothing to bring back of a draft without text and without images.
-    if (draft.empty) return;
+    if (draft.empty) {
+      forgetWasScheduled(workspace.id, draft.id);
+      return;
+    }
+    // Not to be brought back any more, or back under another ID.
+    const gone = () => {
+      forget(notice);
+      forgetWasScheduled(workspace.id, draft.id);
+    };
     const notice: string | number = toast("Draft deleted", {
       duration: undoMs,
       // Its own draft, also when others were deleted after it and their
@@ -318,8 +326,8 @@ function Drafts() {
         label: "Undo",
         onClick: () => restore(draft, went, images, notice, true),
       },
-      onDismiss: () => forget(notice),
-      onAutoClose: () => forget(notice),
+      onDismiss: gone,
+      onAutoClose: gone,
     });
     // The notice outlives this screen. It does not outlive the workspace,
     // where there would be nothing to bring the draft back into: the shell

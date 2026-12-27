@@ -466,6 +466,18 @@ export function dayOfTime(time: number, zone: string): string {
   return dayKey(localTimeAt(zone, time));
 }
 
+/** The day that "2026-01-31" says, or null for what says none. */
+function dayFromKey(key: unknown): LocalDate | null {
+  const match = /^(\d{4,6})-(\d{2})-(\d{2})$/.exec(String(key));
+  if (!match) return null;
+  const [, year, month, day] = match.map(Number);
+  const date = { year: year ?? 0, month: month ?? 0, day: day ?? 0 };
+  // Not one that the calendar does not have, such as 31 February.
+  return dayKey(addDays(date, 0)) === dayKey(date) ? date : null;
+}
+
+export const isDay = (value: unknown) => dayFromKey(value) !== null;
+
 /** The time of day of `time` in `zone`: "09:00". */
 export function clockTime(time: number, zone: string, locale?: string): string {
   return format(locale, zone, { hour: "2-digit", minute: "2-digit" }).format(
@@ -575,14 +587,10 @@ export function timeToInput(time: number, zone: string): string {
  * time would be: `timeOf` of `@pigy/core`.
  */
 export function timeFromInput(value: string, zone: string): number | null {
-  const match = /^(\d{4,6})-(\d{2})-(\d{2})T(\d{2}:\d{2})/.exec(value);
-  if (!match) return null;
-  const [, year, month, day, clock = ""] = match;
+  const [day, clock = ""] = value.split("T");
+  const date = dayFromKey(day);
   const minute = minuteFromInput(clock);
-  const date = { year: Number(year), month: Number(month), day: Number(day) };
-  // A day that the calendar does not have, such as 31 February.
-  if (minute === null || dayKey(addDays(date, 0)) !== dayKey(date)) return null;
-  return timeOf(zone, date, minute);
+  return date && minute !== null ? timeOf(zone, date, minute) : null;
 }
 
 /**
@@ -627,6 +635,41 @@ export function suggestedTime(now: number, zone: string): number {
 
 /** The time of day that the offered days begin with: 9:00. */
 const morning = 9 * 60;
+
+/**
+ * What a draft that is meant for `day`, "2026-01-31", is to be told of it
+ * at `now`: the day in words, with the year where it is not this one, and
+ * the time that the field for scheduling it begins with, which is the first
+ * posting time of that weekday that is still to come, or else 9:00, on the
+ * clocks of the workspace. The time is null where both have passed: the
+ * field then begins as for any draft, which can be tomorrow. All of it is
+ * null for a day that is over.
+ */
+export function meantFor(
+  day: string,
+  now: number,
+  { timeZone, slots }: Pick<Schedule, "timeZone" | "slots">,
+  locale?: string,
+): { name: string; time: number | null } | null {
+  const date = dayFromKey(day);
+  if (!date || day < dayOfTime(now, timeZone)) return null;
+  const { weekday } = addDays(date, 0);
+  const toCome = (minutes: number[]) =>
+    minutes
+      .map((minute) => timeOf(timeZone, date, minute))
+      .filter((time) => time > now);
+  // Not the first of the slots, which can come after the second: where the
+  // clocks are put forward at 2:00, a slot at 2:30 is at 3:30.
+  const slotTimes = toCome(
+    slots.flatMap((slot) => (slot.weekday === weekday ? slot.minute : [])),
+  );
+  const times = slotTimes.length > 0 ? slotTimes : toCome([morning]);
+  const thisYear = localTimeAt(timeZone, now).year === date.year;
+  return {
+    name: dayName(date, locale, thisYear ? undefined : "numeric"),
+    time: times.length > 0 ? Math.min(...times) : null,
+  };
+}
 
 /** A time that the field for scheduling a post is filled with by one press. */
 export type OfferedTime = { label: string; time: number };
@@ -854,11 +897,13 @@ export function entriesByDay(
 export function dayName(
   { year, month, day }: LocalDate,
   locale?: string,
+  withYear?: "numeric",
 ): string {
   return format(locale, "UTC", {
     weekday: "long",
     day: "numeric",
     month: "long",
+    year: withYear,
   }).format(Date.UTC(year, month - 1, day));
 }
 

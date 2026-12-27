@@ -1118,6 +1118,68 @@ test("the calendar shows what is scheduled and what went out on their days, a mo
   await expect(sentPost(page, "Out today")).toBeVisible();
 });
 
+test("a day of the calendar begins a draft that is meant for it, which is scheduled for that day when the person says so", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "a phone has the days with a post, and no grid");
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openSchedule(page);
+  await addTime(page, "10:30", ["Thursday"]);
+  const calendar = page.getByRole("region", { name: "Calendar" });
+  // A year in which the days are known, and far from over: a Thursday,
+  // which has a posting time, and a Friday, which has none.
+  const write = async (day: string) => {
+    await page.goto("/queue/calendar?month=2099-01");
+    await calendar.getByRole("cell", { name: day }).hover();
+    const button = calendar.getByRole("button", { name: `Write for ${day}` });
+    // The buttons of the other days are there for the keyboard alone.
+    await expect(button).toHaveCSS("opacity", "1");
+    await button.click();
+    await expect(editor(page)).toBeFocused();
+    await expect(publishPanel(page)).toContainText(
+      `Meant for ${day.replace(" ", ", ")} 2099.`,
+    );
+  };
+  await write("Thursday 15 January");
+  await write("Friday 16 January");
+  // An untouched draft is used again, for the other day and for none.
+  await expect(draftRow(page, "Empty draft")).toHaveCount(1);
+  await page.getByRole("button", { name: "New draft" }).click();
+  await expect(publishPanel(page)).not.toContainText("Meant for");
+  await expect(draftRow(page, "Empty draft")).toHaveCount(1);
+
+  await write("Friday 16 January");
+  await editor(page).fill("For the day");
+  await chooseChannel(page, grace);
+  const field = page.getByRole("dialog").getByLabel("Date and time");
+  const schedule = publishPanel(page).getByRole("button", {
+    name: "Schedule…",
+  });
+  await schedule.click();
+  await expect(field).toHaveValue("2099-01-16T09:00");
+  await page.keyboard.press("Escape");
+  // The device remembers the day, for somebody who comes back to it.
+  await write("Thursday 15 January");
+  await editor(page).fill("For the other day");
+  await chooseChannel(page, grace);
+  await page.reload();
+  await expect(publishPanel(page)).toContainText(
+    "Meant for Thursday, 15 January 2099.",
+  );
+  await schedule.click();
+  await expect(field).toHaveValue("2099-01-15T10:30");
+  await page.keyboard.press("Enter");
+  await expect(notice(page, "Scheduled for Thu, 15 Jan 2099")).toBeVisible();
+  // A day that is over offers nothing.
+  await page.goto("/queue/calendar?month=2020-01");
+  await expect(
+    calendar.getByRole("cell", { name: "Wednesday 1 January" }),
+  ).toBeVisible();
+  await expect(calendar.getByRole("button", { name: /^Write/ })).toHaveCount(0);
+});
+
 test("every post of a day can be reached from the calendar, which brings it into view in the queue and gives it the focus", async ({
   ownPage: page,
   otherDevice,

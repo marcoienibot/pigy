@@ -8,6 +8,7 @@ import {
   entriesByDay,
   fieldZone,
   lastTimeInput,
+  meantFor,
   minuteFromInput,
   minuteLabel,
   monthFromSearch,
@@ -712,6 +713,56 @@ it("offers 9:00 on the clocks when they are changed before it, and no hour that 
     "Tomorrow, 09:00",
     "2026-04-06T09:00",
   ]);
+});
+
+it("begins to schedule a draft for a day with the first posting time of the weekday that is still to come, or else 9:00", () => {
+  // Wednesday 14 January 2026.
+  const wednesdays = [7 * 60 + 30, 18 * 60].map((minute) => ({
+    id: id(),
+    weekday: 3,
+    minute,
+  }));
+  const meant = (day: string, now: string, slots = wednesdays, zone = rome) => {
+    const said = meantFor(day, at(now), { timeZone: zone, slots }, "en-GB");
+    const time = said?.time ?? null;
+    return said && [said.name, time === null ? null : timeToInput(time, zone)];
+  };
+  const day = "Wednesday 14 January";
+  expect(meant("2026-01-14", "2026-01-07T12:00Z")).toEqual([
+    day,
+    "2026-01-14T07:30",
+  ]);
+  // On the day itself: 9:00 is still to come, and does not take the place
+  // of the posting time in the evening, which is over as well at last.
+  expect(meant("2026-01-14", "2026-01-14T07:00Z")).toEqual([
+    day,
+    "2026-01-14T18:00",
+  ]);
+  expect(meant("2026-01-14", "2026-01-14T17:00Z")).toEqual([day, null]);
+  // Another weekday, and a workspace without posting times.
+  for (const slots of [wednesdays, []]) {
+    expect(meant("2026-01-15", "2026-01-07T12:00Z", slots)).toEqual([
+      "Thursday 15 January",
+      "2026-01-15T09:00",
+    ]);
+  }
+  // The clocks are put forward at 2:00 on 29 March, and show no 2:30.
+  const skipped = [{ id: id(), weekday: 0, minute: 150 }];
+  const then = "2026-03-01T12:00Z";
+  expect(meant("2026-03-29", then, skipped)).toEqual([
+    "Sunday 29 March",
+    "2026-03-29T03:30",
+  ]);
+  // So a slot that is later in the list is the first.
+  const both = [...skipped, { id: id(), weekday: 0, minute: 180 }];
+  expect(meant("2026-03-29", then, both)?.[1]).toBe("2026-03-29T03:00");
+  // The year is said where it is not this one.
+  expect(meant("2027-01-14", then)?.[0]).toBe("Thursday, 14 January 2027");
+  // Over in Auckland, where it is the 15th, and not in Rome.
+  expect(meant("2026-01-14", "2026-01-14T12:00Z")?.[0]).toBe(day);
+  expect(
+    meant("2026-01-14", "2026-01-14T12:00Z", [], "Pacific/Auckland"),
+  ).toBeNull();
 });
 
 it("fills in what an offered time means when it is pressed, not when it was shown", () => {
