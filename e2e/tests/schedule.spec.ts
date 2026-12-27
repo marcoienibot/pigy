@@ -354,16 +354,16 @@ test("a time is filled in for the moment of the press, and what is half typed st
 
   // The field of a phone is chosen from and not typed into.
   if (isMobile) return;
-  // A month that is taken out leaves a field that says no time, and the
-  // rest of it stands, also over a minute that passes. The month is the
-  // first part of the field: the browser lays it out by its own language,
-  // American English, and not by the one that a page is given.
+  // A part that is taken out leaves a field that says no time, and the
+  // rest of it stands, also over a minute that passes. Which part is the
+  // first of the field goes by the language of the machine, and not by the
+  // one that a page is given: the month, the day or the year.
   await field.focus();
   await page.keyboard.press("Backspace");
   await expect(field).toHaveValue("");
   await page.clock.runFor(61_000);
   await page.keyboard.type("11");
-  await expect(field).toHaveValue("2031-11-08T09:00");
+  await expect(field).toHaveValue(/^(2031-11-08|2031-05-11|0011-05-08)T09:00$/);
 });
 
 test("the Queue screen and the calendar say whose clocks their times are on, where those are not the clocks of the device", async ({
