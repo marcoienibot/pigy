@@ -7,7 +7,7 @@ import {
 } from "@pigy/core";
 import { expect, it } from "vitest";
 import { inQueueOrder, selectQueue, selectSchedule } from "./queue.ts";
-import { channel, id, post, tablesOf } from "./rows.test-support.ts";
+import { channel, id, post, storage, tablesOf } from "./rows.test-support.ts";
 import {
   forgetWasScheduled,
   keepWasScheduled,
@@ -17,20 +17,6 @@ import {
   wasScheduled,
   wasWords,
 } from "./was-scheduled.ts";
-
-/** A `localStorage` in memory. */
-function storage() {
-  const values = new Map<string, string>();
-  return {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => void values.set(key, value),
-    removeItem: (key: string) => void values.delete(key),
-    key: (index: number) => [...values.keys()][index] ?? null,
-    get length() {
-      return values.size;
-    },
-  };
-}
 
 const scheduled = (fields: Partial<Row<"post">> = {}) =>
   post({ status: "scheduled", mode: "custom", dueAt: 5000, ...fields });

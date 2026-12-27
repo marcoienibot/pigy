@@ -3,6 +3,7 @@ import {
   backToList,
   channelChoice,
   channelRows,
+  chooseChannel,
   connectionOf,
   connectSimulated,
   connectSimulatedBluesky,
@@ -11,6 +12,7 @@ import {
   counterOf,
   deliveryTo,
   draftRow,
+  draftRows,
   editor,
   expectSync,
   expectWorkspace,
@@ -458,6 +460,89 @@ test("a lost answer makes pigy wait as long as it would for real, and then find 
   await expect(delivery).toContainText("Sent", { timeout: 120_000 });
   await openScreen(page, "Simulator");
   await expect(posted).toHaveCount(1);
+});
+
+test("a new draft begins with the accounts that the person last posted to on the device, and no draft that is there gets or loses one", async ({
+  ownPage: page,
+  otherDevice,
+  isMobile,
+}) => {
+  // Two accounts and a second device come first, which is most of the time
+  // that other tests have for all they do.
+  test.setTimeout(90_000);
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await connectSimulatedBluesky(page, graceOnBluesky);
+  await openScreen(page, "Drafts");
+  const newDraft = page.getByRole("button", { name: "New draft" });
+  const chosenOn = (device: Page) =>
+    publishPanel(device).getByRole("button", { pressed: true });
+
+  // Another device has an empty draft open that goes to Bluesky alone, and
+  // loses its connection: nobody hears of what is written there.
+  const other = await otherDevice();
+  const connection = await connectionOf(other);
+  // Only sockets opened from here on go through the connection.
+  await other.reload();
+  await other.getByRole("button", { name: "New draft" }).click();
+  await chooseChannel(other, graceOnBluesky);
+  await expectSync(other, "Synced");
+  await expect(draftRows(page)).toHaveCount(1);
+  await connection.cut();
+  await editor(other).fill("For Bluesky alone");
+
+  // On this device nobody has posted yet, so a new draft goes nowhere. It
+  // is not the one of the other device, which has an account.
+  await newDraft.click();
+  await expect(chosenOn(page)).toHaveCount(0);
+  await editor(page).fill("To both accounts");
+  await chooseChannel(page, grace);
+  await chooseChannel(page, graceOnBluesky);
+  await publishPanel(page).getByRole("button", { name: "Publish now" }).click();
+  await expect(editor(page)).toHaveCount(0);
+
+  await newDraft.click();
+  await expect(chosenOn(page)).toHaveCount(2);
+  // The keyboard is in the text, from where the keys publish: who hears
+  // the screen is told there where the draft goes.
+  await expect(editor(page)).toBeFocused();
+  await expect(editor(page)).toHaveAccessibleDescription(
+    `The post goes to ${grace} on Mastodon and ${graceOnBluesky} on Bluesky.`,
+  );
+
+  // Pressed again, it opens the same draft. After another choice by hand it
+  // makes another, and the choice stays with the first.
+  const rows = async (count: number) => {
+    await backToList(page, isMobile);
+    await expect(draftRows(page)).toHaveCount(count);
+  };
+  await rows(2);
+  await newDraft.click();
+  await rows(2);
+  await newDraft.click();
+  await channelChoice(page, graceOnBluesky).click();
+  await expect(chosenOn(page)).toHaveCount(1);
+  const byHand = page.url();
+  await rows(2);
+  await newDraft.click();
+  await expect(chosenOn(page)).toHaveCount(2);
+  await rows(3);
+  await page.goto(byHand);
+  await expect(chosenOn(page)).toHaveCount(1);
+  await expect(channelChoice(page, grace)).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  // Nor has the draft of the other device been given an account.
+  await connection.restore();
+  await expectSync(other, "Synced");
+  await expect(editor(other)).toHaveValue("For Bluesky alone");
+  await expect(chosenOn(other)).toHaveCount(1);
+  await expect(channelChoice(other, graceOnBluesky)).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
 });
 
 test("a post that is published offline goes out when the device is back, and says so meanwhile", async ({

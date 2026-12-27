@@ -42,7 +42,7 @@ const keyOf = (workspaceId: string, id: string) =>
 const neighbours = 10;
 
 /** Where it is kept: `localStorage`, or what a test puts in its place. */
-type Store = Pick<
+export type Store = Pick<
   Storage,
   "getItem" | "setItem" | "removeItem" | "key" | "length"
 >;
@@ -104,7 +104,7 @@ export function moveWasScheduled(
   forgetWasScheduled(workspaceId, from, store);
 }
 
-const keysOf = (store: Store) =>
+export const keysOf = (store: Store) =>
   Array.from({ length: store.length }, (_, index) => store.key(index) ?? "");
 
 /**

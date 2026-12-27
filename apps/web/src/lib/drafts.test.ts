@@ -3,10 +3,13 @@ import {
   ownTextRefused,
   restoreOwnText,
   selectDrafts,
+  selectFreshDraft,
   threadLabel,
 } from "@/lib/drafts";
 import { selectPartImages } from "@/lib/media";
 import {
+  channel,
+  id,
   media,
   part,
   partMedia,
@@ -109,7 +112,6 @@ describe("selectDrafts", () => {
     );
     expect(item).toMatchObject({
       empty: false,
-      untouched: false,
       // The first text of an account that has something in it, in its
       // order, and not a mix of the texts.
       title: "For Grace",
@@ -123,7 +125,7 @@ describe("selectDrafts", () => {
     const image = media();
     const rows = { post: [draft], post_part: [text], media: [image] };
     const [without] = selectDrafts(tablesOf(rows));
-    expect(without).toMatchObject({ empty: true, untouched: true, title: "" });
+    expect(without).toMatchObject({ empty: true, title: "" });
     // The same rows with the image in the part: the draft is somebody's
     // work, which "New draft" must not take up and a deletion must offer
     // to bring back.
@@ -132,7 +134,6 @@ describe("selectDrafts", () => {
     );
     expect(withImage).toMatchObject({
       empty: false,
-      untouched: false,
       title: "Image",
     });
   });
@@ -164,7 +165,7 @@ describe("selectDrafts", () => {
     ).toBe("1 image and 1 video");
   });
 
-  it("calls a draft untouched only when it has no text and goes nowhere", () => {
+  it("takes a draft that only goes somewhere for an empty one, and not one with a text for its account", () => {
     const blank = post();
     const chosen = post();
     const customized = post();
@@ -179,7 +180,7 @@ describe("selectDrafts", () => {
         post_target: [toChosen, toCustomized],
         post_part: [
           part(blank.id, { text: "" }),
-          // Empty, and somebody has chosen where it goes.
+          // Empty, with an account, as every draft after the first post.
           part(chosen.id, { text: "" }),
           // Empty of its own, with a text for its account.
           part(customized.id, { text: "" }),
@@ -187,10 +188,9 @@ describe("selectDrafts", () => {
         ],
       }),
     );
-    // "New draft" takes up the first again, and neither of the others.
     expect(
-      Object.fromEntries(drafts.map((draft) => [draft.id, draft.untouched])),
-    ).toEqual({ [blank.id]: true, [chosen.id]: false, [customized.id]: false });
+      Object.fromEntries(drafts.map((draft) => [draft.id, draft.empty])),
+    ).toEqual({ [blank.id]: true, [chosen.id]: true, [customized.id]: false });
   });
 
   it("hands out another draft when its account went with its text, which leaves the row of the post as it was", () => {
@@ -207,8 +207,8 @@ describe("selectDrafts", () => {
     );
     // What a disconnect of the channel does: no mutator touches the post.
     const [after] = selectDrafts(tablesOf({ post: [draft], post_part: [own] }));
-    expect(before).toMatchObject({ title: "Written", untouched: false });
-    expect(after).toMatchObject({ title: "", empty: true, untouched: true });
+    expect(before).toMatchObject({ title: "Written", empty: false });
+    expect(after).toMatchObject({ title: "", empty: true });
   });
 
   it("hands out the same draft for the same rows, and another when a part has changed", () => {
@@ -316,5 +316,64 @@ describe("restoreOwnText", () => {
       [1, gulls.id, ""],
       [1, terns.id, "Terns"],
     ]);
+  });
+});
+
+describe("selectFreshDraft", () => {
+  const [ada, grace] = [channel(), channel()];
+  const taken = (
+    tables: Partial<Parameters<typeof tablesOf>[0]>,
+    ...channelIds: string[]
+  ) => selectFreshDraft(tablesOf(tables), channelIds)?.id;
+
+  it("takes up a draft with nothing in it that goes to exactly the accounts of a new one", () => {
+    const draft = post();
+    const rows = {
+      post: [draft],
+      post_part: [part(draft.id, { text: "" })],
+      post_target: [target(draft.id, ada.id), target(draft.id, grace.id)],
+    };
+    expect(taken(rows, grace.id, ada.id)).toBe(draft.id);
+    // One account more or less was chosen for it, on this device or on
+    // another: it is left as it is.
+    expect(taken(rows, ada.id)).toBeUndefined();
+    expect(taken(rows)).toBeUndefined();
+    expect(taken(rows, ada.id, grace.id, id())).toBeUndefined();
+    expect(taken(rows, ada.id, id())).toBeUndefined();
+    const text = [part(draft.id, { text: "Mine" })];
+    expect(
+      taken({ ...rows, post_part: text }, ada.id, grace.id),
+    ).toBeUndefined();
+  });
+
+  it("leaves a draft of white space, and a thread of empty parts", () => {
+    const draft = post();
+    const empty = part(draft.id, { text: "" });
+    // Both are called an empty draft in the list.
+    expect(
+      taken({ post: [draft], post_part: [{ ...empty, text: " \n" }] }),
+    ).toBeUndefined();
+    const second = part(draft.id, { text: "", position: 1 });
+    expect(
+      taken({ post: [draft], post_part: [empty, second] }),
+    ).toBeUndefined();
+  });
+
+  it("leaves a draft with a text of its own for an account, also while that is empty", () => {
+    const draft = post();
+    const toAda = target(draft.id, ada.id);
+    expect(
+      taken(
+        {
+          post: [draft],
+          post_part: [
+            part(draft.id, { text: "" }),
+            part(draft.id, { text: "", targetId: toAda.id }),
+          ],
+          post_target: [toAda],
+        },
+        ada.id,
+      ),
+    ).toBeUndefined();
   });
 });

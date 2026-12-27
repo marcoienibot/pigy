@@ -805,6 +805,18 @@ export function channelChoice(page: Page, handle: string): Locator {
 }
 
 /**
+ * Has the open draft go to the channel of `handle`. It can go there
+ * already: a new draft begins with the accounts of the last post.
+ */
+export async function chooseChannel(page: Page, handle: string): Promise<void> {
+  const choice = channelChoice(page, handle);
+  if ((await choice.getAttribute("aria-pressed")) !== "true") {
+    await choice.click();
+  }
+  await expect(choice).toHaveAttribute("aria-pressed", "true");
+}
+
+/**
  * Writes a new draft with `text` and publishes it to the channel of
  * `handle` from its editor, as a person does. Starts and ends on the
  * Drafts screen.
@@ -816,11 +828,7 @@ export async function publishDraft(
 ): Promise<void> {
   await page.getByRole("button", { name: "New draft" }).click();
   await editor(page).fill(text);
-  await channelChoice(page, handle).click();
-  await expect(channelChoice(page, handle)).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await chooseChannel(page, handle);
   await publishPanel(page).getByRole("button", { name: "Publish now" }).click();
   // A draft that is published is a draft no more: the editor closes.
   await expect(editor(page)).toHaveCount(0);

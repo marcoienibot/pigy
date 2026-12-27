@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { keepOnDeviceOnce } from "@/lib/device-storage";
+import { beginWith, focusWhenOpened } from "@/lib/drafts";
+import { lastAccounts } from "@/lib/last-accounts";
 import { attachCheckedFile, checkFiles, uploadsFor } from "@/lib/media";
 import {
   dropShared,
@@ -18,7 +20,12 @@ import {
   showingFiles,
 } from "@/lib/share";
 import { environmentLabels } from "@/lib/workspace";
-import { useMutate, useSyncState, useTogether } from "@/sync/react";
+import {
+  useMutate,
+  useSyncedNow,
+  useSyncState,
+  useTogether,
+} from "@/sync/react";
 
 /**
  * Where what another app shares to pigy arrives: the share target of the
@@ -55,6 +62,7 @@ function Share() {
   const navigate = useNavigate();
   const mutate = useMutate();
   const together = useTogether();
+  const tablesNow = useSyncedNow();
   const { unsaved } = useSyncState();
   // From the address as the browser has it: see `sharedFrom`. Read once,
   // when the screen is made, which it is anew in the other workspace when
@@ -143,6 +151,11 @@ function Share() {
     const partId = uuidv7(new Date());
     together(() => {
       mutate("post.create", { id, partId, text });
+      beginWith(
+        mutate,
+        id,
+        lastAccounts(workspace.id, tablesNow().channel, Date.now()),
+      );
       for (const file of pending) {
         attachCheckedFile(file, partId, file.mediaId, mutate);
       }
@@ -156,6 +169,8 @@ function Share() {
     if (controller.signal.aborted) return;
     dropShared();
     keepOnDeviceOnce();
+    // The button that had the keyboard goes with this screen.
+    focusWhenOpened(id);
     // In the place of this address, so that going back does not offer
     // the same thing again.
     void navigate({ to: "/", search: { draft: id }, replace: true });

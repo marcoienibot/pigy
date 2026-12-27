@@ -1,6 +1,7 @@
 import {
   backToList,
   channelChoice,
+  chooseChannel,
   connectSimulated,
   connectSimulatedBluesky,
   connectSimulatedLinkedIn,
@@ -39,15 +40,6 @@ import { mp4 } from "../videos.ts";
 
 /** A page of the simulated web, with a card to show. */
 const link = "https://example.test/";
-
-/** Chooses the channel of `handle` for the open draft. */
-async function choose(page: Page, handle: string): Promise<void> {
-  await channelChoice(page, handle).click();
-  await expect(channelChoice(page, handle)).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-}
 
 /**
  * What decides where the letters of a field stand, and of the layer
@@ -331,7 +323,7 @@ test("the marks are those of the accounts that get the text, and the editor says
   await editor(page).fill("Thanks @ada: example.com #one #two");
 
   // LinkedIn alone: its hashtags, and no mention, which the editor says.
-  await choose(page, graceOnLinkedIn);
+  await chooseChannel(page, graceOnLinkedIn);
   expect(await marksIn(editor(page))).toEqual(["hashtag #one", "hashtag #two"]);
   await expect(markNotes(editor(page)).getByRole("listitem")).toHaveText([
     "example.com is text on LinkedIn. Write an address with https:// for it to be a link there.",
@@ -340,8 +332,8 @@ test("the marks are those of the accounts that get the text, and the editor says
 
   // With Mastodon and Threads: the mention is one for two of the three,
   // and the second tag for two of them, which the marks show.
-  await choose(page, grace);
-  await choose(page, graceOnThreads);
+  await chooseChannel(page, grace);
+  await chooseChannel(page, graceOnThreads);
   expect(await marksIn(editor(page))).toEqual([
     "mention @ada (not everywhere)",
     "hashtag #one",
@@ -362,7 +354,7 @@ test("a mention on Bluesky is marked for an account that there is, and said to b
   await connectSimulatedBluesky(page, graceOnBluesky);
   await openScreen(page, "Drafts");
   await page.getByRole("button", { name: "New draft" }).click();
-  await choose(page, graceOnBluesky);
+  await chooseChannel(page, graceOnBluesky);
   await editor(page).fill("Hi @ada.bsky.test and @nobody.bsky.test and @ada");
 
   // The server is asked which handles are accounts, as a post would
@@ -384,8 +376,8 @@ test("the first link of a part is previewed with what its page says of itself, a
   await connectSimulated(page, grace);
   await openScreen(page, "Drafts");
   await page.getByRole("button", { name: "New draft" }).click();
-  await choose(page, graceOnBluesky);
-  await choose(page, grace);
+  await chooseChannel(page, graceOnBluesky);
+  await chooseChannel(page, grace);
   await editor(page).fill(`Read ${link} and https://news.example.test/story`);
 
   const preview = linkPreview(editor(page));
@@ -613,7 +605,7 @@ test("a handle is looked up once for the parts that are opened together, and one
   await connectSimulatedBluesky(page, graceOnBluesky);
   await openScreen(page, "Drafts");
   await page.getByRole("button", { name: "New draft" }).click();
-  await choose(page, graceOnBluesky);
+  await chooseChannel(page, graceOnBluesky);
   await editor(page).fill("Hi @ada.bsky.test and @grace.bsky.test");
   await addPart(page, 2, "And @ada.bsky.test with @alan.bsky.test");
   await expectSync(page, "Synced");
@@ -710,7 +702,7 @@ test("a scheduled post with a link, a mention and a tag reads as its text on the
   await connectSimulatedBluesky(page, graceOnBluesky);
   await openScreen(page, "Drafts");
   await page.getByRole("button", { name: "New draft" }).click();
-  await choose(page, graceOnBluesky);
+  await chooseChannel(page, graceOnBluesky);
   const text = `Thanks @ada.bsky.test for ${link} #pigyQueue`;
   await editor(page).fill(text);
   const marks = [
@@ -799,8 +791,8 @@ test("each network is said to show the card of the link that it leads with, and 
   await connectSimulatedLinkedIn(page, graceOnLinkedIn);
   await openScreen(page, "Drafts");
   await page.getByRole("button", { name: "New draft" }).click();
-  await choose(page, graceOnBluesky);
-  await choose(page, graceOnLinkedIn);
+  await chooseChannel(page, graceOnBluesky);
+  await chooseChannel(page, graceOnLinkedIn);
   // An address without its scheme is a link on Bluesky alone: Bluesky
   // leads with it, and LinkedIn with the address after it.
   await editor(page).fill(`example.com and ${link}`);
@@ -951,7 +943,7 @@ test("a post goes out with its link, its mention and its tag, and the Sent scree
   const text = `Thanks @ada.bsky.test, read ${article} #pigy`;
   await page.getByRole("button", { name: "New draft" }).click();
   await editor(page).fill(text);
-  await choose(page, graceOnBluesky);
+  await chooseChannel(page, graceOnBluesky);
   await publishPanel(page).getByRole("button", { name: "Publish now" }).click();
   await expect(editor(page)).toHaveCount(0);
 

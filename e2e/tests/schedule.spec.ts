@@ -1,6 +1,7 @@
 import {
   backToList,
   channelChoice,
+  chooseChannel,
   connectionOf,
   connectSimulated,
   connectSimulatedBluesky,
@@ -85,11 +86,7 @@ async function act(page: Page, text: string, action: string) {
 async function draftFor(page: Page, text: string) {
   await page.getByRole("button", { name: "New draft" }).click();
   await editor(page).fill(text);
-  await channelChoice(page, grace).click();
-  await expect(channelChoice(page, grace)).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await chooseChannel(page, grace);
 }
 
 /** Writes a draft and adds it to the queue from its editor. */
@@ -1183,7 +1180,7 @@ test("a post that is taken out of the queue to be edited says when it was to go 
   // it there.
   await expect(editor(page)).toBeFocused();
   await expect(editor(page)).toHaveAccessibleDescription(
-    /^Was queued for .+ As a draft it does not go out\.$/,
+    /^The post goes to .+\. Was queued for .+ As a draft it does not go out\.$/,
   );
   await editor(page).fill("Second, corrected");
   // Another draft was never in the queue, and says nothing.

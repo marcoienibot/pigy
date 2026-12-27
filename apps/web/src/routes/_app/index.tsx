@@ -1608,11 +1608,12 @@ const PartField = memo(function PartField({
           dir="auto"
           data-part={part.id}
           aria-label={label}
-          // With what the publish panel says of a draft that was in the
-          // queue, where it does: "Edit" there leads into this field.
+          // With what the publish panel says of where the draft goes, and
+          // of one that was in the queue, where it does: "New draft" and
+          // "Edit" there lead into this field.
           aria-describedby={
             [
-              index === 0 && `${part.postId}-was`,
+              index === 0 && `${part.postId}-goes ${part.postId}-was`,
               notes.length > 0 && `${part.id}-notes`,
             ]
               .filter(Boolean)

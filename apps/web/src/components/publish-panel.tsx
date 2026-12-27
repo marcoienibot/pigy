@@ -41,9 +41,10 @@ import {
   useKeyDown,
   withMod,
 } from "@/lib/keyboard";
+import { noteLastAccounts } from "@/lib/last-accounts";
 import { selectPartImages } from "@/lib/media";
 import { refusedChange } from "@/lib/mutations";
-import { connectableNetworks, networkInfo } from "@/lib/networks";
+import { accountOn, connectableNetworks, networkInfo } from "@/lib/networks";
 import { undoMs } from "@/lib/notices";
 import {
   audienceOf,
@@ -118,6 +119,7 @@ export function PublishPanel({
   const navigate = useNavigate();
   const offline = useSyncState().connection === "offline";
   const { choices, blocked } = composer;
+  const goesTo = choices.filter(({ chosen }) => chosen);
   // An upload can lose its connection while sync still has one.
   const uploads = useUploads();
   const waiting = useSyncExternalStore(uploads.subscribe, () =>
@@ -210,6 +212,15 @@ export function PublishPanel({
     });
   };
 
+  /** The person has sent the draft on its way, now or for later. */
+  const sent = () => {
+    noteLastAccounts(
+      workspace.id,
+      goesTo.map(({ channel }) => channel.id),
+    );
+    onPublished();
+  };
+
   const publish = () => {
     if (blocked) return;
     mutate("post.publish", { id: draft.id });
@@ -250,7 +261,7 @@ export function PublishPanel({
             },
       });
     }
-    onPublished();
+    sent();
   };
 
   /** A notice of this workspace that leads to the Queue screen. */
@@ -284,7 +295,7 @@ export function PublishPanel({
         ? "The post is scheduled on this device, and on the server once pigy can reach it."
         : undefined,
     );
-    onPublished();
+    sent();
   };
 
   /**
@@ -321,7 +332,7 @@ export function PublishPanel({
         },
       });
     }
-    onPublished();
+    sent();
   };
 
   /** Puts the draft back to when it was to go out. */
@@ -418,6 +429,18 @@ export function PublishPanel({
       aria-label="Publish"
       className="flex max-h-1/2 shrink-0 flex-col gap-2 overflow-y-auto border-t px-4 py-3 md:px-6"
     >
+      {goesTo.length > 0 && (
+        // For the first field of the editor, which is described by it: a
+        // new draft begins with accounts, and the keys that publish it are
+        // pressed in the text, before a screen reader gets to the choice.
+        <p id={`${draft.id}-goes`} hidden>
+          The post goes to{" "}
+          {new Intl.ListFormat("en").format(
+            goesTo.map(({ channel }) => accountOn(channel)),
+          )}
+          .
+        </p>
+      )}
       {was && (
         <div className="flex items-center justify-between gap-3">
           <p

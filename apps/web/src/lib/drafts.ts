@@ -7,8 +7,9 @@ import {
   type Tables,
   uuidv7,
 } from "@pigy/core";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouteContext } from "@tanstack/react-router";
 import { useCallback } from "react";
+import { lastAccounts } from "@/lib/last-accounts";
 import {
   attachAgain,
   imagesOf,
@@ -17,6 +18,7 @@ import {
   selectPartImages,
 } from "@/lib/media";
 import { namingLines, textsOf } from "@/lib/post-name";
+import { selectDraftTargets, targetsOf } from "@/lib/publish";
 import { useMutate, useSyncedNow, useTogether } from "@/sync/react";
 
 /** One part of a text, as the editor shows it: its row. */
@@ -32,15 +34,12 @@ export type Draft = {
    */
   parts: readonly Part[];
   /**
-   * Nothing is written in it: no part has anything in it, of the post's
-   * own text or of a text that is written for one account.
+   * Nothing is written in it, and nothing attached: no part has anything
+   * in it, of the post's own text or of a text that is written for one
+   * account. The accounts that it goes to are not counted: a new draft
+   * begins with some.
    */
   empty: boolean;
-  /**
-   * Nobody has done anything with it: it is empty, and goes nowhere. Such
-   * a draft is what "New draft" takes up again in place of making another.
-   */
-  untouched: boolean;
   /**
    * The first line that has something in it: of the post's own text, or
    * of a text for one account where the post's own has nothing. A draft
@@ -61,8 +60,6 @@ type Made = {
   draft: Draft;
   /** The parts that are written for single accounts, in a fixed order. */
   forAccounts: readonly Part[];
-  /** How many accounts the draft goes to. */
-  targets: number;
   /** What each part has attached: of its own text, then of the others. */
   attached: readonly (readonly PartImage[])[];
 };
@@ -79,9 +76,9 @@ type Made = {
  * of its fields to render again.
  *
  * The row of the post does not say all of it: an account that is
- * disconnected takes its target and its text with it and leaves the post
- * as it was, and so does an image whose upload has ended. So the parts for
- * accounts, the number of targets and what is attached are compared too.
+ * disconnected takes the text that was written for it with it and leaves
+ * the post as it was, and so does an image whose upload has ended. So the
+ * parts for accounts and what is attached are compared too.
  */
 const made = new WeakMap<Row<"post">, Made>();
 
@@ -92,7 +89,6 @@ function draftOf(
   post: Row<"post">,
   parts: readonly Part[],
   forAccounts: readonly Part[],
-  targets: number,
   images: PartImages,
 ): Draft {
   const attached = [...parts, ...forAccounts].map(({ id }) =>
@@ -101,7 +97,6 @@ function draftOf(
   const before = made.get(post);
   if (
     before &&
-    before.targets === targets &&
     same(before.attached, attached) &&
     same(before.draft.parts, parts) &&
     same(before.forAccounts, forAccounts)
@@ -118,12 +113,11 @@ function draftOf(
     id: post.id,
     parts,
     empty,
-    untouched: empty && targets === 0,
     title: lines[0] ?? "",
     snippet: lines.slice(1).join(" ").slice(0, snippetLength),
     updatedAt: post.updatedAt,
   };
-  made.set(post, { draft, forAccounts, targets, attached });
+  made.set(post, { draft, forAccounts, attached });
   return draft;
 }
 
@@ -139,10 +133,6 @@ export function selectDrafts(tables: Tables): Draft[] {
     const text = of.get(part.postId);
     if (text) text.push(part);
     else of.set(part.postId, [part]);
-  }
-  const targets = new Map<string, number>();
-  for (const { postId } of tables.post_target.values()) {
-    targets.set(postId, (targets.get(postId) ?? 0) + 1);
   }
 
   const images = selectPartImages(tables);
@@ -161,7 +151,6 @@ export function selectDrafts(tables: Tables): Draft[] {
             a.position - b.position ||
             (a.id < b.id ? -1 : 1),
         ),
-        targets.get(post.id) ?? 0,
         images,
       ),
     );
@@ -171,6 +160,56 @@ export function selectDrafts(tables: Tables): Draft[] {
   return drafts.sort(
     (a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1),
   );
+}
+
+type Mutate = <Name extends MutatorName>(
+  name: Name,
+  args: MutatorArgs<Name>,
+) => void;
+
+/**
+ * Has the draft `postId` go to `channelIds`, the accounts that a new draft
+ * begins with, `lastAccounts`: for a draft of the person's own that was
+ * made just now. Not for one that is a copy of something: that goes where
+ * the other went, or, as a text that was refused, nowhere.
+ */
+export function beginWith(
+  mutate: Mutate,
+  postId: string,
+  channelIds: readonly string[],
+): void {
+  for (const channelId of channelIds) {
+    mutate("target.add", { id: uuidv7(new Date()), postId, channelId });
+  }
+}
+
+/**
+ * The draft that "New draft" takes up again in place of making another:
+ * one that is as the new one would be. It is one part without a letter,
+ * not even a space, and without an attachment, goes to exactly the
+ * accounts `channelIds` and has no text of its own for any of them. Every other draft is somebody's, also an empty one: another device
+ * may be writing in it, and this one has not heard of it.
+ */
+export function selectFreshDraft(
+  tables: Tables,
+  channelIds: readonly string[],
+): Draft | undefined {
+  const targets = selectDraftTargets(tables);
+  const customized = new Set<string>();
+  for (const { postId, targetId } of tables.post_part.values()) {
+    if (targetId !== null) customized.add(postId);
+  }
+  return selectDrafts(tables).find(({ id, parts, empty }) => {
+    const its = targetsOf(targets, id);
+    return (
+      empty &&
+      parts.length === 1 &&
+      parts[0]?.text === "" &&
+      !customized.has(id) &&
+      its.size === channelIds.length &&
+      channelIds.every((channelId) => its.has(channelId))
+    );
+  });
 }
 
 /** What the list says of the length of a thread, or null for one part. */
@@ -204,24 +243,29 @@ export function takeFocusOnOpen(id: string): boolean {
 /**
  * Returns the function behind "New draft": it opens a draft to write in,
  * with `text` if that is given, or with a thread of the parts `text` for
- * several. A draft that is there already and that nobody has done
- * anything with is used rather than making another: one without text,
- * without a text for an account, and that goes nowhere.
+ * several.
+ *
+ * Without `text` it is a draft to begin: it goes to the accounts that the
+ * person last sent a post to on this device. One that is there already and
+ * is as this one would be is opened in its place, `selectFreshDraft`.
  */
 export function useNewDraft() {
   const mutate = useMutate();
   const together = useTogether();
   const read = useSyncedNow();
   const navigate = useNavigate();
+  const { workspace } = useRouteContext({ from: "/_app" });
 
   return useCallback(
     (text: string | readonly string[] = "") => {
       const [first = "", ...more] = typeof text === "string" ? [text] : text;
-      const untouched =
-        first === "" && more.length === 0
-          ? selectDrafts(read()).find((draft) => draft.untouched)?.id
-          : undefined;
-      const id = untouched ?? uuidv7(new Date());
+      const begins = first === "" && more.length === 0;
+      const tables = read();
+      const channelIds = begins
+        ? lastAccounts(workspace.id, tables.channel, Date.now())
+        : [];
+      const fresh = begins ? selectFreshDraft(tables, channelIds) : undefined;
+      const id = fresh?.id ?? uuidv7(new Date());
       const make = () => {
         let last = uuidv7(new Date());
         mutate("post.create", { id, partId: last, text: first });
@@ -236,12 +280,13 @@ export function useNewDraft() {
           });
           last = partId;
         }
+        beginWith(mutate, id, channelIds);
       };
-      if (!untouched) together(make);
+      if (!fresh) together(make);
       focusOnOpen = id;
       void navigate({ to: "/", search: { draft: id } });
     },
-    [mutate, together, read, navigate],
+    [mutate, together, read, navigate, workspace.id],
   );
 }
 
@@ -280,10 +325,7 @@ export function ownTextRefused(
  * one mutation for a long text. Returns the IDs of the parts of the text.
  */
 export function restoreOwnText(
-  mutate: <Name extends MutatorName>(
-    name: Name,
-    args: MutatorArgs<Name>,
-  ) => void,
+  mutate: Mutate,
   postId: string,
   channelId: string,
   parts: readonly { id: string; text: string }[],

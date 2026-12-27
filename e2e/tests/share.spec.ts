@@ -187,6 +187,9 @@ test("what is shared is shown with the text and the link put together, and becom
   await expect(editor(page)).toHaveValue(
     "A fine article\n\nhttps://example.com/article",
   );
+  // The button is gone. Left on the page, the keyboard would publish with
+  // the next Ctrl+Enter and nobody would have heard where the draft goes.
+  await expect(editor(page)).toBeFocused();
   // In the sandbox, which this device showed last, and on to the draft:
   // the address of the share is gone from the history.
   await expect(page).toHaveURL(/\/\?draft=/);
