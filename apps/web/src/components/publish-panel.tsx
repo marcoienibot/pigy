@@ -635,6 +635,9 @@ export function PublishPanel({
         schedule={schedule}
         initial={wasDue}
         onSchedule={scheduleFor}
+        // Another device may have disconnected the account meanwhile, which
+        // disables the button, or removed the part that had the keyboard.
+        otherwiseFocus={() => document.querySelector("textarea[data-part]")}
       />
     </section>
   );

@@ -159,7 +159,7 @@ export type Blocked =
   | "needs-reconnect"
   /** A file that a chosen account gets is still on its way. */
   | "uploading"
-  /** A chosen channel would refuse the text. */
+  /** A chosen channel would refuse what it gets: a text, an image or a video. */
   | "refused";
 
 export type Composer = {
@@ -323,7 +323,7 @@ function besidesUpload(
     case "needs-reconnect":
       return "An account that you chose has to be connected again, or left out.";
     case "refused":
-      return "An account that you chose would refuse this post: change the text, or leave the account out.";
+      return "An account that you chose would refuse this post: change it, or leave the account out.";
   }
 }
 

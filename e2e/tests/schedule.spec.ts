@@ -16,6 +16,7 @@ import {
   openInbox,
   openScreen,
   overflowOf,
+  partField,
   publishDraft,
   publishPanel,
   sentPost,
@@ -327,6 +328,105 @@ test("a draft is scheduled for a time from its editor, leaves the drafts for the
   await expectSync(page, "Synced");
   await openScreen(page, "Drafts");
   await expect(draftRow(page, text)).toBeVisible();
+});
+
+test("the keyboard goes back to where it was when the dialog for a time is closed, and on to the next post when one leaves the queue", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  // Four drafts are written before what this is about.
+  test.setTimeout(60_000);
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  for (const text of ["First", "Second", "Third"]) await addToQueue(page, text);
+  await draftFor(page, "Not yet");
+
+  // From the button, and with the keys from the text.
+  const field = page.getByRole("dialog").getByLabel("Date and time");
+  const button = publishPanel(page).getByRole("button", { name: "Schedule…" });
+  await button.click();
+  await expect(field).toBeFocused();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Cancel" })
+    .click();
+  await expect(button).toBeFocused();
+  await editor(page).focus();
+  await page.keyboard.press("ControlOrMeta+Shift+S");
+  await expect(field).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(editor(page)).toBeFocused();
+  await backToList(page, isMobile);
+
+  // The list item, which is what J and K move through, and not the page.
+  await openScreen(page, "Queue");
+  const row = (text: string) =>
+    page
+      .locator("[data-post]")
+      .filter({ has: page.getByRole("article", { name: text }) });
+  await act(page, "First", "Send now");
+  await expect(row("Second")).toBeFocused();
+  // After the last of the list, to the one before it.
+  await act(page, "Third", "Back to drafts");
+  await expect(row("Second")).toBeFocused();
+  await act(page, "Second", "Delete");
+  await expect(
+    page.getByRole("button", { name: "Write a draft" }),
+  ).toBeFocused();
+  // And back to the post that the Undo brings back, also in a list that
+  // was made since.
+  await openScreen(page, "Sent");
+  await openScreen(page, "Queue");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(row("Second")).toBeFocused();
+});
+
+test("the keyboard goes to the text when what opened the dialog for a time is gone or disabled by the time that it closes", async ({
+  ownPage: page,
+  otherDevice,
+  isMobile,
+}) => {
+  // Two devices, and a dialog that is opened twice.
+  test.setTimeout(60_000);
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  await draftFor(page, "Whose account goes");
+  await expectSync(page, "Synced");
+  const dialog = page.getByRole("dialog");
+  const other = await otherDevice();
+
+  // From the text of a part that another device then removes.
+  await editor(page).press("ControlOrMeta+Shift+Enter");
+  await expect(partField(page, 2)).toBeFocused();
+  await page.keyboard.type("Second part");
+  await page.keyboard.press("ControlOrMeta+Shift+S");
+  await expect(dialog.getByLabel("Date and time")).toBeFocused();
+  await draftRow(other, "Whose account goes").click();
+  await expect(partField(other, 2)).toHaveValue("Second part");
+  await other.getByRole("button", { name: "Remove part 2" }).click();
+  await expect(page.locator("textarea[data-part]")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(editor(page)).toBeFocused();
+
+  // From the button, which is disabled once the account is gone.
+  const button = publishPanel(page).getByRole("button", { name: "Schedule…" });
+  await button.click();
+  await expect(dialog.getByLabel("Date and time")).toBeFocused();
+  await backToList(other, isMobile);
+  await openScreen(other, "Channels");
+  await other.getByRole("button", { name: `Disconnect ${grace}` }).click();
+  await other
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Disconnect" })
+    .click();
+  // The dialog hides what is behind it from the roles.
+  await expect(
+    page.getByRole("button", { name: "Schedule…", includeHidden: true }),
+  ).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(editor(page)).toBeFocused();
 });
 
 test("a time is filled in for the moment of the press, and what is half typed stays when the minute changes", async ({

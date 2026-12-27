@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, type Ref, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -42,6 +42,7 @@ export function ScheduleDialog({
   schedule,
   initial,
   onSchedule,
+  otherwiseFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -51,14 +52,36 @@ export function ScheduleDialog({
   /** The time that the post has now, to begin with, if it has one. */
   initial?: number | null;
   onSchedule: (time: number) => void;
+  /**
+   * What takes the keyboard when the dialog closes and what had it before
+   * is gone by then, or disabled. It would be left on the page.
+   */
+  otherwiseFocus?: () => HTMLElement | null;
 }) {
+  const field = useRef<HTMLInputElement>(null);
+  const opener = useRef<Element>(null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      {/* The dialog takes the keyboard to its field, which does not take it
+          by itself, with "autoFocus": the dialog would then take the field
+          for what had the keyboard before, and leave it on the page when
+          it closes. */}
+      <DialogContent
+        initialFocus={() => {
+          opener.current = document.activeElement;
+          return field.current;
+        }}
+        finalFocus={() =>
+          (opener.current?.isConnected && !opener.current.matches(":disabled")
+            ? null
+            : otherwiseFocus?.()) ?? true
+        }
+      >
         {/* Made anew every time the dialog opens: it begins with a time
             that follows from the moment. */}
         {open && (
           <ScheduleForm
+            field={field}
             title={title}
             schedule={schedule}
             initial={initial ?? null}
@@ -75,12 +98,15 @@ export function ScheduleDialog({
 }
 
 function ScheduleForm({
+  field,
   title,
   schedule,
   initial,
   onCancel,
   onSchedule,
 }: {
+  /** The field for the time. */
+  field: Ref<HTMLInputElement>;
   title: string;
   schedule: Schedule;
   initial: number | null;
@@ -131,10 +157,10 @@ function ScheduleForm({
           Date and time
         </label>
         <Input
+          ref={field}
           id={`${id}-time`}
           type="datetime-local"
           required
-          autoFocus
           value={value}
           min={earliest}
           max={lastTimeInput}

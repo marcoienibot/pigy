@@ -17,10 +17,12 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { Avatar } from "@/components/avatar";
 import { EmptyState } from "@/components/page";
@@ -37,7 +39,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { focusWhenOpened, useNewDraft } from "@/lib/drafts";
-import { useShortcuts } from "@/lib/keyboard";
+import { takeFocus, useShortcuts } from "@/lib/keyboard";
 import { useLongList } from "@/lib/long-list";
 import { networkInfo } from "@/lib/networks";
 import { undoMs } from "@/lib/notices";
@@ -73,6 +75,13 @@ export const Route = createFileRoute("/_app/queue/")({
     typeof search.post === "string" ? { post: search.post } : {},
   component: QueueList,
 });
+
+/**
+ * Takes the keyboard to the row of a post in the list that is on the page,
+ * for what outlives the list that made it: the Undo of a notice, which can
+ * be pressed after the person has left the Queue, and has come back.
+ */
+let toRowOfList: ((id: string) => void) | undefined;
 
 const titleOf = ({ title }: Pick<QueueItem, "title">) => title || emptyPost;
 
@@ -129,6 +138,38 @@ function QueueList() {
   const rowOf = (id: string) =>
     list.current?.querySelector<HTMLElement>(`[data-post="${id}"]`);
   const focusRow = (id: string) => rowOf(id)?.focus();
+
+  // A post that leaves the list takes the button that was pressed with
+  // it. The keyboard goes on to the post next to it, or, after the last
+  // one, to what the empty screen offers, and not to the page.
+  const leaving = useRef<{ id: string; next: string | undefined }>(undefined);
+  const writeButton = useRef<HTMLButtonElement>(null);
+  /** `item` leaves the list by what the person has just asked for. */
+  const leave = ({ id }: QueueItem) => {
+    handle(id);
+    const index = items.findIndex((item) => item.id === id);
+    const next = (items[index + 1] ?? items[index - 1])?.id;
+    if (next) long.reveal(next);
+    leaving.current = { id, next };
+  };
+  useLayoutEffect(() => {
+    const left = leaving.current;
+    if (!left || items.some(({ id }) => id === left.id)) return;
+    leaving.current = undefined;
+    takeFocus((left.next && rowOf(left.next)) || writeButton.current);
+  });
+  // A post that comes back gets the keyboard, by the notice that can be
+  // pressed when this list is gone, or another one is there.
+  useLayoutEffect(() => {
+    const toRow = (id: string) => {
+      long.reveal(id);
+      takeFocus(rowOf(id));
+    };
+    toRowOfList = toRow;
+    return () => {
+      if (toRowOfList === toRow) toRowOfList = undefined;
+    };
+  });
   /** The post whose row has the keyboard, if one has. */
   const focused = (event: KeyboardEvent) => {
     const row = (event.target as HTMLElement).closest<HTMLElement>(
@@ -152,7 +193,7 @@ function QueueList() {
     // On purpose, so its editor offers nothing, also not what it was the
     // last time that it was edited.
     forgetWasScheduled(workspace.id, item.id);
-    handle(item.id);
+    leave(item);
     mutate("post.unschedule", { id: item.id });
     toast("Back in the drafts", {
       action: {
@@ -166,7 +207,7 @@ function QueueList() {
   };
 
   const sendNow = (item: QueueItem) => {
-    handle(item.id);
+    leave(item);
     mutate("post.publish", { id: item.id });
     toast(
       offline ? "Publishing when this device is back online" : "Publishing now",
@@ -186,7 +227,7 @@ function QueueList() {
     // nowhere, and the Undo takes that back. It is deleted when the Undo
     // is no longer offered, and by the server a day later if this
     // window is gone before then.
-    handle(id);
+    leave(item);
     putAside(mutate, id);
     let undone = false;
     const forGood = () => {
@@ -200,7 +241,9 @@ function QueueList() {
         label: "Undo",
         onClick: () => {
           undone = true;
-          const back = restore(mutate, tablesNow, id);
+          // Drawn at once: the post has a row again to go to, if it is
+          // back in the queue.
+          const back = flushSync(() => restore(mutate, tablesNow, id));
           const open = (label: string, to: "/" | "/sent") => ({
             label,
             onClick: () => {
@@ -213,7 +256,10 @@ function QueueList() {
             },
           });
           const said = undoNotice(back);
-          if (!said) return;
+          if (!said) {
+            toRowOfList?.(id);
+            return;
+          }
           toast(said.title, {
             description: said.description,
             ...(said.leadsTo && {
@@ -270,7 +316,11 @@ function QueueList() {
           >
             Set posting times
           </Link>
-          <Button variant="outline" onClick={() => newDraft()}>
+          <Button
+            ref={writeButton}
+            variant="outline"
+            onClick={() => newDraft()}
+          >
             Write a draft
           </Button>
         </div>
@@ -280,7 +330,9 @@ function QueueList() {
         title="Nothing scheduled"
         description="Write a draft, choose where it goes, and press “Add to queue” or “Schedule…” under its text."
       >
-        <Button onClick={() => newDraft()}>Write a draft</Button>
+        <Button ref={writeButton} onClick={() => newDraft()}>
+          Write a draft
+        </Button>
       </EmptyState>
     );
     return (
