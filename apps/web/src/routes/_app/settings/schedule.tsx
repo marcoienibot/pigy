@@ -1,18 +1,30 @@
 import { sameTimeZone, uuidv7 } from "@pigy/core";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Plus, X } from "lucide-react";
-import { type FormEvent, useId, useMemo, useState } from "react";
+import {
+  type FormEvent,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select";
+import { takeFocus } from "@/lib/keyboard";
+import { undoMs } from "@/lib/notices";
 import {
   claimTimeZone,
   deviceTimeZone,
   minuteFromInput,
   minuteLabel,
+  movedNote,
+  type Slot,
   selectSchedule,
   slotsByDay,
   weekdayName,
@@ -37,6 +49,8 @@ function zonesWith(...zones: string[]): string[] {
     a.localeCompare(b),
   );
 }
+
+const timeKey = ({ weekday, minute }: Slot) => `${weekday}/${minute}`;
 
 const zoneLabel = (zone: string) => zone.replaceAll("_", " ");
 
@@ -63,6 +77,54 @@ function PostingSchedule() {
     [chosen, device],
   );
   const days = slotsByDay(schedule.slots);
+
+  const heading = useRef<HTMLHeadingElement>(null);
+  const times = useRef<HTMLUListElement>(null);
+  /** The posting time that was brought back and is to get the keyboard. */
+  const awaited = useRef<Slot>(undefined);
+  /**
+   * The button that removes the posting time `slot`: by its day and its
+   * time, of which a queue has one, and not by its ID. The same time can
+   * have been added anew since.
+   */
+  const buttonOf = (slot: Slot) =>
+    times.current?.querySelector<HTMLElement>(`[data-time="${timeKey(slot)}"]`);
+  useLayoutEffect(() => {
+    const slot = awaited.current;
+    awaited.current = undefined;
+    if (slot) takeFocus(buttonOf(slot));
+  });
+
+  const remove = (slot: Slot) => {
+    const { slots } = schedule;
+    const index = slots.indexOf(slot);
+    const neighbour = slots[index + 1] ?? slots[index - 1];
+    // The button goes with its time. The keyboard goes to the next one,
+    // and not to the page: to the heading when no time is left.
+    takeFocus(neighbour ? buttonOf(neighbour) : heading.current);
+    const before = tablesNow();
+    mutate("slot.remove", { id: slot.id });
+    toast(`${weekdayName(slot.weekday)} ${minuteLabel(slot.minute)} removed`, {
+      description: movedNote(before, tablesNow()),
+      duration: undoMs,
+      action: {
+        label: "Undo",
+        onClick: () => {
+          // The notice leaves the page with the press, and the keyboard
+          // would go with it: it goes to the time that is back, once
+          // that is on the page, and stays on the heading if the time
+          // was refused.
+          const there = buttonOf(slot);
+          takeFocus(there ?? heading.current);
+          if (!there) awaited.current = slot;
+          // The same row again. The times of the posts follow from the
+          // posting times, so they are as they were with it. Nothing if
+          // somebody has added the same time meanwhile.
+          mutate("slot.add", slot);
+        },
+      },
+    });
+  };
 
   return (
     <div className="flex flex-col gap-8">
@@ -123,7 +185,12 @@ function PostingSchedule() {
       </section>
 
       <section aria-labelledby={`${id}-times`}>
-        <h2 id={`${id}-times`} className="font-medium">
+        <h2
+          ref={heading}
+          id={`${id}-times`}
+          tabIndex={-1}
+          className="rounded-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           Posting times
         </h2>
         <p className="mt-1 text-muted-foreground">
@@ -143,6 +210,7 @@ function PostingSchedule() {
           </p>
         ) : (
           <ul
+            ref={times}
             aria-label="Posting times"
             className="mt-3 divide-y rounded-lg border"
           >
@@ -161,14 +229,23 @@ function PostingSchedule() {
                   {slots.map((slot) => (
                     <li
                       key={slot.id}
-                      className="inline-flex h-7 items-center gap-1 rounded-full border pr-1 pl-2.5 text-sm tabular-nums"
+                      className="inline-flex h-7 items-center gap-0.5 rounded-full border pr-px pl-2.5 text-sm tabular-nums"
                     >
                       {minuteLabel(slot.minute)}
                       <button
                         type="button"
+                        data-time={timeKey(slot)}
                         aria-label={`Remove ${weekdayName(weekday)} ${minuteLabel(slot.minute)}`}
-                        className="flex size-5 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                        onClick={() => mutate("slot.remove", { id: slot.id })}
+                        className="flex size-6 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                        onKeyDown={(event) => {
+                          // The keyboard moves on to the next time with
+                          // the press: a key that is held would remove
+                          // one after the other.
+                          if (event.key === "Enter" && event.repeat) {
+                            event.preventDefault();
+                          }
+                        }}
+                        onClick={() => remove(slot)}
                       >
                         <X aria-hidden="true" className="size-3.5" />
                       </button>
@@ -267,7 +344,7 @@ function AddSlots({
             id={`${id}-time`}
             type="time"
             required
-            className="w-32"
+            className="w-36"
             value={time}
             onChange={(event) => setTime(event.target.value)}
           />

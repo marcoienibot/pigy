@@ -217,6 +217,26 @@ export function slotsByDay(
     .filter((day) => day.slots.length > 0);
 }
 
+/**
+ * What removing a posting time has done to the posts of the queue, for
+ * the notice that says so and offers to take it back: how many of them
+ * have another time in `after` than in `before`, or have none any more.
+ * Undefined if it changed nothing of them.
+ */
+export function movedNote(before: Tables, after: Tables): string | undefined {
+  let moved = 0;
+  for (const post of after.post.values()) {
+    if (!isScheduled(post) || post.mode !== "queue") continue;
+    if (before.post.get(post.id)?.dueAt !== post.dueAt) moved += 1;
+  }
+  if (moved === 0) return undefined;
+  const posts = moved === 1 ? "1 post" : `${moved} posts`;
+  const have = moved === 1 ? "has" : "have";
+  return after.schedule_slot.size === 0
+    ? `The queue has no posting times now, so ${posts} in it ${have} no time.`
+    : `${posts} in the queue ${have} another time now.`;
+}
+
 /** A post that is scheduled, as the Queue screen shows it. */
 export type QueueItem = {
   /** The ID of the post. */

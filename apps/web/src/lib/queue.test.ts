@@ -13,6 +13,7 @@ import {
   monthFromSearch,
   monthName,
   monthToSearch,
+  movedNote,
   movesIn,
   noRoom,
   putAside,
@@ -762,4 +763,40 @@ it("says that no other post can be scheduled in the words of the server, and doe
   expect(words).not.toBeNull();
   // The words of a refusal have no full stop, which its notice adds.
   expect(refusal).toThrow(words?.slice(0, -1));
+});
+
+it("says how many posts of the queue have another time once a posting time is gone", () => {
+  const to = channel();
+  const queued = (dueAt: number | null) =>
+    scheduledPost("Queued", to.id, { mode: "queue", dueAt });
+  const slot = { id: id(), weekday: 1, minute: 540 };
+  const [first, second] = [queued(1000), queued(2000)];
+  // A post with a time of its own is none of the queue's.
+  const custom = scheduledPost("Custom", to.id, { dueAt: 5 });
+  const before = tablesOf({
+    ...tablesWith(first, second, custom),
+    schedule_slot: [slot],
+  });
+  /** The tables after a change that gave the two these times. */
+  const after = (times: (number | null)[], slots = [slot]) => {
+    const [one = null, two = null] = times;
+    return tablesOf({
+      ...tablesWith(
+        { ...first, post: { ...first.post, dueAt: one } },
+        { ...second, post: { ...second.post, dueAt: two } },
+        custom,
+      ),
+      schedule_slot: slots,
+    });
+  };
+  expect(movedNote(before, after([1000, 2000]))).toBeUndefined();
+  expect(movedNote(before, after([1000, 3000]))).toBe(
+    "1 post in the queue has another time now.",
+  );
+  expect(movedNote(before, after([2000, 3000]))).toBe(
+    "2 posts in the queue have another time now.",
+  );
+  expect(movedNote(before, after([null, null], []))).toBe(
+    "The queue has no posting times now, so 2 posts in it have no time.",
+  );
 });

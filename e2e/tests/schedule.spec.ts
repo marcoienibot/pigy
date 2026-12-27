@@ -191,6 +191,65 @@ test("the posting times are set in Settings, in the time zone of the device, and
   await expect(times.getByRole("list", { name: "Monday" })).toHaveCount(0);
 });
 
+test("a posting time that is removed can be brought back, with the times of the queue as they were, and the keyboard stays in the list", async ({
+  ownPage: page,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openSchedule(page);
+  await addTime(page, "09:00", ["Monday", "Thursday"]);
+  await openScreen(page, "Drafts");
+  for (const text of ["First", "Second"]) await addToQueue(page, text);
+  await openScreen(page, "Queue");
+  const before = await queueTimes(page);
+  expect(before).toHaveLength(2);
+
+  await openSchedule(page);
+  const monday = page.getByRole("button", { name: "Remove Monday 09:00" });
+  const thursday = page.getByRole("button", { name: "Remove Thursday 09:00" });
+  // Large enough to be hit with a finger, and to be missed with one.
+  const box = await monday.boundingBox();
+  expect(box?.width).toBeGreaterThanOrEqual(24);
+  expect(box?.height).toBeGreaterThanOrEqual(24);
+
+  // A key that is held repeats, and removes one time all the same: the
+  // keyboard is on the next one by then.
+  await monday.focus();
+  for (let press = 0; press < 4; press += 1) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(monday).toHaveCount(0);
+  await expect(thursday).toBeFocused();
+  const removed = notice(page, "Monday 09:00 removed");
+  // One of the two posts or both, by the day on which this runs.
+  await expect(removed).toContainText(/in the queue ha(s|ve) another time now/);
+
+  await removed.getByRole("button", { name: "Undo" }).click();
+  await expect(monday).toBeFocused();
+  await expect(removed).toHaveCount(0);
+  await expectSync(page, "Synced");
+  await openScreen(page, "Queue");
+  expect(await queueTimes(page)).toEqual(before);
+
+  // The same time was added by hand before the Undo: that one is found.
+  await openSchedule(page);
+  await monday.press("Enter");
+  await addTime(page, "09:00", ["Monday"]);
+  await removed.getByRole("button", { name: "Undo" }).click();
+  await expect(monday).toBeFocused();
+
+  // Without the last one there is nothing next to it to go to.
+  await monday.press("Enter");
+  await thursday.press("Enter");
+  await expect(page.getByText("No posting times yet.")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Posting times" }),
+  ).toBeFocused();
+  await expect(notice(page, "Thursday 09:00 removed")).toContainText(
+    "The queue has no posting times now, so 2 posts in it have no time.",
+  );
+  expect(await overflowOf(page)).toBe(0);
+});
+
 test("a draft is scheduled for a time from its editor, leaves the drafts for the queue, is given another time and taken back", async ({
   ownPage: page,
 }) => {
