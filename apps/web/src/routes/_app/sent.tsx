@@ -623,7 +623,14 @@ function TargetRow({
           variant="outline"
           size="sm"
           aria-label={`Retry ${handle}`}
-          onClick={() => mutate("target.retry", { id: target.id })}
+          onClick={(event) => {
+            // The button goes with the press. The keyboard stays with the
+            // post, and is not left on the page.
+            event.currentTarget
+              .closest<HTMLElement>("[data-post]")
+              ?.focus({ preventScroll: true });
+            mutate("target.retry", { id: target.id });
+          }}
         >
           Retry
         </Button>

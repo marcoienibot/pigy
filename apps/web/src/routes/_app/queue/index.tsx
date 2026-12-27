@@ -105,6 +105,12 @@ function QueueList() {
   const list = useRef<HTMLUListElement>(null);
   /** The post that is given another time, while the dialog asks for it. */
   const [rescheduling, setRescheduling] = useState<QueueItem | null>(null);
+  /** Its ID, also once the dialog is closed. */
+  const rescheduled = useRef<string>(null);
+  const reschedule = (item: QueueItem) => {
+    rescheduled.current = item.id;
+    setRescheduling(item);
+  };
   const long = useLongList(items, wanted);
   // Where each post of the queue can move, worked out once for the list.
   const moves = useMemo(() => movesIn(items), [items]);
@@ -164,7 +170,9 @@ function QueueList() {
   useLayoutEffect(() => {
     const toRow = (id: string) => {
       long.reveal(id);
-      takeFocus(rowOf(id));
+      // It can have left the list meanwhile, by another device.
+      const first = list.current?.querySelector<HTMLElement>("[data-post]");
+      takeFocus(rowOf(id) ?? first ?? writeButton.current);
     };
     toRowOfList = toRow;
     return () => {
@@ -297,7 +305,7 @@ function QueueList() {
       edit(item);
     } else if (key === "s") {
       event.preventDefault();
-      setRescheduling(item);
+      reschedule(item);
     }
   });
 
@@ -383,7 +391,7 @@ function QueueList() {
             moves={moves.get(item.id) ?? {}}
             wanted={item.id === wanted}
             onEdit={() => edit(item)}
-            onReschedule={() => setRescheduling(item)}
+            onReschedule={() => reschedule(item)}
             onSendNow={() => sendNow(item)}
             onBackToDrafts={() => backToDrafts(item)}
             onDelete={() => remove(item)}
@@ -415,6 +423,12 @@ function QueueList() {
           if (!rescheduling) return;
           claimTimeZone(mutate, tablesNow());
           mutate("post.schedule", { id: rescheduling.id, dueAt });
+        }}
+        otherwiseFocus={() => {
+          const id = rescheduled.current;
+          // Once the row has moved to the place of its new time.
+          if (id) queueMicrotask(() => toRowOfList?.(id));
+          return false;
         }}
       />
     </>

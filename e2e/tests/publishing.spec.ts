@@ -743,6 +743,8 @@ test("a post goes out to a simulated LinkedIn account, and one whose answer is l
   await unknown
     .getByRole("button", { name: `Retry ${graceOnLinkedIn}` })
     .click();
+  // The button is gone, and the keyboard is with the post.
+  await expect(sentPost(page, "Did it arrive")).toBeFocused();
   await expect(unknown).toContainText("Sent", { timeout: 20_000 });
   await unknown
     .getByRole("link", { name: "See it in the simulated feed" })

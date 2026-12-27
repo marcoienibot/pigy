@@ -372,12 +372,32 @@ test("the keyboard goes back to where it was when the dialog for a time is close
 
   // The list item, which is what J and K move through, and not the page.
   await openScreen(page, "Queue");
-  const row = (text: string) =>
-    page
-      .locator("[data-post]")
-      .filter({ has: page.getByRole("article", { name: text }) });
-  await act(page, "First", "Send now");
+  const row = (text: string) => queueItem(page, text);
+  // "S" was pressed on the item, so the dialog hands the keyboard back to
+  // it, and not to the first button in it, which moves the post.
+  await row("Second").focus();
+  await page.keyboard.press("s");
+  await expect(field).toBeFocused();
+  await page.keyboard.press("Escape");
   await expect(row("Second")).toBeFocused();
+  // Also when the post goes to another place in the list.
+  await page.keyboard.press("s");
+  await field.fill("2031-05-06T09:30");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(row("Second")).toBeFocused();
+  // From the menu of a post, to its button.
+  await act(page, "Second", "Reschedule…");
+  await expect(field).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(
+    row("Second").getByRole("button", { name: /^Actions/ }),
+  ).toBeFocused();
+
+  // "Second" now goes out at a time of its own, before the queue, which has
+  // no posting times yet: "Third" is what comes after "First".
+  await act(page, "First", "Send now");
+  await expect(row("Third")).toBeFocused();
   // After the last of the list, to the one before it.
   await act(page, "Third", "Back to drafts");
   await expect(row("Second")).toBeFocused();
@@ -391,6 +411,19 @@ test("the keyboard goes back to where it was when the dialog for a time is close
   await openScreen(page, "Queue");
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(row("Second")).toBeFocused();
+  // The dialog of a post that leaves the queue meanwhile, in another tab.
+  await page.keyboard.press("s");
+  await expect(field).toBeFocused();
+  const other = await page.context().newPage();
+  await other.goto("/queue");
+  await act(other, "Second", "Back to drafts");
+  await other.close();
+  await page.bringToFront();
+  await expect(row("Second")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("button", { name: "Write a draft" }),
+  ).toBeFocused();
 });
 
 test("the keyboard goes to the text when what opened the dialog for a time is gone or disabled by the time that it closes", async ({
@@ -1642,6 +1675,13 @@ test("a scheduled post that missed its time is told of in the inbox, which leads
   await expect(row).toContainText("Missed");
   // Going there was reading it.
   await expect(inboxLink(page)).toHaveAccessibleName("Inbox");
+
+  // Its button for another time is what the dialog gives the keyboard back
+  // to, as long as the post is one that missed its time.
+  const again = row.getByRole("button", { name: "Reschedule…" });
+  await again.click();
+  await page.keyboard.press("Escape");
+  await expect(again).toBeFocused();
 
   // Sent after all, the post has nothing left to decide: the inbox says
   // nothing of it, also once the server has had its say.

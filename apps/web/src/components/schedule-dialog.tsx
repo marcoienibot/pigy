@@ -54,9 +54,10 @@ export function ScheduleDialog({
   onSchedule: (time: number) => void;
   /**
    * What takes the keyboard when the dialog closes and what had it before
-   * is gone by then, or disabled. It would be left on the page.
+   * cannot: it is gone by then, or disabled, or a row, for which the dialog
+   * would take the first button in it. `false` leaves it to the screen.
    */
-  otherwiseFocus?: () => HTMLElement | null;
+  otherwiseFocus?: () => HTMLElement | null | false;
 }) {
   const field = useRef<HTMLInputElement>(null);
   const opener = useRef<Element>(null);
@@ -68,14 +69,23 @@ export function ScheduleDialog({
           it closes. */}
       <DialogContent
         initialFocus={() => {
-          opener.current = document.activeElement;
+          const from = document.activeElement;
+          // A menu that is still closing goes: its button is what stays.
+          const button = from
+            ?.closest("[role=menu]")
+            ?.getAttribute("aria-labelledby");
+          opener.current = button ? document.getElementById(button) : from;
           return field.current;
         }}
-        finalFocus={() =>
-          (opener.current?.isConnected && !opener.current.matches(":disabled")
-            ? null
-            : otherwiseFocus?.()) ?? true
-        }
+        finalFocus={() => {
+          const from = opener.current;
+          const takes =
+            from instanceof HTMLElement &&
+            from.isConnected &&
+            !from.matches(":disabled") &&
+            from.tabIndex >= 0;
+          return takes || (otherwiseFocus?.() ?? true);
+        }}
       >
         {/* Made anew every time the dialog opens: it begins with a time
             that follows from the moment. */}
