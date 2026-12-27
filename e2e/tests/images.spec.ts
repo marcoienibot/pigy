@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import {
   backToList,
   channelChoice,
@@ -724,13 +725,7 @@ test("an image that is dropped on a part of a thread goes into that part, and an
   await partField(page, 2).fill("Second");
 
   // Dropped on the second part, as from a folder.
-  const boats = png(320, 240).toString("base64");
-  const transfer = await page.evaluateHandle((data) => {
-    const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
-    const dropped = new DataTransfer();
-    dropped.items.add(new File([bytes], "boats.png", { type: "image/png" }));
-    return dropped;
-  }, boats);
+  const transfer = await droppedImage(page);
   await partField(page, 2).dispatchEvent("drop", { dataTransfer: transfer });
   await uploaded(page, 1, "part 2");
   await expect(images(page, "part 1")).toHaveCount(0);
@@ -747,4 +742,125 @@ test("an image that is dropped on a part of a thread goes into that part, and an
   expect(await descriptions(page, "part 2")).toEqual(["Boats"]);
   await uploaded(page, 1, "part 2");
   if (isMobile) expect(await overflowOf(page)).toBe(0);
+});
+
+/** An image dragged in from a folder. */
+function droppedImage(page: Page) {
+  return page.evaluateHandle((data) => {
+    const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+    const dropped = new DataTransfer();
+    dropped.items.add(new File([bytes], "boats.png", { type: "image/png" }));
+    return dropped;
+  }, png(80, 60).toString("base64"));
+}
+
+test("a file goes to the part under it or the last part visited in the editor", async ({
+  ownPage: page,
+}) => {
+  const transfer = await droppedImage(page);
+  // The list and the rest of the app take no file. The browser would
+  // open it instead unless the drop is cancelled.
+  const fellThrough = () =>
+    page.evaluate(
+      (dataTransfer) =>
+        document.body.dispatchEvent(
+          new DragEvent("drop", {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer,
+          }),
+        ),
+      transfer,
+    );
+  expect(await fellThrough()).toBe(false);
+
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("First");
+  const fileDrag = { dataTransfer: transfer };
+  const target = page.locator("[data-drop-target]");
+  const panel = publishPanel(page);
+  await panel.dispatchEvent("dragover", fileDrag);
+  await expect(target.getByRole("textbox")).toHaveValue("First");
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(target).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Add a part" }).click();
+  const first = partField(page, 1);
+  const second = partField(page, 2);
+  await second.fill("Second");
+  const text = await page.evaluateHandle(() => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "Boats");
+    return data;
+  });
+  await first.dispatchEvent("dragover", { dataTransfer: text });
+  await expect(target).toHaveCount(0);
+
+  // Nobody has been in a part since the thread was opened again: the
+  // first part takes the file, and not the one that was written last.
+  // Through another draft, since Escape closes the editor on a phone only.
+  await second.press("Escape");
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).press("Escape");
+  await draftRow(page, "First").click();
+  await panel.dispatchEvent("dragover", fileDrag);
+  await expect(target.getByRole("textbox")).toHaveValue("First");
+  await second.focus();
+
+  // Dragged by the browser itself: whether it hands the page a drop goes
+  // by what the page said while the file was over it.
+  const pdf = test.info().outputPath("map.pdf");
+  await writeFile(pdf, "%PDF");
+  const box = await first.boundingBox();
+  const cdp = await page.context().newCDPSession(page);
+  const drag = (type: "dragEnter" | "dragOver" | "drop") =>
+    cdp.send("Input.dispatchDragEvent", {
+      type,
+      x: (box?.x ?? 0) + 10,
+      y: (box?.y ?? 0) + 10,
+      data: { items: [], files: [pdf], dragOperationsMask: 1 },
+    });
+  await drag("dragEnter");
+  await drag("dragOver");
+  await expect(target).toHaveCount(0);
+  await drag("drop");
+  await expect(page.getByText(/^map.pdf is not a JPEG/)).toBeVisible();
+
+  await first.dispatchEvent("dragenter", fileDrag);
+  await expect(target).toHaveCount(1);
+  await expect(target.getByRole("textbox")).toHaveValue("First");
+  // The new child gets dragenter before the old one gets dragleave.
+  const add = page.getByRole("button", { name: "Add a part after part 1" });
+  await add.dispatchEvent("dragenter", fileDrag);
+  await first.dispatchEvent("dragleave", fileDrag);
+  await expect(target.getByRole("textbox")).toHaveValue("First");
+  await add.dispatchEvent("dragleave", fileDrag);
+  await expect(target).toHaveCount(0);
+
+  await panel.dispatchEvent("dragover", fileDrag);
+  await expect(target.getByRole("textbox")).toHaveValue("Second");
+  await panel.dispatchEvent("drop", fileDrag);
+  await expect(target).toHaveCount(0);
+  await uploaded(page, 1, "part 2");
+  await expect(images(page, "part 1")).toHaveCount(0);
+
+  expect(await fellThrough()).toBe(false);
+  // Chromium otherwise offers the thumbnail itself as a new file.
+  await expect(image(page, 1, "part 2").locator("img")).toHaveJSProperty(
+    "draggable",
+    false,
+  );
+
+  await choose(
+    page,
+    ["a", "b", "c"].map((name) => file(name, png(16, 16))),
+    "part 2",
+  );
+  await expect(images(page, "part 2").getByRole("listitem")).toHaveCount(4);
+  await second.dispatchEvent("dragover", fileDrag);
+  await expect(target).toHaveCount(0);
+  await second.dispatchEvent("drop", fileDrag);
+  await expect(
+    page.getByText("boats.png was not added: a part has 4 images at most."),
+  ).toBeVisible();
 });

@@ -135,7 +135,12 @@ function Shell({ children }: { children: ReactNode }) {
       <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
         <aside className="hidden w-56 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex">
           <div className="flex h-11 shrink-0 items-center gap-2 px-4">
-            <img src="/icon.svg" alt="" className="size-5 rounded-sm" />
+            <img
+              src="/icon.svg"
+              draggable={false}
+              alt=""
+              className="size-5 rounded-sm"
+            />
             <span className="font-semibold tracking-tight">pigy</span>
             <CommandsButton />
           </div>

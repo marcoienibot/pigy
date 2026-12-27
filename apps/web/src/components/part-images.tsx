@@ -10,7 +10,6 @@ import { ArrowLeft, ArrowRight, Film, ImagePlus, X } from "lucide-react";
 import {
   type ChangeEvent,
   useEffect,
-  useEffectEvent,
   useMemo,
   useRef,
   useSyncExternalStore,
@@ -110,11 +109,15 @@ function WorkspaceUploads({
  * taken, and of a video whose sound is switched off. `has` is what the
  * part has in it already.
  */
-export function useAttach(partId: string, has: readonly PartImage[]) {
+export function useAttach() {
   const { workspace, workspaces } = useRouteContext({ from: "/_app" });
   const uploads = useUploads();
   const mutate = useMutate();
-  return useEffectEvent(async (files: readonly File[]) => {
+  return async (
+    partId: string,
+    has: readonly PartImage[],
+    files: readonly File[],
+  ) => {
     if (files.length === 0) return;
     const refusals = await attachFiles(
       files,
@@ -132,11 +135,11 @@ export function useAttach(partId: string, has: readonly PartImage[]) {
       },
     );
     for (const refusal of refusals) toast.error(refusal);
-  });
+  };
 }
 
 /**
- * The files among what was dropped or pasted that may be images or
+ * The files among what was pasted that may be images or
  * videos: what each is, is read from its bytes.
  */
 export function filesOf(transfer: DataTransfer | null): File[] {
@@ -232,7 +235,13 @@ function Tile({
         {picture && (
           // Described by the field next to it, which is where the
           // description is written.
-          <img src={picture} alt="" className="size-full object-cover" />
+          // A browser can offer a dragged thumbnail as a new file.
+          <img
+            src={picture}
+            draggable={false}
+            alt=""
+            className="size-full object-cover"
+          />
         )}
         {video && (
           <span className="flex size-full flex-col items-center justify-center gap-0.5 text-muted-foreground">
@@ -307,6 +316,11 @@ function Tile({
   );
 }
 
+/** Whether the part is full, for the picker and a drop. */
+export function partIsFull(images: readonly PartImage[]): boolean {
+  return images.length >= maxImagesPerPart || images.some(isVideo);
+}
+
 /**
  * The images of a part in the editor, or its video: each with its
  * picture, or how long the video plays, where its upload stands, its
@@ -338,17 +352,17 @@ export function PartImagesField({
   joinedCard: boolean;
 }) {
   const mutate = useMutate();
-  const attach = useAttach(partId, images);
+  const attach = useAttach();
   const input = useRef<HTMLInputElement>(null);
   const notes = imageNotes(images, limits, hasLink, { parts, joinedCard });
   const video = images.some(isVideo);
-  const full = video || images.length >= maxImagesPerPart;
+  const full = partIsFull(images);
 
   const choose = (event: ChangeEvent<HTMLInputElement>) => {
     const files = [...(event.target.files ?? [])];
     // So that the same file can be chosen again.
     event.target.value = "";
-    void attach(files);
+    void attach(partId, images, files);
   };
   /** Moves the image at `index` by one place. */
   const move = (index: number, step: -1 | 1) => {

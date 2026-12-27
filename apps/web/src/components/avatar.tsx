@@ -49,6 +49,9 @@ export function Avatar({
             alt=""
             // The server of the picture is not told where it is shown.
             referrerPolicy="no-referrer"
+            // A browser offers a dragged picture as a file, which the
+            // editor of a draft would take.
+            draggable={false}
             className="size-full object-cover"
             onError={() => setFailed(true)}
           />

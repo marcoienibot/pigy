@@ -21,6 +21,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import { useFileDrop, usePreventFileNavigation } from "@/components/file-drop";
 import { MarkLayer } from "@/components/marked-text";
 import { NetworkMark } from "@/components/network-mark";
 import { EmptyState, Page } from "@/components/page";
@@ -151,6 +152,7 @@ const isWide = () => sideBySide.matches;
  * nothing waits for the network.
  */
 function Drafts() {
+  usePreventFileNavigation();
   const { draft: openId } = Route.useSearch();
   const { workspace } = Route.useRouteContext();
   const navigate = Route.useNavigate();
@@ -466,6 +468,7 @@ function Drafts() {
 
       <section
         aria-label="Draft"
+        data-editor=""
         className={cn(
           "min-h-0 min-w-0 flex-1 flex-col bg-background",
           // On a phone the editor covers the tab bar and keeps the
@@ -802,6 +805,7 @@ function Editor({
   const written = asked === null ? undefined : own.get(asked);
   const shown = written ? asked : null;
   const parts = written ?? draft.parts;
+  const dropTarget = useFileDrop(parts, partImages);
   const reader = composer.choices.find(({ channel }) => channel.id === shown);
 
   // What the text that is shown has to keep to: the limits of the accounts
@@ -1230,6 +1234,7 @@ function Editor({
           {parts.map((part, index) => (
             <PartField
               key={part.id}
+              dropTarget={dropTarget === part.id}
               part={part}
               index={index}
               count={parts.length}
@@ -1317,6 +1322,7 @@ function TextChoice({
  */
 const PartField = memo(function PartField({
   part,
+  dropTarget,
   index,
   count,
   account,
@@ -1329,6 +1335,7 @@ const PartField = memo(function PartField({
   actions,
 }: {
   part: Part;
+  dropTarget: boolean;
   /** Its place in the text, counted from 0. */
   index: number;
   /** How many parts the text has. */
@@ -1355,8 +1362,7 @@ const PartField = memo(function PartField({
   actions: PartActions;
 }) {
   const { text } = part;
-  // Files that are pasted into the text or dropped on the part.
-  const attach = useAttach(part.id, images);
+  const attach = useAttach();
   const limits = useMemo(() => gauges.map((gauge) => gauge.limits), [gauges]);
   const { workspace } = Route.useRouteContext();
   const field = useRef<HTMLTextAreaElement>(null);
@@ -1463,17 +1469,10 @@ const PartField = memo(function PartField({
         // The one part of a post takes the room that there is, to click
         // into. The parts of a thread are as high as their text.
         alone ? "flex-1" : "border-b",
+        dropTarget && "bg-primary/10 inset-ring-2 inset-ring-primary",
       )}
-      // A file that is dropped on a part goes into it. Without this the
-      // browser would open the file in place of the app.
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
-      }}
-      onDrop={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return;
-        event.preventDefault();
-        void attach(filesOf(event.dataTransfer));
-      }}
+      data-drop-part={part.id}
+      data-drop-target={dropTarget || undefined}
     >
       {/* The field, and behind it the layer that tints its links,
           mentions and hashtags: the same text in the same letters. */}
@@ -1514,7 +1513,7 @@ const PartField = memo(function PartField({
             const files = filesOf(event.clipboardData);
             if (files.length === 0) return;
             event.preventDefault();
-            void attach(files);
+            void attach(part.id, images, files);
           }}
           onSelect={(event) => {
             const { selectionStart, selectionEnd } = event.currentTarget;
