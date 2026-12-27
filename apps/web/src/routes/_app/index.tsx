@@ -484,13 +484,14 @@ function Drafts() {
         data-editor=""
         className={cn(
           "min-h-0 min-w-0 flex-1 flex-col bg-background",
-          // On a phone the editor covers the tab bar and keeps the
-          // bottom inset itself. From md the shell keeps that inset
-          // and the sidebar (w-56) stays in reach.
+          // On a phone the tab bar is not there while the editor is open,
+          // which keeps the bottom inset itself. From md the shell keeps
+          // it. The sidebar, the banner and the notices stay in reach: the
+          // shell places this beside them.
           wide
             ? "flex"
             : openId
-              ? "absolute inset-0 z-40 flex pb-safe md:left-56 md:pb-0"
+              ? "absolute inset-0 z-40 flex pb-safe md:pb-0"
               : "hidden",
         )}
       >

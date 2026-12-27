@@ -8,7 +8,7 @@ import {
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 import { useTheme } from "@/components/theme-provider";
 
-const Toaster = ({ ...props }: ToasterProps) => {
+const Toaster = ({ style, ...props }: ToasterProps) => {
   const { theme } = useTheme();
 
   return (
@@ -24,15 +24,29 @@ const Toaster = ({ ...props }: ToasterProps) => {
       }}
       style={
         {
+          // The letters of the app, where the library sets those of the system.
+          fontFamily: "inherit",
+          // Over a dialog, whose layer is 50, and under what a menu or a
+          // popover opens, 70: somebody has just asked for that.
+          zIndex: 60,
           "--normal-bg": "var(--popover)",
           "--normal-text": "var(--popover-foreground)",
           "--normal-border": "var(--border)",
           "--border-radius": "var(--radius)",
+          ...style,
         } as React.CSSProperties
       }
       toastOptions={{
         classNames: {
-          toast: "cn-toast",
+          // In a narrow place, a button that does not fit beside the text
+          // goes under it.
+          //
+          // What a notice behind another one holds is not seen, and not
+          // there for a pointer or the keyboard either, also where it is
+          // the taller one. Nor is a notice beyond the three that are shown.
+          toast:
+            "cn-toast flex-wrap! p-3! data-[visible=false]:invisible data-[expanded=false]:data-[front=false]:overflow-clip data-[expanded=false]:data-[front=false]:*:invisible",
+          content: "basis-30!",
         },
       }}
       {...props}

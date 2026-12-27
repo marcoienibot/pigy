@@ -29,7 +29,9 @@ function PopoverContent({
         alignOffset={alignOffset}
         side={side}
         sideOffset={sideOffset}
-        className="isolate z-50"
+        // Over a notice, and under a dialog that opens after it, whose layer
+        // is 50: the command palette leaves a popover open.
+        className="isolate z-70 [body:has([data-slot=dialog-content][data-open])_&]:z-50"
       >
         <PopoverPrimitive.Popup
           data-slot="popover-content"

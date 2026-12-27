@@ -43,6 +43,10 @@ export function Rejections() {
         description: text
           ? `${rejection.message}. You wrote: “${quote.length > 80 ? `${quote.slice(0, 80)}…` : quote}”`
           : `${rejection.message}.`,
+        // Six lines hold an ordinary quote. One in wide letters, such as
+        // Chinese, is cut there, or the notice would lie over the links of
+        // a low sidebar.
+        classNames: { description: "line-clamp-6" },
         duration: Number.POSITIVE_INFINITY,
         closeButton: true,
         onDismiss: () => {

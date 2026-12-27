@@ -227,11 +227,11 @@ test("connecting an account through a consent page, publishing and the simulator
   await openScreen(page, "Drafts");
   await publishDraft(page, "Within the policy", grace);
   // The notice of the notice library, whose style sheet the policy
-  // allows by its hash: it is laid out by it, in a corner of the window
-  // and not in the flow of the page.
-  await expect(page.locator("[data-sonner-toaster]")).toHaveCSS(
-    "position",
-    "fixed",
+  // allows by its hash: a notice is a row of a list, and only that sheet
+  // keeps a finger that swipes it away from scrolling the page.
+  await expect(page.locator("[data-sonner-toast]")).toHaveCSS(
+    "touch-action",
+    "none",
   );
   await openScreen(page, "Sent");
   await expect(sentPost(page, "Within the policy")).toBeVisible();

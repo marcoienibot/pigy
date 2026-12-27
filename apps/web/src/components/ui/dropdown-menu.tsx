@@ -30,7 +30,11 @@ function DropdownMenuContent({
   return (
     <MenuPrimitive.Portal>
       <MenuPrimitive.Positioner
-        className="isolate z-50 outline-none"
+        // Over a notice, and under a dialog, like a popover.
+        className="isolate z-70 outline-none [body:has([data-slot=dialog-content][data-open])_&]:z-50"
+        // Where it has opened it stays: a menu that follows its button
+        // would put another item under a finger that is on its way.
+        disableAnchorTracking
         align={align}
         alignOffset={alignOffset}
         side={side}
