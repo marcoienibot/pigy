@@ -33,6 +33,12 @@ export type SimVideoInfo = {
    * follows, as in "mp4a.6b".
    */
   audioFormat: string | null;
+  /**
+   * How the sound is coded, in samples a second and channels. Null where
+   * the file does not say, or has no sound.
+   */
+  audioRate: number | null;
+  audioChannels: number | null;
 };
 
 type Box = { type: string; start: number; body: number; end: number };
@@ -96,36 +102,110 @@ function inDescriptor(tag: number, from: Uint8Array | undefined) {
   return at + length <= from.length ? from.subarray(at, at + length) : null;
 }
 
+/** The rates and the channels of AAC, by their numbers in its configuration. */
+const aacRates =
+  "96000 88200 64000 48000 44100 32000 24000 22050 16000 12000 11025 8000 7350"
+    .split(" ")
+    .map(Number);
+const aacChannels = [0, 1, 2, 3, 4, 5, 6, 8, 0, 0, 0, 7, 8, 24, 8, 0];
+
+type Sound = Pick<SimVideoInfo, "audioRate" | "audioChannels">;
+
+const unsaid: Sound = { audioRate: null, audioChannels: null };
+
 /**
- * The format of the sound that the sample entry `entry` describes. The
- * boxes of an entry begin after 28 bytes of fields, or after 44 or 64 in
- * the versions 1 and 2 of QuickTime, which put `esds` into `wave`. In a
- * description of version 1 that is not QuickTime's, `iso`, a later version
- * of the entry is that of ISO/IEC 14496-12, without more fields. An
- * entry whose `esds` says nothing is taken for AAC.
+ * The sound that a configuration of AAC describes, ISO/IEC 14496-3: after
+ * the type, the rate and the channels, by their number or, where that is
+ * 0, as a list. All of it ends within 64 bytes, and the rest is not looked
+ * at, however long a file makes it. That is what HE-AAC adds.
  */
-function soundFormat(bytes: Uint8Array, entry: Box, iso: boolean): string {
-  if (entry.type !== "mp4a") return entry.type;
+function aacSound(config: Uint8Array): Sound {
+  let rest = Array.from(config.subarray(0, 64), (byte) =>
+    byte.toString(2).padStart(8, "0"),
+  ).join("");
+  let cut = false;
+  // NaN beyond the end, which is the number of nothing.
+  const take = (count: number) => {
+    const taken = rest.slice(0, count);
+    rest = rest.slice(count);
+    if (taken.length !== count) cut = true;
+    return cut ? Number.NaN : Number.parseInt(taken, 2);
+  };
+  let type = take(5);
+  if (type === 31) take(6);
+  const index = take(4);
+  const audioRate = (index === 15 ? take(24) : aacRates[index]) || null;
+  const layout = take(4);
+  if (layout !== 0) {
+    return { audioRate, audioChannels: aacChannels[layout] || null };
+  }
+  // HE-AAC has another rate and the type of the AAC within before the list.
+  if (type === 5 || type === 29) {
+    if (take(4) === 15) take(24);
+    type = take(5);
+  }
+  if (type !== 1 && type !== 2 && type !== 4) {
+    return { audioRate, audioChannels: null };
+  }
+  // A frame of another length, a delay, and more, before the list. Of the
+  // list, only elements in front, at the sides, at the back and of low
+  // frequencies are channels, and a pair is two.
+  take(1);
+  if (take(1) === 1) take(14);
+  take(1 + 10);
+  const elements = take(4) + take(4) + take(4);
+  const low = take(2);
+  take(3 + 4);
+  for (const count of [4, 4, 3]) if (take(1) === 1) take(count);
+  let audioChannels = low;
+  for (let element = 0; element < elements; element++) {
+    audioChannels += take(1) === 1 ? 2 : 1;
+    take(4);
+  }
+  for (let element = 0; element < low; element++) take(4);
+  return { audioRate, audioChannels: cut ? null : audioChannels || null };
+}
+
+type SoundInfo = Sound & { audioFormat: string };
+
+/**
+ * The format of the sound that the sample entry `entry` describes, with
+ * its rate and channels. The boxes of an entry begin after 28 bytes of
+ * fields, or after 44 or 64 in the versions 1 and 2 of QuickTime, which
+ * put `esds` into `wave`. In a description of version 1 that is not
+ * QuickTime's, `iso`, a later version of the entry is that of ISO/IEC
+ * 14496-12, without more fields. An entry whose `esds` says nothing is
+ * taken for AAC.
+ */
+function soundOf(bytes: Uint8Array, entry: Box, iso: boolean): SoundInfo {
+  const plain = { audioFormat: entry.type, ...unsaid };
+  if (entry.type !== "mp4a") return plain;
   const version = iso ? 0 : (bytes[entry.body + 9] ?? 0);
   const fields = [28, 44, 64][version] ?? 28;
   const inside = { ...entry, body: entry.body + fields };
   const esds =
     child(bytes, inside, "esds") ??
     child(bytes, child(bytes, inside, "wave"), "esds");
-  if (!esds) return entry.type;
+  if (!esds) return plain;
   // After the version and the flags, one of the stream, 3. In it, after two
   // bytes of an ID, flags for what follows: the ID of another stream, an
-  // address with its length, and a clock. Then one of the decoder, 4, whose
-  // first byte is the object type.
+  // address with its length, and a clock. Then one of the decoder, 4: the
+  // object type is the first of 13 bytes before the configuration, 5.
   const stream = inDescriptor(3, bytes.subarray(esds.body + 4, esds.end));
   const flags = stream?.[2] ?? 0;
   let skipped = flags & 0x80 ? 5 : 3;
   if (flags & 0x40) skipped += 1 + (stream?.[skipped] ?? 0);
   if (flags & 0x20) skipped += 2;
-  const objectType = inDescriptor(4, stream?.subarray(skipped))?.[0];
-  return objectType === undefined || aacObjectTypes.includes(objectType)
-    ? entry.type
-    : `${entry.type}.${objectType.toString(16)}`;
+  const decoder = inDescriptor(4, stream?.subarray(skipped));
+  const objectType = decoder?.[0];
+  if (objectType === undefined) return plain;
+  if (!aacObjectTypes.includes(objectType)) {
+    return { ...plain, audioFormat: `mp4a.${objectType.toString(16)}` };
+  }
+  // MPEG-2 AAC has no such configuration, whatever is in its place.
+  const config =
+    objectType === 0x40 ? inDescriptor(5, decoder?.subarray(13)) : null;
+  return config ? { ...plain, ...aacSound(config) } : plain;
 }
 
 /**
@@ -162,7 +242,7 @@ function readVideo(bytes: Uint8Array): SimVideoInfo | null {
     SimVideoInfo,
     "width" | "height" | "frameRate" | "videoFormat"
   > | null = null;
-  let audioFormat: string | null = null;
+  let sound: SoundInfo | null = null;
   let hasEditList = false;
   for (const trak of boxes(bytes, moov.body, moov.end) ?? []) {
     if (trak.type !== "trak") continue;
@@ -179,10 +259,12 @@ function readVideo(bytes: Uint8Array): SimVideoInfo | null {
     if (!tkhd || !hdlr || !mdhd || !stsd) continue;
     const handler = fourCc(bytes, hdlr.body + 8);
     const format = fourCc(bytes, stsd.body + 12);
-    if (handler === "soun" && audioFormat === null) {
+    if (handler === "soun" && sound === null) {
       const [entry] = boxes(bytes, stsd.body + 8, stsd.end) ?? [];
       const iso = bytes[stsd.body] === 1 && brand !== "qt  ";
-      audioFormat = entry ? soundFormat(bytes, entry, iso) : format;
+      sound = entry
+        ? soundOf(bytes, entry, iso)
+        : { audioFormat: format, ...unsaid };
     }
     if (handler !== "vide" || picture) continue;
     const trackV1 = bytes[tkhd.body] === 1;
@@ -229,6 +311,6 @@ function readVideo(bytes: Uint8Array): SimVideoInfo | null {
     hasEditList,
     ...picture,
     duration,
-    audioFormat,
+    ...(sound ?? { audioFormat: null, ...unsaid }),
   };
 }

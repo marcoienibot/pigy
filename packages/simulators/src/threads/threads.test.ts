@@ -1,4 +1,10 @@
-import { jpegFile, pngFile, videoFile, webpFile } from "@pigy/core/test-images";
+import {
+  aacConfig,
+  jpegFile,
+  pngFile,
+  videoFile,
+  webpFile,
+} from "@pigy/core/test-images";
 import { describe, expect, it } from "vitest";
 import {
   answerConsent,
@@ -963,6 +969,31 @@ describe("images and videos", () => {
     [
       "MP3 in an mp4a entry",
       videoFile({ moovFirst: true, sound: { objectType: 0x6b } }),
+    ],
+    [
+      "sound at 96 kHz",
+      videoFile({
+        moovFirst: true,
+        sound: { config: aacConfig([2, 5], [0, 4], [2, 4]) },
+      }),
+    ],
+    [
+      "sound in six channels",
+      videoFile({
+        moovFirst: true,
+        sound: { config: aacConfig([2, 5], [3, 4], [6, 4]) },
+      }),
+    ],
+    [
+      "2.1 sound, whose channels FFmpeg lists",
+      videoFile({
+        moovFirst: true,
+        sound: {
+          config: Uint8Array.from([
+            0x11, 0x80, 0x04, 0xc4, 0x01, 0x00, 0x20, 0x00, 0x0d,
+          ]),
+        },
+      }),
     ],
   ] as const)("refuses a video with %s", async (_, bytes) => {
     const url = "https://pigy.example/movie";

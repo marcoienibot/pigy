@@ -186,7 +186,7 @@ export function imageNotes(
     }
     if (limits.some(({ network }) => network === "threads")) {
       notes.push(
-        "Threads needs a video exported with fast start and no edit lists. pigy checks this before publishing.",
+        "Threads needs a video exported with fast start and no edit lists, and sound in mono or stereo at 48 kHz or less. pigy checks this before publishing.",
       );
     }
     const omits = limits.filter(

@@ -78,6 +78,11 @@ export type SoundOptions = {
    * ISO/IEC 14496-12, which has neither.
    */
   version?: 0 | 1 | 2 | "iso";
+  /**
+   * The AudioSpecificConfig in the `esds` box of AAC, `aacConfig`, or null
+   * for none. AAC LC, 48 kHz and stereo by default.
+   */
+  config?: Uint8Array | null;
 };
 
 export type VideoFileOptions = {
@@ -296,13 +301,29 @@ export function visualEntry(format: string, width: number, height: number) {
   );
 }
 
-/** An audio sample entry of `format`: stereo, 48 kHz. */
+/**
+ * Numbers of so many bits each, one after the other, as an
+ * AudioSpecificConfig has them: `[2, 5], [3, 4], [2, 4]` is AAC LC at the
+ * rate of index 3, 48 kHz, with two channels.
+ */
+export function aacConfig(...fields: [value: number, bits: number][]) {
+  const bits = fields
+    .map(([value, count]) => value.toString(2).padStart(count, "0"))
+    .join("");
+  return Uint8Array.from(bits.match(/.{1,8}/g) ?? [], (byte) =>
+    Number.parseInt(byte.padEnd(8, "0"), 2),
+  );
+}
+
+/** An audio sample entry of `format`, whose fields say stereo and 48 kHz. */
 export function audioEntry(format: string, sound: SoundOptions = {}) {
   const {
     objectType = 0x40,
     lengthBytes = 1,
     optionalFields = false,
     version = 0,
+    // MP3 has no configuration.
+    config = objectType === 0x40 ? aacConfig([2, 5], [3, 4], [2, 4]) : null,
   } = sound;
   // The length of a descriptor has seven bits in each byte, and the first
   // bit of all but the last says that another follows.
@@ -333,8 +354,7 @@ export function audioEntry(format: string, sound: SoundOptions = {}) {
             be(0, 3),
             be(128_000, 4),
             be(128_000, 4),
-            // AAC LC, 48 kHz, stereo. MP3 has no configuration.
-            ...(objectType === 0x40 ? [descriptor(5, be(0x1190, 2))] : []),
+            ...(config ? [descriptor(5, config)] : []),
           ),
           descriptor(6, be(2, 1)),
         ),

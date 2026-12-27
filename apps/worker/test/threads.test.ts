@@ -3,7 +3,7 @@ import {
   type SandboxPost,
   sandboxFeedSchema,
 } from "@pigy/core";
-import { videoFile } from "@pigy/core/test-images";
+import { aacConfig, videoFile } from "@pigy/core/test-images";
 import { slowProcessingMs } from "@pigy/simulators/threads";
 import { feed, type SimToken } from "@pigy/simulators/world";
 import { describe, expect, it } from "vitest";
@@ -692,6 +692,13 @@ describe("publishing to Threads", () => {
   it.each([
     ["fast start", videoFile()],
     ["edit list", videoFile({ moovFirst: true, editList: "audio" })],
+    [
+      "6 channels",
+      videoFile({
+        moovFirst: true,
+        sound: { config: aacConfig([2, 5], [3, 4], [6, 4]) },
+      }),
+    ],
   ] as const)(
     "checks the clean video for %s before making a container",
     async (reason, file) => {

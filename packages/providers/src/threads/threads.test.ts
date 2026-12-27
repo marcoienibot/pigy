@@ -6,7 +6,12 @@ import {
   scanVideo,
   toBase64Url,
 } from "@pigy/core";
-import { pngFile, videoFile } from "@pigy/core/test-images";
+import {
+  aacConfig,
+  pngFile,
+  type SoundOptions,
+  videoFile,
+} from "@pigy/core/test-images";
 import {
   createThreadsSimulator,
   slowProcessingMs,
@@ -1318,6 +1323,40 @@ describe("images and videos", () => {
       expect(test.requests.filter(contains)).toHaveLength(0);
     },
   );
+
+  it.each([
+    // AAC LC, by the index of its rate and its channels: 96 kHz, 5.1.
+    [[0, 6], "a sample rate of 96 kHz and 6 channels"],
+    [[1, 2], "a sample rate of 88.2 kHz"],
+    [[3, 6], "6 channels"],
+  ] as const)(
+    "refuses sound beyond what Threads takes before handing over a link: %j",
+    async ([rate, channels], reason) => {
+      const config = aacConfig([2, 5], [rate, 4], [channels, 4]);
+      const test = await withVideo(
+        videoFile({ moovFirst: true, sound: { config } }),
+      );
+      const refused = await failure(() => test.videoStep(null));
+      expect(refused.kind).toBe("fail");
+      expect(refused.message).toBe(
+        `The sound of this video has ${reason}. For Threads, export the video with sound in mono or stereo at 48 kHz or less, then attach the new file.`,
+      );
+      expect(test.links).toEqual([]);
+      expect(test.requests.filter(contains)).toHaveLength(0);
+    },
+  );
+
+  it.each<[string, SoundOptions]>([
+    [
+      "HE-AAC that plays at 48 kHz",
+      { config: aacConfig([5, 5], [6, 4], [2, 4], [3, 4], [2, 5]) },
+    ],
+    ["sound that the file does not describe", { config: null }],
+  ])("publishes a video with %s", async (_, sound) => {
+    const test = await withVideo(videoFile({ moovFirst: true, sound }));
+    expect((await test.videoStep(await test.videoStep(null))).done).toBe(true);
+    expect(published(test)).toEqual(["Images"]);
+  });
 
   it("retries a temporary storage failure before signing the video link", async () => {
     const test = await withVideo();

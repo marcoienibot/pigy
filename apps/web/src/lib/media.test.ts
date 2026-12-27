@@ -690,7 +690,7 @@ describe("videos", () => {
       maxCharacters: 500,
     });
     expect(imageNotes([aVideo()], [threads], false)).toEqual([
-      "Threads needs a video exported with fast start and no edit lists. pigy checks this before publishing.",
+      "Threads needs a video exported with fast start and no edit lists, and sound in mono or stereo at 48 kHz or less. pigy checks this before publishing.",
     ]);
   });
 

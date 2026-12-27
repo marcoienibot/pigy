@@ -275,7 +275,13 @@ function imageOf(
   };
 }
 
-/** GUESS: Threads accepts silent video and checks the average frame rate. */
+/**
+ * GUESS: Threads accepts silent video and checks the average frame rate.
+ * Its documentation gives 48 kHz and two channels as the most for the
+ * sound. GUESS: it refuses more and does not convert it, it goes by the
+ * rate that HE-AAC is coded at, and it takes sound whose description it
+ * cannot read.
+ */
 function videoOf(
   world: State["world"],
   bytes: Uint8Array,
@@ -297,7 +303,9 @@ function videoOf(
     width > 1920 ||
     width * 100 < height ||
     width > maxAspectRatio * height ||
-    (frameRate !== null && (frameRate < 23 || frameRate > 60))
+    (frameRate !== null && (frameRate < 23 || frameRate > 60)) ||
+    (info.audioRate ?? 0) > 48_000 ||
+    (info.audioChannels ?? 0) > 2
   ) {
     return { error: "The video is outside the limits of Threads." };
   }

@@ -378,11 +378,17 @@ const shaped = (
   );
 };
 
+// What Meta documents of the sound of a video, in samples a second.
+const maxSampleRate = 48_000;
+const maxChannels = 2;
+
 /**
- * Meta requires the movie header before the media and no edit lists.
- * The layout is not in the media row, whose codec may be out of date.
- * Read the clean copy in the same bounded windows as at intake. Moving
- * boxes or dropping edits here could change what the person sees or hears.
+ * Meta requires the movie header before the media and no edit lists, and
+ * sound of 48 kHz at most in one or two channels. The media row has none of
+ * this, and its codec may be out of date. Read the clean copy in the same
+ * bounded windows as at intake. Moving boxes or dropping edits here could
+ * change what the person sees or hears. What the file does not say of its
+ * sound is left for Threads to judge.
  */
 async function checkVideo(media: MediaSource, video: ContentVideo) {
   let scan: VideoScan;
@@ -436,6 +442,21 @@ async function checkVideo(media: MediaSource, video: ContentVideo) {
     throw new ProviderError(
       "fail",
       `The sound of this video is in ${codecNames[audioCodec]}. For Threads, export the video with AAC sound, then attach the new file.`,
+    );
+  }
+  const { sampleRate, channels } = scan.sound;
+  const problems = [
+    ...(sampleRate !== null && sampleRate > maxSampleRate
+      ? [`a sample rate of ${sampleRate / 1000} kHz`]
+      : []),
+    ...(channels !== null && channels > maxChannels
+      ? [`${channels} channels`]
+      : []),
+  ];
+  if (problems.length > 0) {
+    throw new ProviderError(
+      "fail",
+      `The sound of this video has ${problems.join(" and ")}. For Threads, export the video with sound in mono or stereo at 48 kHz or less, then attach the new file.`,
     );
   }
 }

@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { uuidv7 } from "../id.ts";
 import { mutators } from "../sync/mutators.ts";
 import {
+  aacConfig,
   be,
   box,
   concat,
@@ -269,6 +270,257 @@ describe("what a video is", () => {
     expect(formatDuration(7_400)).toBe("0:07");
     expect(formatDuration(723_000)).toBe("12:03");
     expect(formatDuration(3_723_000)).toBe("1:02:03");
+  });
+});
+
+describe("how the sound is coded", () => {
+  const soundOf = async (sound: SoundOptions, brand = "isom") =>
+    (await scan(videoFile({ brand, sound }))).sound;
+
+  // The type, the rate by its index and the layout. The fields of the entry
+  // say 48 kHz and stereo in each.
+  test.each<[string, Parameters<typeof aacConfig>, number, number]>([
+    [
+      "AAC LC",
+      [
+        [2, 5],
+        [4, 4],
+        [1, 4],
+      ],
+      44100,
+      1,
+    ],
+    [
+      "six channels at 96 kHz",
+      [
+        [2, 5],
+        [0, 4],
+        [6, 4],
+      ],
+      96000,
+      6,
+    ],
+    [
+      "the layout 7, which has eight",
+      [
+        [2, 5],
+        [3, 4],
+        [7, 4],
+      ],
+      48000,
+      8,
+    ],
+    [
+      "a rate written out",
+      [
+        [2, 5],
+        [15, 4],
+        [50000, 24],
+        [1, 4],
+      ],
+      50000,
+      1,
+    ],
+    [
+      "a type beyond 30",
+      [
+        [31, 5],
+        [10, 6],
+        [4, 4],
+        [1, 4],
+      ],
+      44100,
+      1,
+    ],
+    // As it is coded: it plays at 48 kHz.
+    [
+      "HE-AAC",
+      [
+        [5, 5],
+        [6, 4],
+        [2, 4],
+        [3, 4],
+        [2, 5],
+      ],
+      24000,
+      2,
+    ],
+    // The AAC encoder of FFmpeg, asked for HE-AAC, which it has not: the
+    // configuration of AAC LC with the type 5 in its place.
+    [
+      "5.1 at 96 kHz that FFmpeg calls HE-AAC",
+      [
+        [5, 5],
+        [0, 4],
+        [6, 4],
+        [0, 3],
+        [0x2b7, 11],
+        [5, 5],
+        [0, 1],
+      ],
+      96000,
+      6,
+    ],
+  ])("by the configuration of %s", async (_, fields, sampleRate, channels) => {
+    const config = aacConfig(...fields);
+    expect(await soundOf({ config })).toEqual({ sampleRate, channels });
+  });
+
+  test("is not said by a configuration that does not say it", async () => {
+    // It ends in the middle of the rate, and has a rate and a layout that
+    // stand for nothing.
+    for (const config of [
+      aacConfig([2, 5]),
+      aacConfig([2, 5], [13, 4], [9, 4]),
+    ]) {
+      expect(await soundOf({ config })).toEqual({
+        sampleRate: null,
+        channels: null,
+      });
+    }
+  });
+
+  const bytesOf = (hex: string) =>
+    Uint8Array.from(hex.match(/../g) ?? [], (byte) =>
+      Number.parseInt(byte, 16),
+    );
+  // The configurations that the AAC encoder of FFmpeg 7.1 writes for the
+  // layouts that have no number, by `put_audio_specific_config` and the
+  // table `aac_pce_configs` of its aacenc.c: AAC LC at 48 kHz, a program
+  // config element with the name of the library, and no HE-AAC.
+  const listed = {
+    "2.1": "118004c4010020000d4c61766336312e31392e31303056e500",
+    "5.1(side)": "118004c844002000c40d4c61766336312e31392e31303056e500",
+  };
+
+  test.each([
+    ["2.1", 3],
+    ["5.1(side)", 6],
+  ] as const)(
+    "by the elements that FFmpeg lists for %s",
+    async (name, channels) => {
+      const config = bytesOf(listed[name]);
+      expect(await soundOf({ config })).toEqual({
+        sampleRate: 48000,
+        channels,
+      });
+      // Cut off in its last element, it does not say how many there are.
+      const cut = config.subarray(0, name === "2.1" ? 7 : 8);
+      expect(await soundOf({ config: cut })).toEqual({
+        sampleRate: 48000,
+        channels: null,
+      });
+    },
+  );
+
+  test.each<[string, Parameters<typeof aacConfig>]>([
+    [
+      "AAC Main",
+      [
+        [1, 5],
+        [3, 4],
+        [0, 4],
+      ],
+    ],
+    [
+      "AAC LC",
+      [
+        [2, 5],
+        [3, 4],
+        [0, 4],
+      ],
+    ],
+    [
+      "AAC LTP",
+      [
+        [4, 5],
+        [3, 4],
+        [0, 4],
+      ],
+    ],
+    // With the rate that it plays at, by its index and written out, and the
+    // type of the AAC LC within.
+    [
+      "HE-AAC",
+      [
+        [5, 5],
+        [3, 4],
+        [0, 4],
+        [0, 4],
+        [2, 5],
+      ],
+    ],
+    [
+      "HE-AAC v2",
+      [
+        [29, 5],
+        [3, 4],
+        [0, 4],
+        [15, 4],
+        [96000, 24],
+        [2, 5],
+      ],
+    ],
+  ])(
+    "by the elements of %s, behind a delay and the ways to mix it down",
+    async (_, fields) => {
+      const config = aacConfig(
+        ...fields,
+        // A delay.
+        [1, 2],
+        [0, 14],
+        [0, 1],
+        // One element in front, one at the back and a low frequency one,
+        // with data and a coupling channel, which are no channels.
+        [0, 10],
+        [1, 4],
+        [0, 4],
+        [1, 4],
+        [1, 2],
+        [1, 3],
+        [1, 4],
+        // Three ways to mix down.
+        [0b10001, 5],
+        [0b10001, 5],
+        [0b1001, 4],
+        // A single element, a pair and the low frequencies.
+        [0b00000, 5],
+        [0b10000, 5],
+        [0, 4],
+      );
+      expect(await soundOf({ config })).toEqual({
+        sampleRate: 48000,
+        channels: 4,
+      });
+    },
+  );
+
+  test.each<[string, SoundOptions, string]>([
+    ["without a configuration", { config: null }, "isom"],
+    ["without a descriptor", { objectType: null }, "isom"],
+    // The fields of these versions have a rate and channels as well.
+    ["without a configuration", { version: 1, config: null }, "qt  "],
+    ["without a configuration", { version: 2, config: null }, "qt  "],
+    // Read as the configuration of MPEG-4 it says 64 kHz.
+    [
+      "of MPEG-2, with the header of an ADIF file",
+      { objectType: 0x67, config: utf8("ADIF\0\0\0\0") },
+      "isom",
+    ],
+  ])("is not said by AAC %s: %j", async (_, sound, brand) => {
+    expect(await soundOf(sound, brand)).toEqual({
+      sampleRate: null,
+      channels: null,
+    });
+  });
+
+  test("is not said of another codec, or without sound", async () => {
+    for (const audioFormat of ["ac-3", null]) {
+      expect((await scan(videoFile({ audioFormat }))).sound).toEqual({
+        sampleRate: null,
+        channels: null,
+      });
+    }
   });
 });
 

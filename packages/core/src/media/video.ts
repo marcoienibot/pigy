@@ -290,9 +290,25 @@ export type VideoBytes = {
 type Edit = { at: number; bytes: Uint8Array };
 type Blank = { from: number; to: number };
 
+/**
+ * How the sound of a video is coded, as far as its AAC says: samples a
+ * second, and channels. Null where it does not say.
+ */
+export type VideoSound = {
+  sampleRate: number | null;
+  channels: number | null;
+};
+
+const unsaid: VideoSound = { sampleRate: null, channels: null };
+
 /** What `scanVideo` found, with what `cleanVideo` changes of the file. */
 export type VideoScan = {
   facts: VideoFacts;
+  /**
+   * Of the track that the copy keeps. Checked at publication and never
+   * saved in a media row.
+   */
+  sound: VideoSound;
   /** Layout of the copy, checked at publication and never saved in a media row. */
   moovFirst: boolean;
   hasEditList: boolean;
@@ -816,11 +832,15 @@ function descriptor(bytes: Uint8Array, tag: number): Uint8Array | null {
 }
 
 /**
- * The object type of the sound that an `esds` box describes, or null if
- * it cannot be read. `bytes` are the contents of the box: a version and
- * flags, and a descriptor of the stream with one of its decoder in it.
+ * What an `esds` box says of its sound, or null if it cannot be read: the
+ * object type, and the configuration of the decoder, which AAC has.
+ * `bytes` are the contents of the box: a version and flags, and a
+ * descriptor of the stream with one of its decoder in it, which has 13
+ * bytes of fields before the configuration.
  */
-function objectTypeOf(bytes: Uint8Array): number | null {
+function decoderOf(
+  bytes: Uint8Array,
+): { objectType: number; config: Uint8Array | null } | null {
   const stream = descriptor(bytes.subarray(4), 3);
   if (!stream) return null;
   // Two bytes of an ID and one of flags, for fields that can follow: the
@@ -830,7 +850,85 @@ function objectTypeOf(bytes: Uint8Array): number | null {
   if (flags & 0x80) at += 2;
   if (flags & 0x40) at += 1 + (stream[at] ?? 0);
   if (flags & 0x20) at += 2;
-  return descriptor(stream.subarray(at), 4)?.[0] ?? null;
+  const decoder = descriptor(stream.subarray(at), 4);
+  const objectType = decoder?.[0];
+  if (!decoder || objectType === undefined) return null;
+  return { objectType, config: descriptor(decoder.subarray(13), 5) };
+}
+
+// By their index in an AudioSpecificConfig, ISO/IEC 14496-3. The rates
+// end before the index 15, which says that the rate itself follows.
+const aacRates = [
+  96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025,
+  8000, 7350,
+];
+const aacChannels: Record<number, number> = {
+  1: 1,
+  2: 2,
+  3: 3,
+  4: 4,
+  5: 5,
+  6: 6,
+  7: 8,
+  11: 7,
+  12: 8,
+  13: 24,
+  14: 8,
+};
+
+/**
+ * The rate and the channels of AAC, by its AudioSpecificConfig. Left out
+ * is what HE-AAC, the types 5 and 29 or an extension at the end, makes of
+ * them: it can play at twice the rate, above 48 kHz where it is coded
+ * above 24, and one channel as two.
+ */
+function aacSound(config: Uint8Array): VideoSound {
+  let at = 0;
+  // NaN beyond the end, which is no index and equals nothing.
+  const bits = (count: number) => {
+    let value = 0;
+    for (; count > 0; count--, at++) {
+      const byte = config[at >> 3] ?? Number.NaN;
+      value = value * 2 + (Math.floor(byte / 2 ** (7 - (at % 8))) % 2);
+    }
+    return value;
+  };
+  let type = bits(5);
+  if (type === 31) bits(6);
+  const index = bits(4);
+  const sampleRate = (index === 15 ? bits(24) : aacRates[index]) || null;
+  const layout = bits(4);
+  if (layout !== 0) {
+    return { sampleRate, channels: aacChannels[layout] ?? null };
+  }
+  // HE-AAC goes on with the rate that it plays at, and with the type of
+  // what is coded.
+  if (type === 5 || type === 29) {
+    if (bits(4) === 15) bits(24);
+    type = bits(5);
+  }
+  // The layout 0 of AAC Main, LC and LTP says that the elements of the
+  // sound are listed in a program config element. FFmpeg writes one for
+  // 2.1 and for 5.1 with side speakers, among others.
+  if (![1, 2, 4].includes(type)) return { sampleRate, channels: null };
+  // The length of a frame, a delay if there is one, and whether there is
+  // more. Then the list: a number, the profile and the rate.
+  bits(1);
+  if (bits(1) === 1) bits(14);
+  bits(1 + 10);
+  const elements = bits(4) + bits(4) + bits(4); // front, side, back
+  const lowFrequency = bits(2);
+  // The counts of what is no channel, and how to mix it all down.
+  bits(7);
+  for (const length of [4, 4, 3]) if (bits(1) === 1) bits(length);
+  let channels = lowFrequency;
+  for (let n = elements; n > 0; n--) {
+    channels += 1 + bits(1); // whether it is a pair
+    bits(4);
+  }
+  bits(4 * lowFrequency);
+  const whole = at <= config.length * 8 && channels > 0;
+  return { sampleRate, channels: whole ? channels : null };
 }
 
 /**
@@ -864,19 +962,22 @@ function findSoundBox(
 }
 
 /**
- * How the sound of `track` is coded, as a key of `audioFormats`. The
- * `esds` of an `mp4a` entry is one of the boxes after the fields of the
- * entry, or in the `wave` box there, where QuickTime puts it.
+ * How the sound of `track` is coded: its format, as a key of
+ * `audioFormats`, its rate and its channels. The `esds` of an `mp4a` entry
+ * is one of the boxes after the fields of the entry, or in the `wave` box
+ * there, where QuickTime puts it. Those fields have a rate and channels
+ * too, and are not asked for them: they cannot hold every rate, and
+ * encoders do not agree on what to write into them.
  */
-function soundFormat(
+function readSound(
   bytes: Uint8Array,
   base: number,
   track: Track,
   type: VideoType,
   counter: MovieCounts,
-): string {
+): VideoSound & { format: string } {
   const { entry, format } = track;
-  if (!entry || format !== "mp4a") return format;
+  if (!entry || format !== "mp4a") return { format, ...unsaid };
   // Versions 1 and 2 of QuickTime's entry have more fields. ISO/IEC
   // 14496-12 has a version 1 of its own, without more, which only a table
   // of descriptions of version 1 can hold.
@@ -890,11 +991,16 @@ function soundFormat(
     entry.end,
     counter,
   );
-  const objectType =
-    esds && objectTypeOf(bytes.subarray(esds.body - base, esds.end - base));
-  return objectType == null
-    ? format
-    : `${format}.${objectType.toString(16).padStart(2, "0")}`;
+  const decoder =
+    esds && decoderOf(bytes.subarray(esds.body - base, esds.end - base));
+  if (!decoder) return { format, ...unsaid };
+  const { objectType, config } = decoder;
+  return {
+    format: `${format}.${objectType.toString(16).padStart(2, "0")}`,
+    // MPEG-2 AAC, the other object types of AAC, can have the header of an
+    // ADIF file in the place of the configuration.
+    ...(objectType === 0x40 && config ? aacSound(config) : unsaid),
+  };
 }
 
 /** The bits per channel where the name of the format itself says. */
@@ -1197,11 +1303,11 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
       `its picture is coded in a way that pigy does not know, "${printable(video.format)}". pigy takes H.264, HEVC, AV1 and VP9`,
     );
   }
-  const sound = audio && soundFormat(header, base, audio, type, counter);
-  const audioCodec = sound === undefined ? null : audioFormats[sound];
+  const sound = audio && readSound(header, base, audio, type, counter);
+  const audioCodec = sound ? audioFormats[sound.format] : null;
   if (audioCodec === undefined) {
     throw unsupported(
-      `its sound is coded in a way that pigy does not know, "${printable(sound ?? "")}"`,
+      `its sound is coded in a way that pigy does not know, "${printable(sound?.format ?? "")}"`,
     );
   }
   for (const track of [video, audio]) {
@@ -1248,6 +1354,10 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
   return {
     moovFirst: movie.end <= (media[0]?.from ?? 0),
     hasEditList: video.hasEditList || audio?.hasEditList === true,
+    sound: {
+      sampleRate: sound?.sampleRate ?? null,
+      channels: sound?.channels ?? null,
+    },
     facts: {
       type,
       width,
