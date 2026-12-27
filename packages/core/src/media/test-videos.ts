@@ -83,6 +83,10 @@ export type SoundOptions = {
    * for none. AAC LC, 48 kHz and stereo by default.
    */
   config?: Uint8Array | null;
+  /** Whether the header of the track says that it is switched on. */
+  enabled?: boolean;
+  /** In the header of the track: 1 is the full volume. */
+  volume?: number;
 };
 
 export type VideoFileOptions = {
@@ -169,6 +173,8 @@ function trackBox({
   handler,
   entry,
   entryTable = 0,
+  enabled = true,
+  volume = 1,
   samples,
   timescale,
   delta,
@@ -184,6 +190,9 @@ function trackBox({
   entry: Uint8Array;
   /** The version of the box that `entry` is in. */
   entryTable?: number;
+  enabled?: boolean;
+  /** Of sound. */
+  volume?: number;
   samples: Samples;
   timescale: number;
   delta: number;
@@ -199,7 +208,7 @@ function trackBox({
   const tkhd = fullBox(
     "tkhd",
     0,
-    3,
+    enabled ? 3 : 2,
     be(created, 4),
     be(created, 4),
     be(id, 4),
@@ -208,7 +217,7 @@ function trackBox({
     be(0, 8),
     be(0, 2),
     be(0, 2),
-    be(handler === "soun" ? 0x0100 : 0, 2),
+    be(handler === "soun" ? volume * 0x0100 : 0, 2),
     be(0, 2),
     matrix(matrixOf(rotation, width, height)),
     be(width * 0x10000, 4),
@@ -501,6 +510,8 @@ export function videoFile(options: VideoFileOptions = {}): Uint8Array {
           handler: "soun",
           entry: audioEntry(audioFormat, sound),
           entryTable: sound.version === "iso" ? 1 : 0,
+          enabled: sound.enabled ?? true,
+          volume: sound.volume ?? 1,
           samples: placedAudio,
           timescale: 48000,
           delta: Math.round((48000 * frames) / frameRate / audioSamples.length),

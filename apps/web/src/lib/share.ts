@@ -232,7 +232,7 @@ export function forgetOldShares(now = Date.now()): Promise<void> {
   return withShares((store) => store.prune(now - keptShareMs));
 }
 
-/** What can be saved, and an explanation for anything left out. */
+/** What can be saved, with why anything was left out and what to know of it. */
 export type SharedMedia = { files: CheckedFile[]; notes: string[] };
 
 export async function sharedMedia(
@@ -255,13 +255,16 @@ export async function sharedMedia(
     };
   }
   const files: CheckedFile[] = [];
-  const notes = await check(
+  const warnings: string[] = [];
+  const refusals = await check(
     share.files.map(({ name, type, file }) => new File([file], name, { type })),
     [],
     (file) => {
       files.push(file);
+      if (file.warning) warnings.push(file.warning);
     },
   );
+  const notes = [...warnings, ...refusals];
   if (share.left > 0) {
     const reason =
       share.files.length === 0

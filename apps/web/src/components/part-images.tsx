@@ -32,6 +32,7 @@ import {
 import { useOnline } from "@/lib/online";
 import type { Uploads } from "@/lib/uploads";
 import { cn } from "@/lib/utils";
+import { chosenWorkspace } from "@/lib/workspace";
 import { useHasSnapshot, useMutate } from "@/sync/react";
 import { onSyncChange, openStore } from "@/sync/workspace-sync";
 
@@ -106,10 +107,11 @@ function WorkspaceUploads({
 /**
  * Puts files into a part, as the editor does for files that were chosen,
  * dropped or pasted, and tells the person of the ones that were not
- * taken. `has` is what the part has in it already.
+ * taken, and of a video whose sound is switched off. `has` is what the
+ * part has in it already.
  */
 export function useAttach(partId: string, has: readonly PartImage[]) {
-  const { workspace } = useRouteContext({ from: "/_app" });
+  const { workspace, workspaces } = useRouteContext({ from: "/_app" });
   const uploads = useUploads();
   const mutate = useMutate();
   return useEffectEvent(async (files: readonly File[]) => {
@@ -121,6 +123,13 @@ export function useAttach(partId: string, has: readonly PartImage[]) {
       workspace.id,
       mutate,
       uploads,
+      (warning) => {
+        // It is about this workspace, which the person can have left while
+        // the file was read.
+        if (chosenWorkspace(workspaces).id !== workspace.id) return;
+        // Longer than a notice usually stays, for its three sentences.
+        toast.warning(warning, { duration: 10_000 });
+      },
     );
     for (const refusal of refusals) toast.error(refusal);
   });

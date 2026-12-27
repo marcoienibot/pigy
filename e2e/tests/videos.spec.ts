@@ -1,4 +1,5 @@
 import {
+  backToList,
   channelChoice,
   connectSimulated,
   connectSimulatedBluesky,
@@ -15,6 +16,7 @@ import {
   overflowOf,
   publishPanel,
   sentPost,
+  switchTo,
 } from "../app.ts";
 import { expect, type Locator, type Page, test } from "../fixtures.ts";
 import { file, png } from "../images.ts";
@@ -217,6 +219,57 @@ test("LinkedIn and Threads publish a video with the descriptions each supports, 
     expect(await loaded(page, video)).toContain(206);
   }
   expect(await overflowOf(page)).toBe(0);
+});
+
+test("a video whose sound is switched off is attached, and the person is told that the sound goes along", async ({
+  ownPage: page,
+}) => {
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  const muted = mp4(640, 360, { mutedSound: true });
+  await choose(page, [file("muted.mp4", muted, "video/mp4")]);
+  await expect(
+    page.getByRole("listitem").filter({
+      hasText:
+        "The sound of muted.mp4 is switched off but still in the file. A network may play it. To post it silent, export it without sound.",
+    }),
+  ).toBeVisible();
+  await expect(videoOf(page).getByRole("listitem")).toHaveCount(1);
+  expect(await overflowOf(page)).toBe(0);
+});
+
+test("the notice about the sound of a video is not shown in the workspace that the person went to meanwhile", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  // A device that takes its time to read the file, until the test says.
+  await page.evaluate(() => {
+    const read = Blob.prototype.arrayBuffer;
+    const held = new Promise<void>((release) => {
+      Object.assign(window, { release });
+    });
+    Blob.prototype.arrayBuffer = async function () {
+      await held;
+      return read.call(this);
+    };
+  });
+  const muted = mp4(640, 360, { mutedSound: true });
+  await choose(page, [file("muted.mp4", muted, "video/mp4")]);
+  // On a phone the open draft covers the switch.
+  await backToList(page, isMobile);
+  await switchTo(page, "Live");
+  // The upload begins after the notice would have come.
+  const upload = page.waitForRequest(
+    (request) =>
+      request.method() !== "GET" && request.url().includes("/media/"),
+  );
+  await page.evaluate(() =>
+    (window as unknown as { release(): void }).release(),
+  );
+  await upload;
+  await expect(page.getByText("The sound of muted.mp4")).toHaveCount(0);
 });
 
 test("a part takes a video or images, never both, and LinkedIn refuses a short clip", async ({

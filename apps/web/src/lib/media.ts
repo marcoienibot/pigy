@@ -268,7 +268,9 @@ export function imageNotes(
 export async function readFile(
   file: Blob,
 ): Promise<
-  { facts: ImageFacts } | { video: VideoFacts } | { refused: string }
+  | { facts: ImageFacts }
+  | { video: VideoFacts; soundOff: boolean }
+  | { refused: string }
 > {
   const image = await readImage(file);
   if (!("refused" in image) || image.refused !== notAnImage) return image;
@@ -313,12 +315,12 @@ async function readImage(
 
 async function readVideo(
   file: Blob,
-): Promise<{ video: VideoFacts } | { refused: string }> {
+): Promise<{ video: VideoFacts; soundOff: boolean } | { refused: string }> {
   try {
     // A video is read where its boxes are, and never whole: it can be
     // hundreds of megabytes.
-    const { facts } = await scanVideo(blobBytes(file));
-    return { video: facts };
+    const { facts, soundOff } = await scanVideo(blobBytes(file));
+    return { video: facts, soundOff };
   } catch (error) {
     if (!(error instanceof VideoRefused)) {
       return { refused: "could not be read" };
@@ -359,11 +361,17 @@ type Mutate = <Name extends MutatorName>(
 ) => void;
 
 /** A checked file. A share can show it before making any change. */
-export type CheckedFile = { file: File; facts: ImageFacts | VideoFacts };
+export type CheckedFile = {
+  file: File;
+  facts: ImageFacts | VideoFacts;
+  /** What the person should know of it, though it is taken. */
+  warning?: string;
+};
 
 /**
  * Check the files in order, for the editor and the share screen. The
  * first accepted file decides whether this part takes images or a video.
+ * Resolves with why each of the others was not taken.
  */
 export async function checkFiles(
   files: readonly File[],
@@ -398,7 +406,14 @@ export async function checkFiles(
         continue;
       }
       video = true;
-      await accept({ file, facts: read.video });
+      // Nothing is taken out of the file: in some the mark is wrong. Who
+      // muted a clip has no reason to expect that its sound goes along.
+      const warning = `The sound of ${file.name || "the video"} is switched off but still in the file. A network may play it. To post it silent, export it without sound.`;
+      await accept({
+        file,
+        facts: read.video,
+        ...(read.soundOff ? { warning } : {}),
+      });
     } else {
       images += 1;
       await accept({ file, facts: read.facts });
@@ -424,6 +439,11 @@ export function attachCheckedFile(
   mutate("media.attach", { id: uuidv7(new Date()), partId, mediaId, alt: "" });
 }
 
+/**
+ * Checks files and puts those that are taken into a part. `warn` is called
+ * as soon as a file is in the part, and does not wait until it is stored:
+ * that takes a while for a long video.
+ */
 export function attachFiles(
   files: readonly File[],
   partId: string,
@@ -431,10 +451,12 @@ export function attachFiles(
   workspaceId: string,
   mutate: Mutate,
   uploads: Uploads,
+  warn: (warning: string) => void,
 ): Promise<string[]> {
   return checkFiles(files, has, (checked) => {
     const mediaId = uuidv7(new Date());
     attachCheckedFile(checked, partId, mediaId, mutate);
+    if (checked.warning) warn(checked.warning);
     return uploads.add(workspaceId, mediaId, checked.file);
   });
 }

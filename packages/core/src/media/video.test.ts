@@ -524,6 +524,97 @@ describe("how the sound is coded", () => {
   });
 });
 
+/** The second track of `file`, its sound. */
+function soundTrackOf(file: Uint8Array): Uint8Array {
+  let found = new Uint8Array(0);
+  replaceInTrack(file, "", (track) => (found = track.slice()), 2);
+  return found;
+}
+
+/** `file` with `track` ahead of the track of its sound. */
+const withSoundBefore = (file: Uint8Array, track: Uint8Array) =>
+  replaceInTrack(file, "", (own) => concat(track, own), 2);
+
+describe("sound that is switched off", () => {
+  test.each<[SoundOptions, boolean]>([
+    [{ enabled: false }, true],
+    [{ volume: 0 }, true],
+    // Quieter than full, and heard.
+    [{ volume: 0.5 }, false],
+    [{}, false],
+  ])("a track of sound with %j: %s", async (sound, off) => {
+    const file = videoFile({ sound });
+    const { copy, found } = await copyOf(file);
+    expect(found.soundOff).toBe(off);
+    // The copy has the sound, and still says how it stands.
+    expect(contains(copy, new Uint8Array(28).fill(soundFill))).toBe(true);
+    expect((await scan(copy)).soundOff).toBe(off);
+  });
+
+  test.each<[string, SoundOptions]>([
+    ["is switched off", { enabled: false }],
+    ["has the volume 0", { volume: 0 }],
+  ])(
+    "a track that is heard is kept, and not the one before it that %s",
+    async (_, sound) => {
+      // The second track of sound is the first one, switched on and at the
+      // full volume: 28 and 52 bytes into the track. Only one of the two is
+      // kept, so both may name the same samples.
+      const file = replaceInTrack(
+        videoFile({ sound }),
+        "",
+        (track) => {
+          const heard = track.slice();
+          heard[19] = 3;
+          heard.set(be(0x100, 2), 52);
+          return concat(track, heard);
+        },
+        2,
+      );
+      const { copy, found } = await copyOf(file);
+      expect(found.soundOff).toBe(false);
+      expect((await scan(copy)).soundOff).toBe(false);
+    },
+  );
+
+  test("of tracks that are all off, one that is enabled at the volume 0 is kept", async () => {
+    const other = soundTrackOf(
+      videoFile({ audioFormat: "ac-3", sound: { enabled: false } }),
+    );
+    const { facts, soundOff } = await scan(
+      withSoundBefore(videoFile({ sound: { volume: 0 } }), other),
+    );
+    expect(facts.audioCodec).toBe("aac");
+    expect(soundOff).toBe(true);
+  });
+
+  test("a header of a track with times of 64 bits", async () => {
+    const wide = (sound: SoundOptions) =>
+      replaceInTrack(
+        videoFile({ sound }),
+        "tkhd",
+        (header) =>
+          fullBox(
+            "tkhd",
+            1,
+            3,
+            be(0, 16),
+            be(2, 4),
+            be(0, 4),
+            be(1000, 8),
+            header.subarray(32),
+          ),
+        2,
+      );
+    expect((await scan(wide({ volume: 0 }))).soundOff).toBe(true);
+    expect((await scan(wide({}))).soundOff).toBe(false);
+  });
+
+  test("a video without sound has none that is off", async () => {
+    expect((await scan(videoFile({ audioFormat: null }))).soundOff).toBe(false);
+  });
+});
+
 describe("what is not taken", () => {
   test("a file that is no video", async () => {
     expect((await refusal(utf8("<html><body>hello</body></html>"))).code).toBe(

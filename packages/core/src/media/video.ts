@@ -36,8 +36,11 @@
  *   `meta`, where it writes the place and the device again, and `uuid`,
  *   where XMP is.
  * - The movie keeps its first track of pictures and its first track of
- *   sound. Any other track, as the timed metadata in which a phone can
- *   write where it was frame by frame, is left out the same way.
+ *   sound, of those that are not off, `isOff`, if there are any. Sound
+ *   that is off stays, because some files have that wrong: the scan says
+ *   so, `soundOff`, and the person decides. Any other track, as the timed
+ *   metadata in which a phone can write where it was frame by frame, is
+ *   left out the same way.
  * - Of the media data, the bytes that the two tracks refer to are kept,
  *   and every other byte is zero: the samples of a track that is left
  *   out, and whatever no track refers to, where anything can hide.
@@ -309,6 +312,12 @@ export type VideoScan = {
    * saved in a media row.
    */
   sound: VideoSound;
+  /**
+   * Whether that sound is off, `isOff`. The copy keeps it all the same: a
+   * player leaves it out, and whoever encodes the video again need not.
+   * For the person who attaches the file, and in no media row either.
+   */
+  soundOff: boolean;
   /** Layout of the copy, checked at publication and never saved in a media row. */
   moovFirst: boolean;
   hasEditList: boolean;
@@ -474,6 +483,8 @@ type Track = {
   handler: string;
   hasEditList: boolean;
   enabled: boolean;
+  /** Of its sound: 0x100 is the full volume. */
+  volume: number;
   /** As the track header says, in pixels, before it is turned. */
   width: number;
   height: number;
@@ -500,6 +511,13 @@ type Track = {
 };
 
 /**
+ * Whether a player leaves a track out: its header says that it is switched
+ * off, or it is sound with the volume 0. Decides which track is kept.
+ */
+const isOff = ({ enabled, handler, volume }: Track) =>
+  !enabled || (handler === "soun" && volume === 0);
+
+/**
  * Notes the version of a box with times, and the edit that makes its two
  * times zero: when it was made, and when it was changed.
  */
@@ -524,6 +542,7 @@ function readTrack(
     handler: "",
     hasEditList: false,
     enabled: false,
+    volume: 0,
     width: 0,
     height: 0,
     quarterTurned: false,
@@ -553,6 +572,7 @@ function readTrack(
         }
         track.enabled = ((bytes[at(box, 3)] ?? 0) & 1) === 1;
         const matrix = at(box, version === 1 ? 52 : 40);
+        track.volume = u16(bytes, matrix - 4);
         const [a, b, c, d] = [0, 4, 12, 16].map((offset) =>
           i32(bytes, matrix + offset),
         );
@@ -1291,9 +1311,15 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
   }
   if (!movieHeader) throw damaged("it has no movie header");
 
-  const first = (handler: string) =>
-    tracks.find((track) => track.handler === handler && track.enabled) ??
-    tracks.find((track) => track.handler === handler);
+  // Where all are off, one that is enabled at the volume 0 goes first.
+  const first = (handler: string) => {
+    const those = tracks.filter((track) => track.handler === handler);
+    return (
+      those.find((track) => !isOff(track)) ??
+      those.find((track) => track.enabled) ??
+      those[0]
+    );
+  };
   const video = first("vide");
   const audio = first("soun");
   if (!video) throw unsupported("it has no picture");
@@ -1358,6 +1384,7 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
       sampleRate: sound?.sampleRate ?? null,
       channels: sound?.channels ?? null,
     },
+    soundOff: audio !== undefined && isOff(audio),
     facts: {
       type,
       width,

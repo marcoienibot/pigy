@@ -871,6 +871,7 @@ Phase 8a added video for Mastodon and Bluesky, and 8b for LinkedIn and Threads.
 
 - Boxes that are not kept become `free` boxes of zeros. This includes `udta`, where a phone writes the place, `meta`, and `uuid`, where XMP is. The same rule applies inside the sample table, data information, edit and aperture boxes. The copy clears handler names and any path in a reference to the file itself.
 - Every track but the first of the picture and the first of the sound is blanked, with the samples that it refers to. A phone can write the place frame by frame into such a track.
+- Sound that is switched off is kept. Each of the two is the first track of its kind that is not off. Where all are, it is the first that its header switches on, and else the first. Off is a track that its header switches off, and sound with the volume 0. If the kept sound is off, players are silent, and a network that encodes the video again may not be. pigy takes nothing out, because some files have the mark wrong. The scan says it, `soundOff` of a `VideoScan`, and the editor and the share screen tell the person when they attach the file, with how to post it silent. It is in no row, so nobody is told again later, and a script that uploads such a file through the API is not told.
 - Every byte of the media data that no kept track refers to becomes zero.
 - The times at which the movie and its tracks were made are zero.
 

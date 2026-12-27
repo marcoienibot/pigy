@@ -164,6 +164,18 @@ describe("sharedMedia", () => {
     ]);
   });
 
+  it("says of a shared video that its sound is switched off and goes along", async () => {
+    const muted = file("muted.mp4", videoFile({ sound: { volume: 0 } }));
+    const { files, notes } = await sharedMedia(
+      { id: "share", at: 0, files: [muted], left: 0 },
+      checkFiles,
+    );
+    expect(files).toHaveLength(1);
+    expect(notes).toEqual([
+      expect.stringContaining("The sound of muted.mp4 is switched off"),
+    ]);
+  });
+
   it("recognizes a shared video even if the sender calls it a PNG", async () => {
     const file = new Blob([videoFile() as Uint8Array<ArrayBuffer>]);
     const share = {

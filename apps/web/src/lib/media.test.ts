@@ -313,6 +313,7 @@ describe("attaching files", () => {
       "workspace",
       (name, args) => made.push([name, args as Record<string, unknown>]),
       uploads(),
+      () => {},
     );
     expect(refusals).toEqual([
       "script.jpg is not a JPEG, PNG, WebP or GIF image, or an MP4 or QuickTime video.",
@@ -358,6 +359,7 @@ describe("attaching files", () => {
       "workspace",
       (name) => made.push(name),
       uploads(),
+      () => {},
     );
     expect(refusals).toEqual(["moved.png could not be read."]);
     expect(made).toEqual(["media.create", "media.attach"]);
@@ -377,6 +379,7 @@ describe("attaching files", () => {
       "workspace",
       (name) => made.push(name),
       uploads(),
+      () => {},
     );
     expect(made.filter((name) => name === "media.attach")).toHaveLength(2);
     expect(refusals).toEqual([
@@ -464,6 +467,7 @@ describe("videos", () => {
         videoCodec: "h264",
         audioCodec: "aac",
       }),
+      soundOff: false,
     });
     expect(
       await readFile(file(videoFile({ brand: "qt  " }), "clip.mov")),
@@ -512,6 +516,7 @@ describe("videos", () => {
       "workspace",
       (name, args) => made.push([name, args as Record<string, unknown>]),
       uploads(),
+      () => {},
     );
     expect(made.map(([name]) => name)).toEqual([
       "media.create",
@@ -533,6 +538,42 @@ describe("videos", () => {
     ]);
   });
 
+  it("says at once that the sound of an attached video is switched off, before the file is stored", async () => {
+    const attached = async (clip: File) => {
+      const told: string[] = [];
+      const made: MutatorName[] = [];
+      const store = uploads();
+      // A device that is slow to store the file, as it is with a long video.
+      let stored = () => {};
+      vi.spyOn(store, "add").mockReturnValue(
+        new Promise((resolve) => {
+          stored = resolve;
+        }),
+      );
+      const done = attachFiles(
+        [clip],
+        "part",
+        [],
+        "workspace",
+        (name) => made.push(name),
+        store,
+        (warning) => told.push(warning),
+      );
+      await vi.waitFor(() => expect(store.add).toHaveBeenCalled());
+      expect(made).toEqual(["media.create", "media.attach"]);
+      const saidByThen = [...told];
+      stored();
+      expect(await done).toEqual([]);
+      expect(told).toEqual(saidByThen);
+      return told;
+    };
+    const muted = videoFile({ sound: { enabled: false } });
+    expect(await attached(file(muted, "clip.mp4"))).toEqual([
+      "The sound of clip.mp4 is switched off but still in the file. A network may play it. To post it silent, export it without sound.",
+    ]);
+    expect(await attached(file(videoFile(), "loud.mp4"))).toEqual([]);
+  });
+
   it("puts no video into a part with images", async () => {
     const made: MutatorName[] = [];
     const refusals = await attachFiles(
@@ -542,6 +583,7 @@ describe("videos", () => {
       "workspace",
       (name) => made.push(name),
       uploads(),
+      () => {},
     );
     expect(made).toEqual([]);
     expect(refusals).toEqual([
