@@ -1,7 +1,7 @@
 import { type SignInError, safeReturnTo, signInErrorSchema } from "@pigy/core";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import { useState } from "react";
-import { PublicPage } from "@/components/page";
+import { PublicPage } from "@/components/public-page";
 import {
   AlertDialog,
   AlertDialogAction,

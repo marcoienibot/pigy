@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, useSyncExternalStore } from "react";
 import { AppShell } from "@/components/app-shell";
-import { PublicPage } from "@/components/page";
+import { PublicPage } from "@/components/public-page";
 import { Button } from "@/components/ui/button";
 import { renewNotifications } from "@/lib/notifications";
 import { useOnline } from "@/lib/online";

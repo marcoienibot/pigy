@@ -12,12 +12,9 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useSwitchWorkspace } from "@/lib/switch-workspace";
 import { cn } from "@/lib/utils";
-import {
-  environmentLabels,
-  useOtherWorkspaceSync,
-  useSwitchWorkspace,
-} from "@/lib/workspace";
+import { environmentLabels, useOtherWorkspaceSync } from "@/lib/workspace";
 
 /** What tells the two apart wherever one of them is named. */
 export const environmentIcons: Record<Environment, typeof Radio> = {

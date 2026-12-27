@@ -1,16 +1,11 @@
 import { useRouteContext } from "@tanstack/react-router";
-import { type ReactNode, type Ref, useEffect } from "react";
+import type { ReactNode, Ref } from "react";
 import { InboxBell } from "@/components/inbox-bell";
 import { SyncIndicator } from "@/components/sync-indicator";
 import { UserMenu } from "@/components/user-menu";
 import { WorkspaceSwitch } from "@/components/workspace-switch";
+import { useTitle } from "@/lib/title";
 import { cn } from "@/lib/utils";
-
-function useTitle(title: string) {
-  useEffect(() => {
-    document.title = `${title} · pigy`;
-  }, [title]);
-}
 
 /**
  * Header and body shared by every screen of the app. `actions` go to the
@@ -88,29 +83,5 @@ export function EmptyState({
       <p className="mt-1 text-muted-foreground">{description}</p>
       {children && <div className="mt-4">{children}</div>}
     </div>
-  );
-}
-
-/**
- * A screen for people who are not signed in, without the app's navigation:
- * the logo, a heading and whatever the screen is for.
- */
-export function PublicPage({
-  title,
-  children,
-}: {
-  title: string;
-  children: ReactNode;
-}) {
-  useTitle(title);
-
-  return (
-    <main className="flex min-h-dvh items-center justify-center p-4">
-      <div className="w-full max-w-xs text-center">
-        <img src="/icon.svg" alt="" className="mx-auto size-10 rounded-lg" />
-        <h1 className="mt-4 text-lg font-semibold tracking-tight">{title}</h1>
-        {children}
-      </div>
-    </main>
   );
 }

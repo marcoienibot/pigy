@@ -66,12 +66,9 @@ import {
 import { namedScreen } from "@/lib/palette";
 import { selectQueuePaused, selectSchedule } from "@/lib/queue";
 import { useReloadToUpdate, useUpdateOffer } from "@/lib/reload-to-update";
+import { useSwitchWorkspace } from "@/lib/switch-workspace";
 import { useNow } from "@/lib/time";
-import {
-  environmentLabels,
-  hasScreen,
-  useSwitchWorkspace,
-} from "@/lib/workspace";
+import { environmentLabels, hasScreen } from "@/lib/workspace";
 import { useMutate, useSynced } from "@/sync/react";
 
 const screens = [

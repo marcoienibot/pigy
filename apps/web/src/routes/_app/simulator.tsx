@@ -1,8 +1,9 @@
 import { createFileRoute, Link, Outlet } from "@tanstack/react-router";
 import { EmptyState, Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
+import { useSwitchWorkspace } from "@/lib/switch-workspace";
 import { cn } from "@/lib/utils";
-import { hasScreen, useSwitchWorkspace } from "@/lib/workspace";
+import { hasScreen } from "@/lib/workspace";
 
 export const Route = createFileRoute("/_app/simulator")({
   component: Simulator,

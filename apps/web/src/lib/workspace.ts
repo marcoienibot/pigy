@@ -4,15 +4,9 @@ import {
   type Workspace,
   workspaceToShow,
 } from "@pigy/core";
-import { useRouteContext, useRouter } from "@tanstack/react-router";
-import { useCallback, useSyncExternalStore } from "react";
-import { toast } from "sonner";
-import {
-  onSyncChange,
-  openStore,
-  unsavedInTab,
-  workspaceSync,
-} from "@/sync/workspace-sync";
+import { useRouteContext } from "@tanstack/react-router";
+import { useSyncExternalStore } from "react";
+import { onSyncChange, openStore, unsavedInTab } from "@/sync/workspace-sync";
 
 /**
  * Which of the person's two workspaces the app shows: live, which posts to
@@ -95,6 +89,15 @@ export function showWorkspace(workspace: Workspace): void {
 }
 
 /**
+ * Makes `workspace` the choice of the person: this tab shows it, and the
+ * device remembers it for the next one.
+ */
+export function chooseWorkspace(workspace: Workspace): void {
+  showWorkspace(workspace);
+  localStorage.setItem(storageKey, workspace.id);
+}
+
+/**
  * Forgets the choice of this tab. Every tab keeps its own where no other
  * tab reaches it, so every tab has to forget it for itself: the one in
  * which somebody signs out, and the others when they hear of it.
@@ -107,63 +110,6 @@ export function forgetTabChoice(): void {
 export function forgetWorkspaceChoice(): void {
   forgetTabChoice();
   localStorage.removeItem(storageKey);
-}
-
-/**
- * Returns the function behind the switch between live and sandbox: it
- * makes this tab show the workspace of `environment`, on the screen that
- * it is on, and has the device remember that. A screen that the other
- * workspace does not have, as live has no simulator, is left for the
- * drafts: the person asked for the workspace, and not to be told that
- * there is nothing at an address.
- *
- * The screens are given the other workspace and its data in one step, so
- * nothing of one is ever shown under the name of the other. What the
- * address says beyond the screen goes, such as the draft that is open: it
- * names something of the workspace that is left. Unless it is of no
- * workspace: `keepsAddress`.
- */
-export function useSwitchWorkspace(): (environment: Environment) => void {
-  const router = useRouter();
-  const { me, workspace, workspaces } = useRouteContext({ from: "/_app" });
-
-  return useCallback(
-    async (environment: Environment) => {
-      const next = workspaces.find(
-        (candidate) => candidate.environment === environment,
-      );
-      if (!next || next.id === workspace.id) return;
-      try {
-        // Before anything changes: a copy that cannot be opened leaves
-        // the tab where it is. Opened here, it is there at once for the
-        // screens.
-        await workspaceSync(me.user.id, next.id);
-      } catch (error) {
-        console.error(error);
-        toast.error(
-          `${environmentLabels[environment]} could not be opened on this device`,
-          { description: "It may be out of space. Try again." },
-        );
-        return;
-      }
-      showWorkspace(next);
-      localStorage.setItem(storageKey, next.id);
-      const { pathname } = router.state.location;
-      if (keepsAddress(pathname)) {
-        // The same address, loaded anew with the other workspace. Not a
-        // navigation: that would write the address again as the router
-        // reads it, which is not always as it came.
-        await router.invalidate();
-        return;
-      }
-      await router.navigate({
-        to: hasScreen(environment, router.state.location.pathname) ? "." : "/",
-        search: {},
-        replace: true,
-      });
-    },
-    [router, me, workspace, workspaces],
-  );
 }
 
 /**

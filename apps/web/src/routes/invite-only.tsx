@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { PublicPage } from "@/components/page";
+import { PublicPage } from "@/components/public-page";
 import { buttonVariants } from "@/components/ui/button";
 
 // Where the Worker sends somebody whose Google account is not invited.
