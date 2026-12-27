@@ -1,11 +1,13 @@
 import {
   cardMaker,
+  isAsSplit,
   type LinkCard,
   maxOwnTextLength,
   maxParts,
   maxPartTextLength,
   type Network,
   sandboxLink,
+  splitText,
   uuidv7,
 } from "@pigy/core";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -97,6 +99,7 @@ import {
   readersOf,
   selectDraftTargets,
   selectOwnTexts,
+  splitOffer,
   targetsOf,
   unreadNote,
   wholeMetersOf,
@@ -732,6 +735,11 @@ type PartActions = {
   setText(part: Part, text: string): void;
   /** Adds an empty part after `part` and takes the keyboard to it. */
   addAfter(part: Part): void;
+  /**
+   * Splits `part` into as many as its accounts need whose networks make a
+   * thread of parts, or says why it cannot.
+   */
+  split(part: Part): void;
   /** Removes `part`, and takes the keyboard to a part next to it. */
   remove(part: Part): void;
   /** Takes `image`, or the video, out of `part`. */
@@ -824,6 +832,7 @@ function Editor({
     [partImages],
   );
   const { workspace } = Route.useRouteContext();
+  const newDraft = useNewDraft();
   const composer = compose(
     draft.parts,
     channels,
@@ -912,6 +921,10 @@ function Editor({
   });
 
   const fields = useRef(new Map<string, HTMLTextAreaElement>());
+  /** The place of the part whose field left the page with the keyboard. */
+  const left = useRef<number>(null);
+  /** Whose text was on the page before this render, as `shown` says it. */
+  const was = useRef(shown);
   /** The part that is to get the keyboard once its field is on the page. */
   const awaited = useRef<{ id: string; at: "start" | "end" }>(null);
 
@@ -931,6 +944,16 @@ function Editor({
     const [first] = parts;
     ref.current = (first && fields.current.get(first.id)) ?? null;
     if (awaited.current) focus(awaited.current.id, awaited.current.at);
+    else if (left.current !== null && was.current === shown) {
+      // Another device has split the part, or removed it. The keyboard
+      // would be left on the page, where the next letter is a shortcut.
+      // Not where the text of an account is gone, and the post's is in its
+      // place: what is being typed is not meant for whom that goes to.
+      const to = parts[Math.min(left.current, parts.length - 1)];
+      if (to) focus(to.id, "end");
+    }
+    left.current = null;
+    was.current = shown;
   });
 
   /**
@@ -1020,6 +1043,73 @@ function Editor({
         text: "",
       });
       focus(id, "start");
+    },
+    split: (part) => {
+      const pieces = splitText(
+        part.text,
+        gauges.filter(({ joins }) => !joins).map(({ limits }) => limits),
+      );
+      const count = parts.length - 1 + (pieces?.length ?? 0);
+      if (!pieces || count > maxParts) {
+        toast("The text was not split", {
+          id: "not-split",
+          description: pieces
+            ? `The thread would have ${count} parts. It can have ${maxParts}.`
+            : "Something in it is too long for a part by itself, most likely a link.",
+        });
+        return;
+      }
+      const split = {
+        id: part.id,
+        text: part.text,
+        parts: pieces.map((text) => ({ id: uuidv7(new Date()), text })),
+      };
+      const [first] = split.parts;
+      // `splitOffer` offers no split that leaves one piece.
+      if (!first || pieces.length < 2) return;
+      const channelId = shown;
+      mutate("part.split", split);
+      // The button leaves the page with what it was offered for. The
+      // parts are read from the first.
+      focus(first.id, "end");
+      let pressed = false;
+      toast(`Split into ${pieces.length} parts`, {
+        duration: undoMs,
+        action: {
+          label: "Undo",
+          onClick: () => {
+            // The notice can be pressed again while it fades.
+            if (pressed) return;
+            pressed = true;
+            const now = textOf(part);
+            const images = selectPartImages(tablesNow());
+            if (
+              now &&
+              isAsSplit(now, split, (id) => imagesOf(images, id).length > 0)
+            ) {
+              mutate("part.join", split);
+              returnTo(channelId, part.id);
+              return;
+            }
+            // The server would refuse it, and without a connection the
+            // person would hear of that much later.
+            toast("The split was not undone", {
+              description: now
+                ? "The parts were changed since the split."
+                : "The text is no longer there to edit.",
+              // A piece that was removed since had words that are nowhere
+              // else now.
+              action: {
+                label: "Keep as new draft",
+                onClick: () => newDraft(split.text),
+              },
+            });
+            const to = now?.find(({ id }) => id === first.id) ?? now?.[0];
+            if (to) returnTo(channelId, to.id);
+            else focusWhatIsShown();
+          },
+        },
+      });
     },
     remove: (part) => {
       const index = parts.indexOf(part);
@@ -1128,11 +1218,22 @@ function Editor({
       // Not through `latest`: a field is on the page before the effect
       // above has run for the first time.
       register: (id, field) => {
-        if (field) fields.current.set(id, field);
-        else fields.current.delete(id);
+        if (field) {
+          fields.current.set(id, field);
+          return;
+        }
+        // Still on the page when this is called.
+        const gone = fields.current.get(id);
+        if (gone && gone === document.activeElement) {
+          left.current = [
+            ...document.querySelectorAll("textarea[data-part]"),
+          ].indexOf(gone);
+        }
+        fields.current.delete(id);
       },
       setText: (...args) => latest.current.setText(...args),
       addAfter: (...args) => latest.current.addAfter(...args),
+      split: (...args) => latest.current.split(...args),
       remove: (...args) => latest.current.remove(...args),
       removeImage: (...args) => latest.current.removeImage(...args),
       move: (...args) => latest.current.move(...args),
@@ -1365,6 +1466,7 @@ function Editor({
               index={index}
               count={parts.length}
               account={reader ? accountOn(reader.channel) : null}
+              customizable={fitsOwnText(draft.parts)}
               gauges={gauges}
               networks={networks}
               previews={previews[index] ?? "[]"}
@@ -1452,6 +1554,7 @@ const PartField = memo(function PartField({
   index,
   count,
   account,
+  customizable,
   gauges,
   networks,
   previews,
@@ -1468,6 +1571,8 @@ const PartField = memo(function PartField({
   count: number;
   /** The account that the text is written for, or null for the post's. */
   account: string | null;
+  /** Whether the text of an account can begin as the post's: `fitsOwnText`. */
+  customizable: boolean;
   /** The limits of the accounts that get the text. */
   gauges: readonly Gauge[];
   /** The networks of the accounts that get the text, each once. */
@@ -1563,6 +1668,7 @@ const PartField = memo(function PartField({
   }, []);
 
   const meters = partMetersOf(gauges, text, count);
+  const offer = splitOffer(gauges, meters, text, customizable);
   const characters = countCharacters(text);
 
   // What Bluesky has to be asked: a mention is marked there only for a
@@ -1753,6 +1859,16 @@ const PartField = memo(function PartField({
         ) : (
           meters.map((meter) => <Counter key={meter.key} meter={meter} />)
         )}
+        {offer && (
+          <Button
+            variant="outline"
+            size="xs"
+            aria-describedby={offer.note ? `${part.id}-split` : undefined}
+            onClick={() => actions.split(part)}
+          >
+            {alone ? "Split into a thread" : `Split part ${number}`}
+          </Button>
+        )}
         <span className="ml-auto flex items-center gap-0.5">
           {!alone && (
             <>
@@ -1805,6 +1921,11 @@ const PartField = memo(function PartField({
             </Button>
           </Hint>
         </span>
+        {offer?.note && (
+          <p id={`${part.id}-split`} className="w-full break-words">
+            {offer.note}
+          </p>
+        )}
       </div>
     </li>
   );

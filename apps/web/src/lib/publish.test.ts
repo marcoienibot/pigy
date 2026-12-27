@@ -16,6 +16,7 @@ import {
   readersOf,
   selectDraftTargets,
   selectOwnTexts,
+  splitOffer,
   unreadNote,
   wholeMetersOf,
 } from "@/lib/publish";
@@ -628,6 +629,43 @@ describe("selectOwnTexts", () => {
       [bluesky.id, [first, second]],
     ]);
     expect(texts.has(sent.id)).toBe(false);
+  });
+});
+
+describe("splitOffer", () => {
+  const linkedin = channel({
+    network: "linkedin",
+    handle: "Grace Hopper",
+    limits: { network: "linkedin", maxCharacters: 3000 },
+  });
+  const offerOf = (text: string, ...channels: (typeof mastodon)[]) => {
+    const gauges = gaugesOf(channels);
+    return splitOffer(gauges, partMetersOf(gauges, text, 1), text, true);
+  };
+
+  it("offers a split once the text is over the limit of an account whose network makes a thread", () => {
+    expect(offerOf("a".repeat(300), bluesky)).toBeNull();
+    expect(offerOf("a".repeat(301), bluesky)).toEqual({ note: null });
+    // LinkedIn joins the parts again, so they would be as long as before.
+    expect(offerOf("a".repeat(3001), linkedin)).toBeNull();
+  });
+
+  it("says how the accounts that would take the text whole keep it, and only when there are some", () => {
+    expect(offerOf("a".repeat(400), mastodon, bluesky)?.note).toContain(
+      "“Customize for @ada.bsky.test”",
+    );
+    expect(offerOf("a".repeat(501), mastodon, bluesky)).toEqual({ note: null });
+    // Where that button is disabled, the note does not send anybody there.
+    const gauges = gaugesOf([mastodon, bluesky]);
+    const text = "a".repeat(400);
+    expect(
+      splitOffer(gauges, partMetersOf(gauges, text, 1), text, false),
+    ).toEqual({ note: "The other accounts get the parts too." });
+  });
+
+  it("offers nothing where only the white space around a text is too much, which makes no second part", () => {
+    expect(offerOf(`${"a".repeat(300)}\n`, bluesky)).toBeNull();
+    expect(offerOf(" ".repeat(301), bluesky)).toBeNull();
   });
 });
 

@@ -316,6 +316,110 @@ test("a thread for LinkedIn, which makes one post of it, is counted once as that
   expect(await overflowOf(page)).toBe(0);
 });
 
+test("a text that is too long for one of two accounts is split into a thread for that account alone, and Undo puts it back unless a part was changed", async ({
+  ownPage: page,
+}) => {
+  test.setTimeout(90_000);
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await connectSimulatedBluesky(page, graceOnBluesky);
+  await openScreen(page, "Drafts");
+  // Over the 300 characters of Bluesky and within the 500 of Mastodon.
+  const [first, second] = ["The ferry runs. ", "Bring a coat. "].map((said) =>
+    said.repeat(12).trim(),
+  ) as [string, string];
+  const text = `${first}\n\n${second}`;
+  await writeThread(page, text);
+  await channelChoice(page, grace).click();
+  const split = draftEditor(page).getByRole("button", {
+    name: "Split into a thread",
+  });
+  await expect(counterOf(editor(page), "Mastodon")).toBeVisible();
+  await expect(split).toHaveCount(0);
+  await channelChoice(page, graceOnBluesky).click();
+  // The line next to the button leads to the text of the one account.
+  await expect(split).toHaveAccessibleDescription(
+    new RegExp(`press “Customize for ${graceOnBluesky}” first`),
+  );
+  expect(await overflowOf(page)).toBe(0);
+  await draftEditor(page)
+    .getByRole("button", { name: `Customize for ${graceOnBluesky}` })
+    .click();
+  await expect(split).toHaveAccessibleDescription("");
+
+  await split.click();
+  const part = (number: number) =>
+    page.getByRole("textbox", {
+      name: `Part ${number} for ${graceOnBluesky}`,
+    });
+  await expect(part(1)).toHaveValue(first);
+  await expect(part(2)).toHaveValue(second);
+  // The button that was pressed is gone, and the keyboard is in the text.
+  await expect(part(1)).toBeFocused();
+  await expect(split).toHaveCount(0);
+
+  const undo = notice(page, "Split into 2 parts").getByRole("button", {
+    name: "Undo",
+  });
+  await undo.click();
+  const whole = page.getByRole("textbox", {
+    name: `Text for ${graceOnBluesky}`,
+  });
+  await expect(whole).toHaveValue(text);
+  await expect(whole).toBeFocused();
+
+  // What was written since the split is not lost to its Undo, which says
+  // so at once, also without a connection.
+  await split.click();
+  await part(2).fill("Bring two coats.");
+  await expectSync(page, "Synced");
+  await page.context().setOffline(true);
+  await undo.click();
+  const refused = notice(page, "The split was not undone");
+  await expect(refused).toContainText(
+    "The parts were changed since the split.",
+  );
+  await expect(
+    refused.getByRole("button", { name: "Keep as new draft" }),
+  ).toBeVisible();
+  await page.context().setOffline(false);
+  await expect(part(2)).toHaveValue("Bring two coats.");
+  await expect(part(1)).toBeFocused();
+
+  // The post's text, which the other account gets, is still whole.
+  await expectSync(page, "Synced");
+  await draftEditor(page)
+    .getByRole("group", { name: "Text to edit" })
+    .getByRole("button", { name: "Post text" })
+    .click();
+  await expect(editor(page)).toHaveValue(text);
+});
+
+test("a text that is split on another device leaves the keyboard in its first part", async ({
+  ownPage: page,
+  otherDevice,
+}) => {
+  test.setTimeout(60_000);
+  await openScreen(page, "Channels");
+  await connectSimulatedBluesky(page, graceOnBluesky);
+  await openScreen(page, "Drafts");
+  await writeThread(page, "The ferry runs. ".repeat(24).trim());
+  await channelChoice(page, graceOnBluesky).click();
+  await expectSync(page, "Synced");
+  await editor(page).focus();
+
+  const other = await otherDevice();
+  await other.goto(new URL(page.url()).pathname + new URL(page.url()).search);
+  await draftEditor(other)
+    .getByRole("button", { name: "Split into a thread" })
+    .click();
+
+  // The field that had the keyboard is gone. Left on the page, the next
+  // letter would be a shortcut.
+  await expect(partField(page, 2)).toBeVisible();
+  await expect(partField(page, 1)).toBeFocused();
+});
+
 test("one account gets a text of its own while the other gets the post's, and the Sent screen and the feeds show which", async ({
   ownPage: page,
 }) => {
@@ -973,6 +1077,10 @@ test("a part that is brought back and refused, because the account was left out 
   // nowhere else: the notice of the refusal offers to keep it.
   const refused = notice(page, "A part was not added to a draft");
   await expect(refused).toContainText("Written for Grace alone");
+  // The keyboard was in that part. It is not taken to the text of the
+  // others, where the rest of what somebody types does not belong.
+  await expect(partField(page, 1)).toHaveValue("First");
+  await expect(page.locator("textarea:focus")).toHaveCount(0);
   await refused.getByRole("button", { name: "Keep as new draft" }).click();
   await expect(editor(page)).toHaveValue("Written for Grace alone");
   await expect(refused).toHaveCount(0);

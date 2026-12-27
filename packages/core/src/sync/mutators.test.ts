@@ -1470,6 +1470,227 @@ it("leaves a part where it is when the part to go after is gone, and refuses to 
   ).toBe("not_found");
 });
 
+const fifthPartId = "01932c07-0000-7000-8000-000000000010";
+const firstPieceId = "01932c07-0000-7000-8000-000000000013";
+
+/** What a split of the first part of `withDraft()`, "One", asks for. */
+const split = {
+  id: partId,
+  text: "One",
+  parts: [
+    { id: firstPieceId, text: "O" },
+    { id: thirdPartId, text: "n" },
+    { id: fourthPartId, text: "e" },
+  ],
+};
+
+/** Puts an image into the part `part`. */
+const attachImage = (workspace: Workspace, part: string) => {
+  const mediaId = "01932c07-0000-7000-8000-000000000011";
+  workspace.mutate("media.create", {
+    id: mediaId,
+    kind: "image",
+    name: "photo.jpg",
+    type: "image/jpeg",
+    size: 1000,
+    width: 40,
+    height: 30,
+    animated: false,
+  });
+  workspace.mutate("media.attach", {
+    id: "01932c07-0000-7000-8000-000000000012",
+    partId: part,
+    mediaId,
+    alt: "",
+  });
+};
+
+it("splits a part in its place, with its image in the first piece, and takes it back", () => {
+  const workspace = withDraft();
+  attachImage(workspace, partId);
+
+  workspace.mutate("part.split", split, 4000);
+  expect(textsOf(workspace)).toEqual(["O", "n", "e", "Two"]);
+  expect(workspace.rows("part_media")).toMatchObject([
+    { partId: firstPieceId },
+  ]);
+  expect(workspace.rows("post")[0]?.updatedAt).toBe(4000);
+
+  workspace.mutate("part.join", split, 5000);
+  expect(textsOf(workspace)).toEqual(["One", "Two"]);
+  expect(
+    inReadingOrder(workspace.rows("post_part")).map(({ position }) => position),
+  ).toEqual([0, 1]);
+  expect(workspace.rows("part_media")).toMatchObject([{ partId }]);
+  expect(workspace.rows("post")[0]?.updatedAt).toBe(5000);
+});
+
+it("splits a part of the text of an account within that text", () => {
+  const workspace = customized();
+  const own = { ...split, id: ownPartId, text: "Own one" };
+
+  workspace.mutate("part.split", own);
+  expect(textsOf(workspace, targetId)).toEqual(["O", "n", "e", "Own two"]);
+  expect(textsOf(workspace)).toEqual(["One", "Two"]);
+
+  workspace.mutate("part.join", own);
+  expect(textsOf(workspace, targetId)).toEqual(["Own one", "Own two"]);
+});
+
+it.each<[string, string, (workspace: Workspace) => void]>([
+  [
+    "has another text by now",
+    "text_changed",
+    (workspace) =>
+      workspace.mutate("part.setText", { id: partId, text: "Another" }),
+  ],
+  [
+    "is gone",
+    "not_found",
+    (workspace) => workspace.mutate("part.remove", { id: partId }),
+  ],
+  [
+    "is of a post that has gone out",
+    "not_a_draft",
+    (workspace) => workspace.mutate("post.publish", { id: postId }),
+  ],
+  [
+    "is of a text with room for one piece only",
+    "too_many_parts",
+    (workspace) => {
+      // One part goes and three come.
+      for (let index = 2; index < maxParts - 1; index += 1) {
+        const id = `01932c07-0000-7000-8000-1${index.toString().padStart(11, "0")}`;
+        add(workspace, id, null, String(index));
+      }
+    },
+  ],
+  [
+    "is to be split into a part that there is",
+    "already_exists",
+    (workspace) => add(workspace, fourthPartId, null, "There"),
+  ],
+])("splits nothing of a part that %s", (_, code, before) => {
+  const workspace = withTarget();
+  before(workspace);
+  const texts = textsOf(workspace);
+
+  expect(rejectionOf(() => workspace.mutate("part.split", split))).toBe(code);
+  expect(textsOf(workspace)).toEqual(texts);
+});
+
+it("publishes the whole text after a split that was refused, whatever was written into its pieces", () => {
+  const workspace = withTarget();
+  // Another device has gone on writing. This one split the text that it
+  // had, wrote on in the first piece and published, without a connection.
+  workspace.mutate("part.setText", { id: partId, text: "One and more" });
+  expect(rejectionOf(() => workspace.mutate("part.split", split))).toBe(
+    "text_changed",
+  );
+  // Taken for an edit of the whole, it would be the end of "and more".
+  expect(
+    rejectionOf(() =>
+      workspace.mutate("part.setText", { id: firstPieceId, text: "O!" }),
+    ),
+  ).toBe("not_found");
+  workspace.mutate("post.publish", { id: postId });
+
+  expect(statusOf(workspace)).toBe("sending");
+  expect(textsOf(workspace)).toEqual(["One and more", "Two"]);
+});
+
+it("keeps the pieces of a split when an edit of the whole comes after it", () => {
+  const workspace = withDraft();
+  workspace.mutate("part.split", split);
+
+  // From a device that has not heard of the split: the whole would stand
+  // before the other pieces.
+  expect(
+    rejectionOf(() =>
+      workspace.mutate("part.setText", { id: partId, text: "One and more" }),
+    ),
+  ).toBe("not_found");
+  expect(textsOf(workspace)).toEqual(["O", "n", "e", "Two"]);
+});
+
+it.each<[string, (workspace: Workspace) => void]>([
+  [
+    "the first has another text",
+    (workspace) =>
+      workspace.mutate("part.setText", { id: firstPieceId, text: "Oh" }),
+  ],
+  [
+    "a piece has another text",
+    (workspace) =>
+      workspace.mutate("part.setText", { id: fourthPartId, text: "e!" }),
+  ],
+  [
+    "a piece is gone",
+    (workspace) => workspace.mutate("part.remove", { id: thirdPartId }),
+  ],
+  [
+    "a part was put between them",
+    (workspace) => add(workspace, fifthPartId, thirdPartId, "New"),
+  ],
+  [
+    "another part with the same text is in the place of a piece",
+    (workspace) => {
+      add(workspace, fifthPartId, thirdPartId, "n");
+      workspace.mutate("part.remove", { id: thirdPartId });
+    },
+  ],
+  [
+    "they are in another order",
+    (workspace) =>
+      workspace.mutate("part.move", {
+        id: thirdPartId,
+        afterId: fourthPartId,
+      }),
+  ],
+  [
+    "a piece behind the first has an image",
+    (workspace) => attachImage(workspace, fourthPartId),
+  ],
+])("joins nothing when %s", (_, before) => {
+  const workspace = withDraft();
+  workspace.mutate("part.split", split);
+  before(workspace);
+  const parts = workspace.rows("post_part");
+
+  expect(rejectionOf(() => workspace.mutate("part.join", split))).toBe(
+    "text_changed",
+  );
+  expect(workspace.rows("post_part")).toEqual(parts);
+});
+
+it("takes no pieces that are longer than one text together, and none that say an ID twice", () => {
+  const workspace = withDraft();
+  const [first, second] = split.parts;
+  const long = { id: thirdPartId, text: "x".repeat(maxPartTextLength) };
+  expect(
+    rejectionOf(() =>
+      workspace.mutate("part.split", { ...split, parts: [first, long] }),
+    ),
+  ).toBe("invalid_arguments");
+  expect(
+    rejectionOf(() =>
+      workspace.mutate("part.split", {
+        ...split,
+        parts: [first, second, second],
+      }),
+    ),
+  ).toBe("already_exists");
+  expect(textsOf(workspace)).toEqual(["One", "Two"]);
+});
+
+it("keeps what was attached to the first piece since a split when it is taken back", () => {
+  const workspace = withDraft();
+  workspace.mutate("part.split", split);
+  attachImage(workspace, firstPieceId);
+  workspace.mutate("part.join", split);
+  expect(workspace.rows("part_media")).toMatchObject([{ partId }]);
+});
+
 /** `withTarget()`, with a text of two parts written for its account. */
 function customized() {
   const workspace = withTarget();

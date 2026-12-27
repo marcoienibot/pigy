@@ -16,6 +16,7 @@ import {
   openCopy,
   type Step,
 } from "./copy.ts";
+import { viewOf } from "./view.ts";
 
 /** A copy that was just made, as a tab holds it. */
 function newCopy(): Copy {
@@ -183,6 +184,33 @@ it("keeps only the last of the texts typed into one part", () => {
   ]);
   // No ID was used up by the texts in between.
   expect(copy.head.meta.madeMutationId).toBe(1);
+});
+
+it("keeps the text that was typed before a split of its part next to the one after the Undo", () => {
+  const { part, puts } = draft("Hey");
+  const split = {
+    id: part.id,
+    text: "Hey you",
+    parts: [
+      { id: newId(), text: "Hey" },
+      { id: newId(), text: "you" },
+    ],
+  };
+  const { head } = append(
+    newCopy(),
+    setText(part.id, "Hey you", 1),
+    { name: "part.split", args: split, at: 2 },
+    { name: "part.join", args: split, at: 3 },
+    setText(part.id, "Hey!", 4),
+  );
+  const rows = applyChanges(emptyTables(), false, puts());
+  const texts = (mutations: readonly MutationCall[]) =>
+    [...viewOf(rows, mutations).post_part.values()].map(({ text }) => text);
+
+  // Without the first, the split would find another text and be refused.
+  expect(head.outbox).toHaveLength(4);
+  expect(texts(head.outbox.slice(0, 2))).toEqual(["Hey", "you"]);
+  expect(texts(head.outbox)).toEqual(["Hey!"]);
 });
 
 it("does not replace a mutation that may have been sent", () => {

@@ -236,6 +236,41 @@ test.each([
   },
 );
 
+test("an image goes on uploading in the first piece of the part that was split, and comes back with the part", async () => {
+  const { browser, client, workspaceId } = await ready();
+  const { partIds } = await writeDraft(client, workspaceId, "One. Two.");
+  const partId = partIds[0] ?? "";
+  const file = await photo(320, 240);
+  const mediaId = await createMedia(client, file);
+  const attachedId = await attach(client, partId, mediaId, "A photo");
+  await beginUpload(browser, workspaceId, mediaId);
+
+  const split = {
+    id: partId,
+    text: "One. Two.",
+    parts: [
+      { id: newId(), text: "One." },
+      { id: newId(), text: "Two." },
+    ],
+  };
+  client.mutate("part.split", split);
+  expect(await client.confirmed()).toEqual([]);
+  const inPart = (id: string | undefined) => [
+    expect.objectContaining({ id: attachedId, partId: id, alt: "A photo" }),
+  ];
+  expect(client.table("part_media")).toEqual(inPart(split.parts[0]?.id));
+
+  await sendChunk(browser, workspaceId, mediaId, file, 1);
+  expect((await completeUpload(browser, workspaceId, mediaId)).status).toBe(
+    200,
+  );
+  await follow(client, () => mediaOf(client, mediaId).status === "ready");
+  client.mutate("part.join", split);
+  expect(await client.confirmed()).toEqual([]);
+  expect(client.table("part_media")).toEqual(inPart(partId));
+  expect(client.table("post_part")).toMatchObject([{ id: partId }]);
+});
+
 test("two completions at once both say how the upload ended, and the file is taken in once", async () => {
   const { browser, client, workspaceId } = await ready();
   const file = await pngFile(8, 8);

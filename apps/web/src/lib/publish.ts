@@ -362,6 +362,8 @@ const nearLimit = 0.9;
 export type Gauge = {
   key: string;
   label: string;
+  /** The accounts that have these limits. */
+  handles: readonly string[];
   limits: Limits;
   /**
    * The network makes one post of a thread, so the limit is that of all
@@ -415,6 +417,7 @@ export function gaugesOf(
         (perNetwork.get(limits.network) ?? 0) > 1
           ? `${network} (${of.map(({ handle }) => handle).join(", ")})`
           : network,
+      handles: of.map(({ handle }) => handle),
       limits,
       joins: joinedText(limits, []) !== null,
     };
@@ -464,6 +467,39 @@ export function partMetersOf(
   return gauges
     .filter(({ joins }) => partCount === 1 || !joins)
     .map((gauge) => meterOf(gauge, text));
+}
+
+/**
+ * What the editor offers for a part that is over the limit of an account
+ * whose network makes a thread of parts: to split it. `meters` are the
+ * counters under the part, `partMetersOf` of the same `gauges`, whose text
+ * is `text`. Null for a part that fits, and for one that has too much white
+ * space around it and nothing else: that leaves a single piece. Not for a
+ * network that joins the parts again, where a split helps nothing.
+ *
+ * The parts are the text of every account that gets it, also of one that
+ * would take it whole. `note` says so, and how those keep it: the split is
+ * then for a text of the account that needs it, unless the post's is too
+ * long to begin one from, `customizable`. Null where all need it.
+ */
+export function splitOffer(
+  gauges: readonly Gauge[],
+  meters: readonly Meter[],
+  text: string,
+  customizable: boolean,
+): { note: string | null } | null {
+  const isOver = (gauge: Gauge) =>
+    !gauge.joins &&
+    meters.some(({ key, tone }) => key === gauge.key && tone === "over") &&
+    meterOf(gauge, text.trim()).tone === "over";
+  const over = gauges.filter(isOver).flatMap(({ handles }) => handles);
+  if (over.length === 0) return null;
+  if (gauges.every(isOver)) return { note: null };
+  const note = "The other accounts get the parts too.";
+  if (!customizable) return { note };
+  return {
+    note: `${note} To keep the text whole for them, press ${new Intl.ListFormat("en").format(over.map((handle) => `“Customize for ${handle}”`))} first, and split it there.`,
+  };
 }
 
 /**

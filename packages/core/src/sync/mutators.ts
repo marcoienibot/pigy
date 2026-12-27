@@ -84,6 +84,8 @@ export const rejectionCodeSchema = z.enum([
   "last_part",
   /** The text has as many parts as a text can have. */
   "too_many_parts",
+  /** The text is no longer the one that the mutation was made for. */
+  "text_changed",
   /** The part has as many images as a part can have. */
   "too_many_media",
   /** The workspace has as many images on their way to the server as it can. */
@@ -148,6 +150,28 @@ function mutator<Schema extends z.ZodType>(
 }
 
 const partTextSchema = z.string().max(maxPartTextLength);
+
+/**
+ * What `part.split` makes of the part `id`, whose text is `text`, and
+ * `part.join` takes back: the parts that are there in its place. They are
+ * of one text, so they are no longer than one together, which also keeps
+ * the mutation within a message.
+ */
+const splitSchema = z
+  .strictObject({
+    id: idSchema,
+    text: partTextSchema,
+    parts: z
+      .array(z.strictObject({ id: idSchema, text: partTextSchema }))
+      .min(2)
+      .max(maxParts),
+  })
+  .refine(
+    ({ parts }) =>
+      parts.reduce((length, { text }) => length + text.length, 0) <=
+      maxPartTextLength,
+    `The pieces are longer than ${maxPartTextLength} characters`,
+  );
 
 /**
  * The post with this ID. A mutation about one that is gone is rejected,
@@ -241,6 +265,61 @@ function deletePart(tx: Transaction, id: string): void {
     tx.delete("part_media", attached.id);
   }
   tx.delete("post_part", id);
+}
+
+/**
+ * Puts new parts with these IDs and texts into the text `parts`, in the
+ * place of `count` of its parts from `index` on. The first of them gets
+ * what the first of those had attached.
+ */
+function replaceParts(
+  tx: Transaction,
+  parts: Row<"post_part">[],
+  index: number,
+  count: number,
+  pieces: readonly { id: string; text: string }[],
+): void {
+  const old = parts.slice(index, index + count);
+  const [from] = old;
+  const [to] = pieces;
+  if (!from || !to) return;
+  const { postId, targetId } = from;
+  parts.splice(
+    index,
+    count,
+    // No place yet, so that `inOrder` stores each with the one it gets.
+    ...pieces.map((piece) => ({ ...piece, postId, targetId, position: -1 })),
+  );
+  inOrder(tx, parts);
+  for (const attached of mediaOf(tx, from.id)) {
+    tx.put("part_media", { ...attached, partId: to.id });
+  }
+  for (const { id } of old) deletePart(tx, id);
+}
+
+/**
+ * Whether the parts of a text, in their order, are still as the split
+ * `split` has left them: its pieces right behind each other, with their
+ * texts, and with nothing attached but to the first, where it is what the
+ * part had that was split. `hasMedia` says of a part, by its ID, whether
+ * something is attached to it. For `part.join`, and for a screen that
+ * wants to know before it asks for one.
+ */
+export function isAsSplit(
+  parts: readonly { id: string; text: string }[],
+  split: { parts: readonly { id: string; text: string }[] },
+  hasMedia: (partId: string) => boolean,
+): boolean {
+  const index = parts.findIndex(({ id }) => id === split.parts[0]?.id);
+  return (
+    index >= 0 &&
+    split.parts.every(({ id, text }, place) => {
+      const part = parts[index + place];
+      return (
+        part?.id === id && part.text === text && (place === 0 || !hasMedia(id))
+      );
+    })
+  );
 }
 
 /** Removes the text that was written for `targetId`, if there is one. */
@@ -964,6 +1043,78 @@ export const mutators = {
       tx.put("post", { ...post, updatedAt: tx.now });
     },
   ),
+
+  /**
+   * Splits the part `id`, whose text is `text`, into a thread: `pieces`
+   * are there in its place, in this order, and the first has its images
+   * or its video.
+   *
+   * All of it is one mutation, so that a text is never half split: a post
+   * whose parts were refused one by one would go out without its end.
+   * Refused if the part has another text than the one that was split: an
+   * edit that came between is not lost.
+   *
+   * The first piece is a new part like the others. With the ID of the part
+   * that was split, a text that is meant for the one would be taken for
+   * the other: an edit of the first piece would replace the whole after a
+   * split that was refused, and an edit of the whole, made on a device
+   * that has not heard of the split, would stand before the other pieces.
+   * As it is, both are refused, for a part that is not there.
+   */
+  "part.split": mutator(splitSchema, (tx, { id, text, parts: pieces }) => {
+    const { part, post } = partOfDraft(tx, id);
+    if (part.text !== text) {
+      throw new MutationRejected(
+        "text_changed",
+        "The text was changed meanwhile",
+      );
+    }
+    const parts = textOf(tx, part.postId, part.targetId);
+    if (parts.length - 1 + pieces.length > maxParts) {
+      throw new MutationRejected(
+        "too_many_parts",
+        `A post has at most ${maxParts} parts`,
+      );
+    }
+    if (
+      new Set(pieces.map((piece) => piece.id)).size < pieces.length ||
+      pieces.some((piece) => tx.get("post_part", piece.id))
+    ) {
+      throw new MutationRejected("already_exists", "This part exists already");
+    }
+    const index = parts.findIndex((other) => other.id === id);
+    replaceParts(tx, parts, index, 1, pieces);
+    tx.put("post", { ...post, updatedAt: tx.now });
+  }),
+
+  /**
+   * Takes a `part.split` back, with the arguments that it had: the part
+   * `id` is there again with `text`, and with what the first piece has
+   * attached, and the pieces go.
+   *
+   * Refused as a whole unless all of them are as the split left them, by
+   * `isAsSplit`. Whatever was done to a part since would be lost
+   * otherwise.
+   */
+  "part.join": mutator(splitSchema, (tx, split) => {
+    const [first] = split.parts;
+    const { part, post } = partOfDraft(tx, first?.id ?? split.id);
+    const parts = textOf(tx, part.postId, part.targetId);
+    if (
+      tx.get("post_part", split.id) ||
+      !isAsSplit(parts, split, (id) => mediaOf(tx, id).length > 0)
+    ) {
+      throw new MutationRejected(
+        "text_changed",
+        "The parts were changed since the split",
+      );
+    }
+    const index = parts.findIndex((other) => other.id === part.id);
+    replaceParts(tx, parts, index, split.parts.length, [
+      { id: split.id, text: split.text },
+    ]);
+    tx.put("post", { ...post, updatedAt: tx.now });
+  }),
 
   /**
    * Deletes a post with its parts, those that are written for one account

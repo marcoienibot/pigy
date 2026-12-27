@@ -144,6 +144,17 @@ it.each([
       text: "\u0000".repeat(maxPartTextLength),
     },
   ],
+  [
+    "part.split",
+    {
+      id: partId,
+      text: "\u0000".repeat(maxPartTextLength),
+      parts: Array.from({ length: maxParts }, (_, index) => ({
+        id: `01932c07-0000-7000-8000-2${index.toString(16).padStart(11, "0")}`,
+        text: "\u0000".repeat(maxPartTextLength / maxParts),
+      })),
+    },
+  ],
   ["part.setText", { id: partId, text: "\u0000".repeat(maxPartTextLength) }],
   [
     "post.create",

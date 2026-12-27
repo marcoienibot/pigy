@@ -18,6 +18,7 @@ export * from "./network/linkedin.ts";
 export * from "./network/links.ts";
 export * from "./network/mastodon.ts";
 export * from "./network/network.ts";
+export * from "./network/split.ts";
 export * from "./network/threads.ts";
 export * from "./preview.ts";
 export * from "./publish-record.ts";

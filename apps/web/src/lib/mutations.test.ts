@@ -24,6 +24,21 @@ it("has the text of a part that was refused with its text, as one that an Undo b
   ).toEqual(["Brought back"]);
 });
 
+it("has the whole text of a split that was refused, and of one that was not taken back", () => {
+  const args = {
+    id: "a",
+    text: "One. Two.",
+    parts: [
+      { id: "b", text: "One." },
+      { id: "c", text: "Two." },
+    ],
+  };
+  expect(lostTexts({ name: "part.split", args })).toEqual(["One. Two."]);
+  // Another device may have removed a piece, and with it the only place
+  // that had its words.
+  expect(lostTexts({ name: "part.join", args })).toEqual(["One. Two."]);
+});
+
 it("has the text of a refused text for an account, part after part", () => {
   expect(
     lostTexts({

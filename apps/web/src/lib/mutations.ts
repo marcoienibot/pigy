@@ -11,6 +11,8 @@ const refused: Record<MutatorName, string> = {
   "part.add": "A part was not added to a draft",
   "part.remove": "A part was not removed from a draft",
   "part.move": "A part was not moved",
+  "part.split": "A text was not split into a thread",
+  "part.join": "A split was not undone",
   "post.delete": "A post was not deleted",
   "target.add": "An account was not added to a draft",
   "target.remove": "An account was not taken off a draft",
@@ -74,8 +76,9 @@ const textOf = (value: unknown, field = "text"): string => {
  * The text that a refused change carried and that is nowhere else by
  * now, part after part: empty if it carried none that has more in it
  * than space. That is an edit of a part, a part that came with its text,
- * as one that an Undo brings back does, a text for an account, whose
- * parts are text too, and the description of an image. The arguments are
+ * as one that an Undo brings back does, the text that was to be split or
+ * to be whole again, a text for an account, whose parts are text too, and the
+ * description of an image. The arguments are
  * read as what they are, the word of a copy that another version of the
  * app may have written.
  */
@@ -84,7 +87,12 @@ export function lostTexts({
   args,
 }: Pick<StoredRejection, "name" | "args">): string[] {
   let texts: string[] = [];
-  if (name === "part.setText" || name === "part.add") {
+  if (
+    name === "part.setText" ||
+    name === "part.add" ||
+    name === "part.split" ||
+    name === "part.join"
+  ) {
     texts = [textOf(args)];
   } else if (name === "media.setAlt") {
     texts = [textOf(args, "alt")];
