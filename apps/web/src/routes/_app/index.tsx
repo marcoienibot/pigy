@@ -101,6 +101,7 @@ import {
   unreadNote,
   wholeMetersOf,
 } from "@/lib/publish";
+import { useTextLimit } from "@/lib/text-limit";
 import { timeAgo, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { moveWasScheduled } from "@/lib/was-scheduled";
@@ -1491,6 +1492,16 @@ const PartField = memo(function PartField({
   const limits = useMemo(() => gauges.map((gauge) => gauge.limits), [gauges]);
   const { workspace } = Route.useRouteContext();
   const field = useRef<HTMLTextAreaElement>(null);
+  const typed = useRef(text);
+  const limited = useTextLimit(field, {
+    text,
+    keep: (text) => {
+      typed.current = text;
+      actions.setText(part, text);
+    },
+    max: maxPartTextLength,
+    holder: "A part",
+  });
   const alone = count === 1;
   const number = index + 1;
   const label = alone
@@ -1511,7 +1522,6 @@ const PartField = memo(function PartField({
   // where the person had it. What they type is never lost to such a
   // change: an edit that the server has not confirmed stays on top of
   // whatever arrives.
-  const typed = useRef(text);
   const selection = useRef<[number, number]>(null);
   useLayoutEffect(() => {
     const element = field.current;
@@ -1620,8 +1630,7 @@ const PartField = memo(function PartField({
               .join(" ") || undefined
           }
           placeholder={index === 0 ? "Write something…" : "Go on…"}
-          value={text}
-          maxLength={maxPartTextLength}
+          {...limited}
           rows={alone ? undefined : 2}
           className={cn(
             // Over the layer, and as high as its text: a field that
@@ -1630,10 +1639,6 @@ const PartField = memo(function PartField({
             partLetters,
             alone ? "min-h-24 flex-1" : "min-h-16",
           )}
-          onChange={(event) => {
-            typed.current = event.target.value;
-            actions.setText(part, event.target.value);
-          }}
           onPaste={(event) => {
             // An image that is pasted goes into the part. Text is the
             // field's to take, as ever.

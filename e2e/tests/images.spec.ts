@@ -93,6 +93,13 @@ test("images are attached to a draft, described, moved and removed, and all of i
   await description(image(page, 1)).fill("Boats at dusk");
   await description(image(page, 2)).fill("The pier");
   await expect(page.locator("[data-image-notes]")).toHaveCount(0);
+  // More than a description holds is refused, and not cut.
+  await description(image(page, 2)).focus();
+  await page.keyboard.insertText("x".repeat(5_000));
+  await expect(
+    page.getByText("A description holds 5,000 characters."),
+  ).toBeVisible();
+  await expect(description(image(page, 2))).toHaveValue("The pier");
 
   // The second comes first, and back.
   await image(page, 2)

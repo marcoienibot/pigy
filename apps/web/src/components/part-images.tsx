@@ -32,6 +32,7 @@ import {
   usePicture,
 } from "@/lib/media";
 import { useOnline } from "@/lib/online";
+import { useTextLimit } from "@/lib/text-limit";
 import type { Uploads } from "@/lib/uploads";
 import { cn } from "@/lib/utils";
 import { chosenWorkspace } from "@/lib/workspace";
@@ -240,6 +241,13 @@ function Tile({
   const video = isVideo(image);
   const name = video ? `video of ${label}` : `image ${index + 1} of ${label}`;
   const duration = video ? image.media?.duration : null;
+  const description = useRef<HTMLTextAreaElement>(null);
+  const limited = useTextLimit(description, {
+    text: image.alt,
+    keep: (alt) => mutate("media.setAlt", { id: image.id, alt }),
+    max: maxAltLength,
+    holder: "A description",
+  });
   return (
     <li
       data-image={image.id}
@@ -283,15 +291,12 @@ function Tile({
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <textarea
           dir="auto"
+          ref={description}
           aria-label={`Description of ${name}`}
           placeholder={`Describe the ${video ? "video" : "image"} for people who cannot see it`}
-          value={image.alt}
-          maxLength={maxAltLength}
+          {...limited}
           rows={2}
           className="min-h-12 w-full flex-1 resize-none rounded border bg-transparent px-2 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          onChange={(event) =>
-            mutate("media.setAlt", { id: image.id, alt: event.target.value })
-          }
         />
         <div className="flex items-center justify-end gap-0.5">
           {/* A video is alone in its part: it has no place to move to. */}

@@ -9,6 +9,7 @@ import {
   expectSync,
   grace,
   openScreen,
+  partField,
   writeDraft,
 } from "../app.ts";
 import { expect, test } from "../fixtures.ts";
@@ -37,6 +38,140 @@ test("drafts are listed with a title, a snippet and the newest edit first", asyn
   await backToList(page, isMobile);
   await expect(draftRows(page).first()).toContainText("First draft, edited");
   await expect(draftRows(page)).toHaveCount(2);
+});
+
+test("text that does not fit into a part is refused as a whole, and a notice says so with the numbers", async ({
+  ownPage: page,
+}) => {
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).pressSequentially("Doors open at six. ");
+  const notice = page.getByText("With this it would have 10,008.");
+  const select = (start: number, end: number) =>
+    editor(page).evaluate(
+      (field: HTMLTextAreaElement, [start = 0, end = 0]) =>
+        field.setSelectionRange(start, end),
+      [start, end],
+    );
+
+  // Over "Doors": 19 characters less 5, and 9,994 more.
+  await select(0, 5);
+  await page.keyboard.insertText("x".repeat(9_994));
+  await expect(notice).toBeVisible();
+  await expect(editor(page)).toHaveValue("Doors open at six. ");
+  // The selection is as it was, and typing goes on from there.
+  await page.keyboard.insertText("Gates");
+  await expect(editor(page)).toHaveValue("Gates open at six. ");
+  // The refusal is no step of what can be undone.
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(editor(page)).toHaveValue("Doors open at six. ");
+
+  // As much as fits goes in, to the last character.
+  await select(19, 19);
+  await page.keyboard.insertText("y".repeat(9_981));
+  await expect(editor(page)).toHaveValue(/six\. y{9981}$/);
+
+  // An input method, as for Japanese, puts what it composes into the
+  // field, where it is replaced until it is done.
+  const input = await page.context().newCDPSession(page);
+  const compose = async (...texts: string[]) => {
+    for (const text of texts) {
+      await input.send("Input.imeSetComposition", {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+    }
+  };
+  // There is room for one character: "ka" is over it on the way to one.
+  await select(4, 5);
+  await page.keyboard.press("Backspace");
+  await expect(editor(page)).toHaveValue(/^Door open/);
+  await compose("k", "ka");
+  await input.send("Input.insertText", { text: "仮" });
+  await expect(editor(page)).toHaveValue(/^Door仮 open at six\. y{9981}$/);
+  await expect(page.getByText("The text is full")).toHaveCount(0);
+
+  // Two are refused once they are composed, and nothing of them stays.
+  await page.keyboard.press("Backspace");
+  await compose("k", "ka", "かな");
+  await input.send("Input.insertText", { text: "仮名" });
+  await expect(page.getByText("The text is full")).toBeVisible();
+  await expect(editor(page)).toHaveValue(/^Door open at six\. y{9981}$/);
+  // The caret is where it was: the next Backspace is for what is there.
+  await page.keyboard.press("Backspace");
+  await expect(editor(page)).toHaveValue(/^Doo open at six\. y{9981}$/);
+  await expectSync(page, "Synced");
+  await expect(page.getByText("was not saved")).toHaveCount(0);
+});
+
+test("a composition that does not fit leaves the text that another device has written meanwhile", async ({
+  ownPage: page,
+  otherDevice,
+  isMobile,
+}) => {
+  test.skip(isMobile, "Only the list says that the other text has arrived");
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("y".repeat(10_000));
+  await expectSync(page, "Synced");
+  const other = await otherDevice();
+  await other.goto(new URL(page.url()).pathname + new URL(page.url()).search);
+  await expect(editor(other)).toHaveValue("y".repeat(10_000));
+
+  await editor(page).press("End");
+  const input = await page.context().newCDPSession(page);
+  await input.send("Input.imeSetComposition", {
+    text: "か",
+    selectionStart: 1,
+    selectionEnd: 1,
+  });
+  await editor(other).fill("Shorter");
+  await expectSync(other, "Synced");
+  await expect(draftRow(page, "Shorter")).toBeAttached();
+  await input.send("Input.insertText", { text: "化" });
+
+  await expect(page.getByText("The text is full")).toBeVisible();
+  await expect(editor(page)).toHaveValue("Shorter");
+  await expectSync(page, "Synced");
+  await expect(editor(other)).toHaveValue("Shorter");
+});
+
+test("a text that is dragged into a part without room for it stays in the part that it is in", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "A drag with the mouse");
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("Doors open at six");
+  await page.keyboard.press("ControlOrMeta+Shift+Enter");
+  await partField(page, 2).fill("y".repeat(9_998));
+  const first = partField(page, 1);
+  /** Drags "Doors " to the beginning of the second part. */
+  const drag = async () => {
+    await first.evaluate((field: HTMLTextAreaElement) => {
+      field.focus();
+      field.setSelectionRange(0, 6);
+    });
+    const from = await first.boundingBox();
+    const to = await partField(page, 2).boundingBox();
+    if (!from || !to) throw new Error("A part is not on the page");
+    // On the words, which are behind the padding of the field.
+    await page.mouse.move(from.x + 34, from.y + 32);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 60, from.y + 36, { steps: 4 });
+    await page.mouse.move(to.x + 120, to.y + 32, { steps: 8 });
+    await page.mouse.up();
+  };
+
+  await drag();
+  await expect(page.getByText("With this it would have 10,004.")).toBeVisible();
+  await expect(first).toHaveValue("Doors open at six");
+  await expect(partField(page, 2)).toHaveValue(/^y{9998}$/);
+
+  // The same drag into a part with room: the browser moves the text.
+  await partField(page, 2).fill("y".repeat(300));
+  await drag();
+  await expect(first).toHaveValue("open at six");
+  await expect(partField(page, 2)).toHaveValue(/^y+Doors y+$/);
 });
 
 test("a draft is saved as it is typed and is there after a reload", async ({
