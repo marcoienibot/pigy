@@ -687,6 +687,20 @@ it("refuses a request that says how to share a post in a way that makes no sense
       dueAt: "tomorrow",
     }),
   ).toMatchObject({ field: "dueAt" });
+  // The mutator takes no time before the Unix epoch either, but its refusal
+  // has no field for a form to go by.
+  const tooEarly = {
+    error: "InvalidInputError",
+    message: "dueAt: A time is 1970-01-01T00:00:00Z at the earliest",
+    field: "dueAt",
+  };
+  const early = {
+    mode: "customScheduled",
+    dueAt: "1969-12-31T23:59:59Z",
+  };
+  expect(
+    await create({ text: "Hello", channelIds: [channel], ...early }),
+  ).toEqual(tooEarly);
   expect(
     await create({
       text: "Hello",
@@ -712,6 +726,20 @@ it("refuses a request that says how to share a post in a way that makes no sense
     }),
   ).toMatchObject({ field: expect.stringMatching(/^assets\.0/) });
   expect((await listOf(api)).posts).toEqual([]);
+
+  // The same for a post that is there already.
+  const draft = await api.create({
+    text: "Hello",
+    channelIds: [channel],
+    saveToDraft: true,
+  });
+  expect(
+    await api.refused(
+      `/posts/${draft.id}`,
+      { method: "PATCH", json: early },
+      400,
+    ),
+  ).toEqual(tooEarly);
 });
 
 it("changes a draft: its text, its thread, its channels and the text of a service", async () => {

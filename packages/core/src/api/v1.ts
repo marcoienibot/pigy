@@ -105,14 +105,19 @@ const timeSchema = z.iso.datetime();
 
 /**
  * A moment as the API takes it: ISO 8601, in UTC or with an offset, in the
- * year 9999 of UTC at the latest. A later one could not be said in an
- * answer.
+ * years 1970 to 9999 of UTC, wherever it is written. The mutator that
+ * schedules a post takes no earlier one, and a later one could not be said
+ * in an answer.
  */
 const givenTimeSchema = z.iso
   .datetime({ offset: true })
   .refine(
     (time) => new Date(time).getTime() <= maxApiTime,
     "A time is in the year 9999 at the latest",
+  )
+  .refine(
+    (time) => new Date(time).getTime() >= 0,
+    "A time is 1970-01-01T00:00:00Z at the earliest",
   );
 
 /**
@@ -317,7 +322,7 @@ export const createPostRequestSchema = named(
     dueAt: givenTimeSchema
       .optional()
       .describe(
-        "Required with the mode `customScheduled`, and refused with any other. In the year 9999 at the latest. A time that has passed is taken: the post goes out at once if it is at most an hour late, and is held for a person to decide otherwise.",
+        "Required with the mode `customScheduled`, and refused with any other. From `1970-01-01T00:00:00Z` on, and in the year 9999 at the latest. A time that has passed is taken: the post goes out at once if it is at most an hour late, and is held for a person to decide otherwise.",
       ),
     saveToDraft: z
       .boolean()
