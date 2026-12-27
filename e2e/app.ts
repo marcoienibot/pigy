@@ -703,6 +703,49 @@ export async function silentWindow(page: Page): Promise<Page> {
   return silent;
 }
 
+/** A row that the server adds to a synced table: SYNC.md section 2. */
+export type SaidRow = {
+  op: "put";
+  table: string;
+  row: Record<string, unknown> & { id: string };
+};
+
+/**
+ * Stands between `page` and the server: `add` has the server say more
+ * rows. The changes of the page are not passed on, because the server
+ * would refuse what is about a post that it does not know. They stay
+ * unconfirmed, and on screen. Call it before the page opens the app.
+ */
+export async function serverSaysMore(page: Page) {
+  let open: WebSocketRoute | undefined;
+  let head: { to: number; lastMutationId: number } | undefined;
+  // A page that is loaded anew has a socket of its own, which the server
+  // has to have answered on before anything else is said there.
+  page.on("request", (request) => {
+    if (request.isNavigationRequest()) head = undefined;
+  });
+  await page.routeWebSocket(/\/sync\//, (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => {
+      if (JSON.parse(String(message)).type !== "mutate") server.send(message);
+    });
+    server.onMessage((message) => {
+      const said = JSON.parse(String(message));
+      if (said.type === "patch") {
+        open = socket;
+        head = { to: said.to, lastMutationId: said.lastMutationId };
+      }
+      socket.send(message);
+    });
+  });
+  return async (changes: SaidRow[]) => {
+    await expect.poll(() => head).toBeDefined();
+    // A patch that leads from where the page is to the same place.
+    const patch = { type: "patch", from: head?.to, more: false, rejected: [] };
+    open?.send(JSON.stringify({ ...patch, ...head, changes }));
+  };
+}
+
 /** The names of the databases with local copies, and the stored session. */
 export function localData(page: Page) {
   return page.evaluate(async () => ({

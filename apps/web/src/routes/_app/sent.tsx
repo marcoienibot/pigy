@@ -24,6 +24,7 @@ import { Avatar } from "@/components/avatar";
 import { PostImages } from "@/components/image-strip";
 import { MarkedText } from "@/components/marked-text";
 import { EmptyState, Page } from "@/components/page";
+import { ShowMore } from "@/components/show-more";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -43,6 +44,7 @@ import {
 } from "@/components/ui/tooltip";
 import type { Channel } from "@/lib/channels";
 import { useShortcuts } from "@/lib/keyboard";
+import { useLongList } from "@/lib/long-list";
 import { marksOf } from "@/lib/markup";
 import { networkInfo } from "@/lib/networks";
 import {
@@ -106,6 +108,7 @@ function Sent() {
   const { post: wanted } = Route.useSearch();
   const sandbox = workspace.environment === "sandbox";
   const posts = useSynced(selectSent);
+  const long = useLongList(posts, wanted);
   const offline = useSyncState().connection === "offline";
   // The post that the person is asked about before it is deleted, and the
   // one next to it, where the keyboard goes when it is gone.
@@ -127,6 +130,13 @@ function Sent() {
 
   const itemOf = (id: string) =>
     list.current?.querySelector<HTMLElement>(`[data-post="${id}"]`);
+  const focusItem = (id: string) => itemOf(id)?.focus();
+  /** Takes the keyboard to a post, which may not be on the page yet. */
+  const goTo = (post: SentPost | undefined) => {
+    if (!post) return;
+    long.reveal(post.id);
+    focusItem(post.id);
+  };
 
   // The post that the address names is brought into view and given the
   // focus, once: the person came here for it.
@@ -159,17 +169,13 @@ function Sent() {
     const index = current ? posts.indexOf(current) : -1;
     switch (event.key.toLowerCase()) {
       case "j":
-      case "arrowdown": {
-        const next = posts[Math.min(posts.length - 1, index + 1)];
-        if (next) itemOf(next.id)?.focus();
+      case "arrowdown":
+        goTo(posts[Math.min(posts.length - 1, index + 1)]);
         break;
-      }
       case "k":
-      case "arrowup": {
-        const next = posts[Math.max(0, index - 1)];
-        if (next) itemOf(next.id)?.focus();
+      case "arrowup":
+        goTo(posts[Math.max(0, index - 1)]);
         break;
-      }
       case "backspace":
       case "delete":
         if (!current || !canDelete(current)) return;
@@ -211,21 +217,30 @@ function Sent() {
           </EmptyState>
         ) : (
           <Now value={now}>
+            <ShowMore above list={long} what="posts" focus={focusItem} />
             <ol
               ref={list}
               aria-label="Sent posts"
               className="flex flex-col gap-3"
             >
-              {posts.map((post) => (
-                <SentItem
+              {long.shown.map((post, index) => (
+                // A screen reader says how many posts there are, and not
+                // how many of them are on the page.
+                <li
                   key={post.id}
-                  post={post}
-                  sandbox={sandbox}
-                  wanted={post.id === wanted}
-                  onDelete={askToDelete}
-                />
+                  aria-setsize={posts.length}
+                  aria-posinset={long.start + index + 1}
+                >
+                  <SentItem
+                    post={post}
+                    sandbox={sandbox}
+                    wanted={post.id === wanted}
+                    onDelete={askToDelete}
+                  />
+                </li>
               ))}
             </ol>
+            <ShowMore list={long} what="posts" focus={focusItem} />
             {/* Where the keys are said: a phone has none. */}
             <p className="hidden items-center justify-center gap-1.5 text-xs text-muted-foreground md:flex">
               <Kbd>↑</Kbd>
@@ -287,83 +302,81 @@ const SentItem = memo(function SentItem({
   const words = postStatusWords(post);
 
   return (
-    <li>
-      <article
-        data-post={post.id}
-        aria-labelledby={textId}
-        // Reached with ↑ and ↓, and from a link that names it.
-        tabIndex={-1}
-        className={cn(
-          "rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          wanted && "border-primary/50",
-        )}
-      >
-        <header className="flex items-start gap-2 px-3 pt-2.5">
-          <p
-            id={textId}
-            className="line-clamp-6 min-w-0 flex-1 break-words whitespace-pre-wrap"
-          >
-            {post.title ? (
-              // Its links, mentions and hashtags, as the networks that
-              // got this text take them.
-              <MarkedText
-                text={post.title}
-                marks={marksOf(
-                  post.title,
-                  post.targets.flatMap(({ channel, ownText }) =>
-                    channel && !ownText ? [channel.network] : [],
-                  ),
-                )}
-              />
-            ) : (
-              <span className="text-muted-foreground">Empty post</span>
-            )}
-          </p>
-          {canDelete(post) && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Delete post"
-                    className="-mt-1 -mr-1.5"
-                    onClick={() => onDelete(post)}
-                  >
-                    <Trash2 aria-hidden="true" />
-                  </Button>
-                }
-              />
-              <TooltipContent>
-                Delete from pigy
-                <Kbd>⌫</Kbd>
-              </TooltipContent>
-            </Tooltip>
-          )}
-        </header>
-        <div className="px-3">
-          <PostImages attached={post.images} />
-        </div>
-        <p className="flex flex-wrap items-center gap-x-2 px-3 pt-1 pb-2 text-xs text-muted-foreground">
-          <Status words={words} />
-          <span aria-hidden="true">·</span>
-          <span>
-            {postTimeWord(post)} <Ago time={post.publishedAt} say={whenAgo} />
-          </span>
-          {post.parts.length > 1 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>Thread of {post.parts.length} parts</span>
-            </>
+    <article
+      data-post={post.id}
+      aria-labelledby={textId}
+      // Reached with ↑ and ↓, and from a link that names it.
+      tabIndex={-1}
+      className={cn(
+        "rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        wanted && "border-primary/50",
+      )}
+    >
+      <header className="flex items-start gap-2 px-3 pt-2.5">
+        <p
+          id={textId}
+          className="line-clamp-6 min-w-0 flex-1 break-words whitespace-pre-wrap"
+        >
+          {post.title ? (
+            // Its links, mentions and hashtags, as the networks that
+            // got this text take them.
+            <MarkedText
+              text={post.title}
+              marks={marksOf(
+                post.title,
+                post.targets.flatMap(({ channel, ownText }) =>
+                  channel && !ownText ? [channel.network] : [],
+                ),
+              )}
+            />
+          ) : (
+            <span className="text-muted-foreground">Empty post</span>
           )}
         </p>
-        <ul aria-label="Where it went" className="divide-y border-t">
-          {post.targets.map((target) => (
-            <TargetRow key={target.id} target={target} sandbox={sandbox} />
-          ))}
-        </ul>
-      </article>
-    </li>
+        {canDelete(post) && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Delete post"
+                  className="-mt-1 -mr-1.5"
+                  onClick={() => onDelete(post)}
+                >
+                  <Trash2 aria-hidden="true" />
+                </Button>
+              }
+            />
+            <TooltipContent>
+              Delete from pigy
+              <Kbd>⌫</Kbd>
+            </TooltipContent>
+          </Tooltip>
+        )}
+      </header>
+      <div className="px-3">
+        <PostImages attached={post.images} />
+      </div>
+      <p className="flex flex-wrap items-center gap-x-2 px-3 pt-1 pb-2 text-xs text-muted-foreground">
+        <Status words={words} />
+        <span aria-hidden="true">·</span>
+        <span>
+          {postTimeWord(post)} <Ago time={post.publishedAt} say={whenAgo} />
+        </span>
+        {post.parts.length > 1 && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span>Thread of {post.parts.length} parts</span>
+          </>
+        )}
+      </p>
+      <ul aria-label="Where it went" className="divide-y border-t">
+        {post.targets.map((target) => (
+          <TargetRow key={target.id} target={target} sandbox={sandbox} />
+        ))}
+      </ul>
+    </article>
   );
 });
 
