@@ -16,6 +16,7 @@ import {
   movedNote,
   movesIn,
   noRoom,
+  offeredTimes,
   putAside,
   restore,
   selectCalendar,
@@ -26,6 +27,7 @@ import {
   timeFromInput,
   timeProblem,
   timeToInput,
+  timeWhenPressed,
   undoNotice,
   weekdayName,
   weeksOf,
@@ -620,6 +622,106 @@ it("suggests a whole hour when the clocks skip half an hour", () => {
   const zone = "Australia/Lord_Howe";
   const now = at("2026-10-03T14:40:00Z");
   expect(timeToInput(suggestedTime(now, zone), zone)).toBe("2026-10-04T03:00");
+});
+
+/** The times offered at `now`: their labels, and what the field shows. */
+const offered = (now: string, zone: string) =>
+  offeredTimes(at(now), zone, "en-GB").map(({ label, time }) => {
+    const value = timeToInput(time, zone);
+    // The field has to read the time as the one that was offered.
+    expect(timeFromInput(value, zone)).toBe(time);
+    return [label, value];
+  });
+
+it("offers a time in an hour, tomorrow morning and next Monday morning, on the clocks of the zone", () => {
+  // A Wednesday, in the middle of a minute.
+  expect(offered("2026-01-07T13:37:42.5Z", rome)).toEqual([
+    ["In an hour", "2026-01-07T15:37"],
+    ["Tomorrow, 09:00", "2026-01-08T09:00"],
+    ["Mon 12 Jan, 09:00", "2026-01-12T09:00"],
+  ]);
+  // The same moment, where it is Thursday already.
+  expect(offered("2026-01-07T13:37:42.5Z", "Pacific/Auckland")).toEqual([
+    ["In an hour", "2026-01-08T03:37"],
+    ["Tomorrow, 09:00", "2026-01-09T09:00"],
+    ["Mon 12 Jan, 09:00", "2026-01-12T09:00"],
+  ]);
+});
+
+it("offers the next day of the calendar as tomorrow in the middle of the night", () => {
+  // 23:30 and 00:30 of one night, between a Wednesday and a Thursday.
+  expect(offered("2026-01-07T22:30:00Z", rome).slice(0, 2)).toEqual([
+    ["In an hour", "2026-01-08T00:30"],
+    ["Tomorrow, 09:00", "2026-01-08T09:00"],
+  ]);
+  expect(offered("2026-01-07T23:30:00Z", rome).slice(0, 2)).toEqual([
+    ["In an hour", "2026-01-08T01:30"],
+    ["Tomorrow, 09:00", "2026-01-09T09:00"],
+  ]);
+});
+
+it("offers the Monday of next week on a Monday, and Monday once on a Sunday", () => {
+  // Before nine on a Monday: that morning is not next Monday.
+  expect(offered("2026-01-05T06:00:00Z", rome)).toEqual([
+    ["In an hour", "2026-01-05T08:00"],
+    ["Tomorrow, 09:00", "2026-01-06T09:00"],
+    ["Mon 12 Jan, 09:00", "2026-01-12T09:00"],
+  ]);
+  expect(offered("2026-01-11T12:00:00Z", rome)).toEqual([
+    ["In an hour", "2026-01-11T14:00"],
+    ["Tomorrow, 09:00", "2026-01-12T09:00"],
+  ]);
+});
+
+it("offers 9:00 on the clocks when they are changed before it, and no hour that the field cannot say", () => {
+  // The clocks of Rome go forward on Sunday 29 March: tomorrow at nine is
+  // 23 hours after today at nine, and an hour from 01:30 is 03:30.
+  const [, tomorrow, monday] = offeredTimes(at("2026-03-28T08:00:00Z"), rome);
+  expect(iso(tomorrow?.time ?? null)).toBe("2026-03-29T07:00:00.000Z");
+  expect(iso(monday?.time ?? null)).toBe("2026-03-30T07:00:00.000Z");
+  expect(offered("2026-03-29T00:30:00Z", rome)[0]).toEqual([
+    "In an hour",
+    "2026-03-29T03:30",
+  ]);
+  // They go back on Sunday 25 October. An hour from the first 02:30 is the
+  // second, which the field reads as the first. From the second on, the
+  // hour can be said again.
+  expect(offered("2026-10-25T00:30:00Z", rome)).toEqual([
+    ["Tomorrow, 09:00", "2026-10-26T09:00"],
+  ]);
+  expect(offered("2026-10-25T01:30:00Z", rome)[0]).toEqual([
+    "In an hour",
+    "2026-10-25T03:30",
+  ]);
+  // Half an hour is shown twice on Lord Howe Island: an hour from 01:15 is
+  // the second 01:45.
+  expect(offered("2026-04-04T14:15:00Z", "Australia/Lord_Howe")[0]).toEqual([
+    "Tomorrow, 09:00",
+    "2026-04-06T09:00",
+  ]);
+});
+
+it("fills in what an offered time means when it is pressed, not when it was shown", () => {
+  /** What the field shows for each time offered at `shown`, pressed later. */
+  const pressed = (shown: string, now: string) =>
+    offeredTimes(at(shown), rome, "en-GB").map((offer) => [
+      offer.label,
+      timeToInput(timeWhenPressed(offer, at(now), rome, "en-GB"), rome),
+    ]);
+
+  // 23:59:50 of a Wednesday, and 15 seconds later.
+  expect(pressed("2026-01-07T22:59:50Z", "2026-01-07T23:00:05Z")).toEqual([
+    ["In an hour", "2026-01-08T01:00"],
+    ["Tomorrow, 09:00", "2026-01-09T09:00"],
+    ["Mon 12 Jan, 09:00", "2026-01-12T09:00"],
+  ]);
+  // From a Saturday to a Sunday, on which Monday is offered as tomorrow
+  // alone: the button that is still there has a date, and keeps to it.
+  expect(pressed("2026-01-10T22:59:50Z", "2026-01-10T23:00:05Z")).toEqual([
+    ["In an hour", "2026-01-11T01:00"],
+    ["Tomorrow, 09:00", "2026-01-12T09:00"],
+    ["Mon 12 Jan, 09:00", "2026-01-12T09:00"],
+  ]);
 });
 
 it("lays a month out in whole weeks, Monday first", () => {

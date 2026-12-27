@@ -277,6 +277,14 @@ test("a draft is scheduled for a time from its editor, leaves the drafts for the
   await dialog.getByRole("button", { name: "Schedule" }).click();
   await expect(dialog.getByRole("alert")).toContainText("has passed");
 
+  // An offered time fills the field and schedules nothing by itself. What
+  // was wrong with the time before is not said of it.
+  await dialog.getByRole("button", { name: "Tomorrow, 09:00" }).click();
+  await expect(field).not.toHaveValue("2020-01-01T09:00");
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  expect(await overflowOf(page)).toBe(0);
+
   await field.fill("2031-05-06T09:30");
   await dialog.getByRole("button", { name: "Schedule" }).click();
   await expect(dialog).toHaveCount(0);
@@ -319,6 +327,43 @@ test("a draft is scheduled for a time from its editor, leaves the drafts for the
   await expectSync(page, "Synced");
   await openScreen(page, "Drafts");
   await expect(draftRow(page, text)).toBeVisible();
+});
+
+test("a time is filled in for the moment of the press, and what is half typed stays when the minute changes", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  await draftFor(page, "Written before midnight");
+  // Ten seconds before the end of a Tuesday in Rome.
+  await page.clock.install({ time: new Date("2031-05-06T21:59:00Z") });
+  await page.clock.pauseAt(new Date("2031-05-06T21:59:50Z"));
+  await publishPanel(page).getByRole("button", { name: "Schedule…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Schedule this post" });
+  const field = dialog.getByLabel("Date and time");
+  const tomorrow = dialog.getByRole("button", { name: "Tomorrow, 09:00" });
+  await expect(tomorrow).toBeVisible();
+
+  // Pressed on Wednesday, before the screen has looked at the time again:
+  // tomorrow is Thursday.
+  await page.clock.runFor(15_000);
+  await tomorrow.click();
+  await expect(field).toHaveValue("2031-05-08T09:00");
+
+  // The field of a phone is chosen from and not typed into.
+  if (isMobile) return;
+  // A month that is taken out leaves a field that says no time, and the
+  // rest of it stands, also over a minute that passes. The month is the
+  // first part of the field: the browser lays it out by its own language,
+  // American English, and not by the one that a page is given.
+  await field.focus();
+  await page.keyboard.press("Backspace");
+  await expect(field).toHaveValue("");
+  await page.clock.runFor(61_000);
+  await page.keyboard.type("11");
+  await expect(field).toHaveValue("2031-11-08T09:00");
 });
 
 test("the Queue screen and the calendar say whose clocks their times are on, where those are not the clocks of the device", async ({

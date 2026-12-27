@@ -613,6 +613,63 @@ export function suggestedTime(now: number, zone: string): number {
   }
 }
 
+/** The time of day that the offered days begin with: 9:00. */
+const morning = 9 * 60;
+
+/** A time that the field for scheduling a post is filled with by one press. */
+export type OfferedTime = { label: string; time: number };
+
+/**
+ * The times that are offered next to the field for scheduling a post, on
+ * the clocks of `zone`: in an hour, tomorrow at 9:00 and next Monday at
+ * 9:00, soonest first. Tomorrow is the next day of the calendar, also just
+ * after midnight, and on a Monday next Monday is a week away: the labels
+ * have the words and the date of `whenDue`, so that nobody has to guess.
+ *
+ * On a Sunday the last two are one and come once. The hour is left out
+ * while the clocks are put back and show it a second time: the field
+ * reads such a time as the first of the two, which has passed.
+ */
+export function offeredTimes(
+  now: number,
+  zone: string,
+  locale?: string,
+): OfferedTime[] {
+  const today = localTimeAt(zone, now);
+  const at = (days: number) => {
+    const time = timeOf(zone, addDays(today, days), morning);
+    return { label: whenDue(time, now, zone, locale), time };
+  };
+  // To the minute, as the field has it.
+  const hour = Math.floor(now / 60_000 + 60) * 60_000;
+  const inAnHour =
+    timeFromInput(timeToInput(hour, zone), zone) === hour
+      ? [{ label: "In an hour", time: hour }]
+      : [];
+  // 1 to 7 days from today: Sunday is day 0 of a week, Monday day 1.
+  const toMonday = ((7 - today.weekday) % 7) + 1;
+  return [...inAnHour, at(1), ...(toMonday === 1 ? [] : [at(toMonday)])];
+}
+
+/**
+ * The time that a press on the offered time `pressed` fills in at `now`.
+ * "Tomorrow" and "In an hour" are said of the moment of the press, which
+ * can be on the other side of midnight from when they were put on screen.
+ * What is not offered any more, as the date of a Monday that is tomorrow
+ * by now, is the time that it was.
+ */
+export function timeWhenPressed(
+  pressed: OfferedTime,
+  now: number,
+  zone: string,
+  locale?: string,
+): number {
+  const same = offeredTimes(now, zone, locale).find(
+    ({ label }) => label === pressed.label,
+  );
+  return (same ?? pressed).time;
+}
+
 // The calendar.
 
 /** What the calendar shows of a post. */
