@@ -121,6 +121,9 @@ async function sending(
   await client.connect(browser, workspace);
   /** Publishes a post and returns its target once it is sent. */
   const post = async (...texts: [string, ...string[]]) => {
+    // The clock stands still otherwise, and two records of Bluesky that are
+    // made in one instant can choose the same key.
+    test.advance(1);
     const draft = await writeDraft(client, workspace, ...texts);
     const [targetId = ""] = await publishTo(client, draft.postId, channelId);
     expect((await ended(client, draft.postId)).status).toBe("sent");
@@ -386,13 +389,7 @@ describe("the stats of a delivery", () => {
     // The hidden one first: its read comes first whenever the reads of
     // the channel are due together.
     const hidden = await post("Taken down");
-    const others: Awaited<ReturnType<typeof post>>[] = [];
-    for (const text of ["First", "Second"]) {
-      // The clock stands still otherwise, and two records of Bluesky that
-      // are made in one instant can choose the same key.
-      test.advance(1);
-      others.push(await post(text));
-    }
+    const others = [await post("First"), await post("Second")];
     for (const { targetId } of others) await metricOf(targetId);
     // Read at once, and not shown.
     await vi.waitFor(() => expect(reads()).toBe(3), patience);

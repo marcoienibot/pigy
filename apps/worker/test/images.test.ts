@@ -240,7 +240,7 @@ it("does not publish a post while an image of it is still on its way, and says w
 });
 
 it("makes a smaller image for Bluesky of one that is over its limit, once, and publishes that", async () => {
-  const { browser, workspaces } = await started();
+  const { test, browser, workspaces } = await started();
   const workspaceId = workspaces.sandbox;
   const { channel = "" } = await connectBlueskyInSandbox(browser, workspaceId);
   const client = new SyncClient();
@@ -306,6 +306,9 @@ it("makes a smaller image for Bluesky of one that is over its limit, once, and p
   await follow(client, () =>
     client.table("metric").some(({ id }) => id === firstTarget),
   );
+  // The clock stands still otherwise, and two records of Bluesky that are
+  // made in one instant can choose the same key.
+  test.advance(1);
   const second = await writeDraft(client, workspaceId, "Once more");
   await attach(client, second.partIds[0] ?? "", large.id);
   await publishTo(client, second.postId, channel);

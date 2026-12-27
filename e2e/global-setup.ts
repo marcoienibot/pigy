@@ -13,8 +13,8 @@ import {
  * `PIGY_E2E_PORT` and `PIGY_E2E_BUILD` from what it said. Waits until the
  * server answers, which it does some time after it has said that, and
  * fails the run if what answers there is not that server, or if nothing
- * has answered when the time of a server to start is over. The workers
- * check the server again before and after every test: see server.ts.
+ * has answered within a minute. The workers check the server again before
+ * and after every test: see server.ts.
  *
  * Returns the teardown of the run, which fails the run if a test found
  * another server or another build. A test that fails like that is tried
