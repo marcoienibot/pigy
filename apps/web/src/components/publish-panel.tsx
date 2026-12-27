@@ -34,6 +34,7 @@ import {
   withMod,
 } from "@/lib/keyboard";
 import { selectPartImages } from "@/lib/media";
+import { refusedChange } from "@/lib/mutations";
 import { connectableNetworks, networkInfo } from "@/lib/networks";
 import { undoMs } from "@/lib/notices";
 import {
@@ -44,8 +45,20 @@ import {
   ownTextsOf,
   selectOwnTexts,
 } from "@/lib/publish";
-import { claimTimeZone, selectSchedule, whenInNotice } from "@/lib/queue";
+import {
+  claimTimeZone,
+  noRoom,
+  selectSchedule,
+  whenInNotice,
+} from "@/lib/queue";
+import { useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import {
+  putBackInQueue,
+  type WasScheduled,
+  wasScheduled,
+  wasWords,
+} from "@/lib/was-scheduled";
 import { useMutate, useSynced, useSyncedNow, useSyncState } from "@/sync/react";
 
 /**
@@ -67,7 +80,8 @@ import { useMutate, useSynced, useSyncedNow, useSyncState } from "@/sync/react";
  * published keeps it from both: the same check, which the server makes
  * again when the time of the post has come. A post that is scheduled
  * leaves the drafts for the Queue screen, and is edited by taking it
- * back.
+ * back. The panel of such a draft says when it was to go out, and puts it
+ * back there with one press.
  */
 export function PublishPanel({
   draft,
@@ -97,6 +111,11 @@ export function PublishPanel({
   const chips = useRef<HTMLDivElement>(null);
   const schedule = useSynced(selectSchedule);
   const [scheduling, setScheduling] = useState(false);
+  const now = useNow();
+  // What the draft was before it was taken out of the queue to be edited,
+  // read once: the panel is made anew for every draft.
+  const [was] = useState(() => wasScheduled(workspace.id, draft.id));
+  const wasDue = was?.mode === "custom" ? was.dueAt : null;
 
   const toggle = ({ channel, chosen }: Choice) => {
     if (!chosen) {
@@ -215,8 +234,17 @@ export function PublishPanel({
       },
     });
 
+  /** Whether the draft cannot be scheduled for want of room, and says so. */
+  const isFull = (name: "post.schedule" | "post.enqueue") => {
+    const why = noRoom(tablesNow());
+    if (why !== null) {
+      toast.error(refusedChange(name), { id: "no-room", description: why });
+    }
+    return why !== null;
+  };
+
   const scheduleFor = (dueAt: number) => {
-    if (blocked) return;
+    if (blocked || isFull("post.schedule")) return;
     claimTimeZone(mutate, tablesNow());
     mutate("post.schedule", { id: draft.id, dueAt });
     queueNotice(
@@ -230,15 +258,24 @@ export function PublishPanel({
     onPublished();
   };
 
-  const enqueue = (first: boolean) => {
-    if (blocked) return;
+  /**
+   * Adds the draft to the queue: at its end, at its front with `first`,
+   * or where it was, `again`.
+   */
+  const enqueue = (first: boolean, again?: WasScheduled) => {
+    if (blocked || isFull("post.enqueue")) return;
     claimTimeZone(mutate, tablesNow());
-    mutate("post.enqueue", { id: draft.id, first });
+    if (again) putBackInQueue(mutate, draft.id, again, tablesNow());
+    else mutate("post.enqueue", { id: draft.id, first });
     // What the mutator gave it: the change is in the local copy at once,
     // and with it the zone that the workspace may just have taken.
     const tables = tablesNow();
     const time = tables.post.get(draft.id)?.dueAt ?? null;
-    const where = first ? "Next in the queue" : "Added to the queue";
+    const where = again
+      ? "Back in the queue"
+      : first
+        ? "Next in the queue"
+        : "Added to the queue";
     if (time !== null) {
       queueNotice(
         `${where}: ${whenInNotice(time, Date.now(), selectSchedule(tables))}`,
@@ -256,6 +293,18 @@ export function PublishPanel({
       });
     }
     onPublished();
+  };
+
+  /** Puts the draft back to when it was to go out. */
+  const putBack = () => {
+    if (!was) return;
+    if (was.mode === "queue") {
+      enqueue(false, was);
+    } else if (was.dueAt !== null && was.dueAt > Date.now()) {
+      scheduleFor(was.dueAt);
+    } else {
+      setScheduling(true);
+    }
   };
 
   // What the command palette offers for this draft, while it can go out.
@@ -314,6 +363,37 @@ export function PublishPanel({
       aria-label="Publish"
       className="flex max-h-1/2 shrink-0 flex-col gap-2 overflow-y-auto border-t px-4 py-3 md:px-6"
     >
+      {was && (
+        <div className="flex items-center justify-between gap-3">
+          <p
+            // The first field of the editor is described by it as well.
+            id={`${draft.id}-was`}
+            className="flex min-w-0 items-start gap-1.5 text-xs"
+          >
+            <CalendarClock
+              aria-hidden="true"
+              className="mt-px size-3.5 shrink-0"
+            />
+            <span className="min-w-0">
+              {wasWords(was, now, schedule)}{" "}
+              <span className="text-muted-foreground">
+                As a draft it does not go out.
+              </span>
+            </span>
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            aria-describedby={`${draft.id}-was`}
+            disabled={blocked !== null}
+            onClick={putBack}
+          >
+            {wasDue !== null && wasDue <= now ? "Schedule again…" : "Put back"}
+          </Button>
+        </div>
+      )}
+
       {choices.length === 0 ? (
         <p className="text-muted-foreground">
           {sandbox
@@ -475,6 +555,7 @@ export function PublishPanel({
         onOpenChange={setScheduling}
         title="Schedule this post"
         schedule={schedule}
+        initial={wasDue}
         onSchedule={scheduleFor}
       />
     </section>

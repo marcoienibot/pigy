@@ -1498,10 +1498,21 @@ export const mutators = {
    * A post that is in the queue already stays where it is, and moves to
    * the front with `first`. While the queue is paused or the workspace has
    * no slot, the post is in the queue without a time.
+   *
+   * With `afterId` next to `first` it goes behind that post instead, in
+   * the one change: with a `post.move` after this, it would have the next
+   * slot in between, at which the server could send it. If that post is
+   * not in the queue, or no longer, the front is right: it has most likely
+   * gone out, and from the end this one would go out weeks late. Without
+   * `first`, `afterId` says nothing.
    */
   "post.enqueue": mutator(
-    z.strictObject({ id: idSchema, first: z.boolean() }),
-    (tx, { id, first }) => {
+    z.strictObject({
+      id: idSchema,
+      first: z.boolean(),
+      afterId: idSchema.optional(),
+    }),
+    (tx, { id, first, afterId }) => {
       const post = unsent(tx, id);
       roomFor(tx, post);
       if (tx.find("post_target", "postId", id).length === 0) {
@@ -1511,7 +1522,7 @@ export const mutators = {
         );
       }
       const queued = inQueue(post);
-      if (queued && !first) return;
+      if (queued && (!first || afterId === id)) return;
       // A post that was held is in the queue from here on, and no longer
       // held: only a post with a time that somebody chose is.
       forgetNoticeOfPost(tx, id);
@@ -1526,15 +1537,13 @@ export const mutators = {
             heldAt: null,
             updatedAt: tx.now,
           };
-      const others = queueOf(tx).filter((other) => other.id !== id);
-      requeue(
-        tx,
-        first
-          ? // At the front it takes a place anew, before the first.
-            [{ ...entered, queuePosition: null }, ...others]
-          : [...others, entered],
-        new Set(queued ? [] : [entered]),
-      );
+      const queue = queueOf(tx).filter((other) => other.id !== id);
+      const place = first
+        ? queue.findIndex((other) => other.id === afterId) + 1
+        : queue.length;
+      // It takes a place anew, which is why it is written in any case.
+      queue.splice(place, 0, { ...entered, queuePosition: null });
+      requeue(tx, queue);
     },
   ),
 

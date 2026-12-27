@@ -8,6 +8,7 @@ import {
   type MutatorArgs,
   type MutatorName,
   maxApiTime,
+  maxScheduled,
   ownParts,
   type Row,
   sameTimeZone,
@@ -110,6 +111,19 @@ export function selectSchedule(
 const isScheduled = (post: Row<"post">) =>
   post.status === "scheduled" && post.trashedAt === null;
 
+/**
+ * Why no other post can be scheduled, in the words of the mutators that
+ * refuse it, or null where there is room. Looked at before such a
+ * mutation is made: one that this device alone refuses is still sent, and
+ * would schedule the post after all if the server had room by then.
+ */
+export function noRoom(tables: Tables): string | null {
+  const scheduled = [...tables.post.values()].filter(isScheduled);
+  return scheduled.length < maxScheduled
+    ? null
+    : `A workspace has at most ${maxScheduled} scheduled posts.`;
+}
+
 /** Whether the workspace has something that goes by its time zone. */
 function goesByZone(tables: Tables): boolean {
   if (tables.schedule_slot.size > 0) return true;
@@ -159,7 +173,7 @@ export function fieldZone({ timeZone, zone, zoneName }: Schedule): string {
 }
 
 /** `mutate` of `@/sync/react`, as the functions here take it. */
-type Mutate = <Name extends MutatorName>(
+export type Mutate = <Name extends MutatorName>(
   name: Name,
   args: MutatorArgs<Name>,
 ) => void;

@@ -47,6 +47,7 @@ import {
 } from "@/lib/queue";
 import { useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { forgetWasScheduled, noteWasScheduled } from "@/lib/was-scheduled";
 import { useMutate, useSynced, useSyncedNow, useSyncState } from "@/sync/react";
 
 type QueueSearch = {
@@ -71,6 +72,7 @@ const titleOf = ({ title }: Pick<QueueItem, "title">) => title || "Empty post";
  */
 function QueueList() {
   const { post: wanted } = Route.useSearch();
+  const { workspace } = Route.useRouteContext();
   const items = useSynced(selectQueue);
   const schedule = useSynced(selectSchedule);
   const now = useNow();
@@ -124,7 +126,9 @@ function QueueList() {
 
   const edit = (item: QueueItem) => {
     // Only a draft is edited: the post leaves the queue for the drafts,
-    // and is scheduled again from its editor.
+    // and is scheduled again from its editor, which says what it was and
+    // offers to put it back.
+    noteWasScheduled(workspace.id, item.id, tablesNow());
     handle(item.id);
     mutate("post.unschedule", { id: item.id });
     focusWhenOpened(item.id);
@@ -132,6 +136,9 @@ function QueueList() {
   };
 
   const backToDrafts = (item: QueueItem) => {
+    // On purpose, so its editor offers nothing, also not what it was the
+    // last time that it was edited.
+    forgetWasScheduled(workspace.id, item.id);
     handle(item.id);
     mutate("post.unschedule", { id: item.id });
     toast("Back in the drafts", {

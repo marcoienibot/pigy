@@ -13,6 +13,7 @@ import {
   unanswered,
 } from "@/lib/api";
 import { forgetAllShares, forgetSharesOfOthers } from "@/lib/share";
+import { keepWasScheduled } from "@/lib/was-scheduled";
 import { forgetTabChoice, forgetWorkspaceChoice } from "@/lib/workspace";
 import { countUnsynced, deleteCopies } from "@/sync/indexed-db";
 import {
@@ -258,6 +259,7 @@ async function adopt(session: Session): Promise<void> {
     // And what was shared to anybody else: a share screen in the history
     // of the browser would show it to whoever signs in next.
     await forgetSharesOfOthers(session.me.user.id);
+    keepWasScheduled(session.workspaces.map(({ id }) => id));
     write(session, { ended: false, key: crypto.randomUUID() });
   });
 }
@@ -569,6 +571,7 @@ export async function endSession(): Promise<void> {
     if (!unchanged()) return;
     localStorage.removeItem(storageKey);
     forgetWorkspaceChoice();
+    keepWasScheduled([]);
   });
 }
 
@@ -729,5 +732,6 @@ export async function forgetSession(): Promise<void> {
     await deleteCopies();
     localStorage.removeItem(storageKey);
     forgetWorkspaceChoice();
+    keepWasScheduled([]);
   });
 }

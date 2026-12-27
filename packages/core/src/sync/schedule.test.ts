@@ -725,6 +725,40 @@ it("leaves a post where it is in the queue when it is added again, and moves it 
   ]);
 });
 
+it("puts a post behind another one in one step, and to the front when that one has left the queue", () => {
+  const workspace = scheduled();
+  const [a = "", b = "", c = ""] = [1, 2, 3].map((n) => draft(workspace, n));
+  workspace.mutate("post.enqueue", { id: a, first: false }, start);
+  workspace.mutate("post.enqueue", { id: b, first: false }, start);
+
+  // The queue is given its times once, so the post never had an earlier
+  // one, at which the server could have sent it.
+  const before = requeues.count;
+  workspace.mutate("post.enqueue", { id: c, first: true, afterId: a }, start);
+  expect(requeues.count - before).toBe(1);
+  expect(queueOf(workspace)).toEqual([
+    [a, firstMonday],
+    [c, firstWednesday],
+    [b, secondMonday],
+  ]);
+
+  // One that is in the queue already moves there.
+  workspace.mutate("post.enqueue", { id: c, first: true, afterId: b }, start);
+  expect(queueOf(workspace).map(([post]) => post)).toEqual([a, b, c]);
+
+  // Two tabs that put it back at once: the second finds it there already.
+  workspace.mutate("post.enqueue", { id: c, first: true, afterId: c }, start);
+  expect(queueOf(workspace).map(([post]) => post)).toEqual([a, b, c]);
+
+  workspace.mutate("post.unschedule", { id: c }, start);
+  workspace.mutate("post.unschedule", { id: a }, start);
+  workspace.mutate("post.enqueue", { id: c, first: true, afterId: a }, start);
+  expect(queueOf(workspace)).toEqual([
+    [c, firstMonday],
+    [b, firstWednesday],
+  ]);
+});
+
 it("moves a post within the queue, and the posts take the slots in the new order", () => {
   const workspace = scheduled();
   const [a = "", b = "", c = ""] = [1, 2, 3].map((n) => draft(workspace, n));

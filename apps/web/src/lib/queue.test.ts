@@ -1,4 +1,4 @@
-import { settingsId, slotTimes } from "@pigy/core";
+import { applyMutation, maxScheduled, settingsId, slotTimes } from "@pigy/core";
 import { expect, it } from "vitest";
 import {
   addMonths,
@@ -14,6 +14,7 @@ import {
   monthName,
   monthToSearch,
   movesIn,
+  noRoom,
   putAside,
   restore,
   selectCalendar,
@@ -729,4 +730,36 @@ it("puts a post of the calendar on its day in the zone of the workspace", () => 
 
   expect([...entriesByDay([entry], rome).keys()]).toEqual(["2026-01-06"]);
   expect([...entriesByDay([entry], "UTC").keys()]).toEqual(["2026-01-05"]);
+});
+
+it("says that no other post can be scheduled in the words of the server, and does not count one that was put aside", () => {
+  const rows = Array.from({ length: maxScheduled }, () =>
+    post({ status: "scheduled", mode: "custom", dueAt: 5000 }),
+  );
+  const [first, ...rest] = rows;
+  if (!first) throw new Error("No posts");
+  expect(
+    noRoom(tablesOf({ post: [{ ...first, trashedAt: 10 }, ...rest] })),
+  ).toBeNull();
+
+  const draft = post();
+  const full = tablesOf({ post: [...rows, draft] });
+  const refusal = () =>
+    applyMutation(
+      {
+        now: 10,
+        get: (table, id) => full[table].get(id),
+        find: (table, column, value) =>
+          [...full[table].values()].filter((row) => row[column] === value),
+        put: () => {},
+        delete: () => {},
+      },
+      "post.schedule",
+      { id: draft.id, dueAt: 5000 },
+      "client",
+    );
+  const words = noRoom(full);
+  expect(words).not.toBeNull();
+  // The words of a refusal have no full stop, which its notice adds.
+  expect(refusal).toThrow(words?.slice(0, -1));
 });

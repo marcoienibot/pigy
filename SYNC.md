@@ -1,6 +1,6 @@
 # pigy sync protocol
 
-How a client keeps a copy of a workspace and changes it. Protocol version 2, schema version 13.
+How a client keeps a copy of a workspace and changes it. Protocol version 2, schema version 14.
 
 This document is the contract between the server and any client: the browser store of the app, or anything else. It is meant to be enough to write a client from. The message schemas, the row schemas, the mutators, the limits and the versions are code in `packages/core/src/sync`, and a client should use them rather than copy them. The server is `apps/worker/src/workspace`. `apps/worker/test/sync-client.ts` is a small client written from this document, which the tests of the server use. The client of the app is `packages/core/src/sync/client`, and what it takes from a browser is in `apps/web/src/sync`.
 
@@ -38,7 +38,7 @@ Every message is one text frame with one JSON object, which has a `type`. A fiel
 **`hello`** is the first message on every socket, and is sent once.
 
 ```json
-{ "type": "hello", "protocolVersion": 2, "schemaVersion": 13, "clientId": "0192…", "cursor": 42, "lastMutationId": 7 }
+{ "type": "hello", "protocolVersion": 2, "schemaVersion": 14, "clientId": "0192…", "cursor": 42, "lastMutationId": 7 }
 ```
 
 `cursor` is the `to` of the last patch that the client has applied, or `null` if it has applied no patch. `lastMutationId` is the `lastMutationId` of the last patch that the client has applied, or 0 if it has applied no patch. It says that the client knows what became of its mutations up to that one, and the server forgets what it kept to tell the client: see section 4.
@@ -95,7 +95,7 @@ Steps 1 to 4 belong in one transaction of the local store: the rows, the cursor,
 **`error`** says what the client did wrong. The server then closes the socket with the code 4400.
 
 ```json
-{ "type": "error", "code": "version_mismatch", "message": "…", "protocolVersion": 2, "schemaVersion": 13 }
+{ "type": "error", "code": "version_mismatch", "message": "…", "protocolVersion": 2, "schemaVersion": 14 }
 ```
 
 `protocolVersion` and `schemaVersion` are what the server speaks. The codes:
@@ -138,7 +138,7 @@ The mutators, their arguments and what they refuse are in `packages/core/src/syn
 | `target.followPost` | `postId`, `channelId` | Removes the text that was written for an account: it gets the post's again. Does nothing if it does so already, or if the post does not go to that channel. Rejected with `not_found` if the post is gone, with `not_a_draft` if it is past being a draft |
 | `post.publish` | `id` | Asks for a post to be sent to its channels now: a draft, or one that is scheduled, which leaves the queue if it was in it. Rejected with `not_found` if the post is gone, with `not_a_draft` if it has gone out, with `no_channels` if it has no target |
 | `post.schedule` | `id`, `dueAt` | Gives a draft, or a post that is scheduled already, the time `dueAt` to go out at, in milliseconds since the Unix epoch: the post is `scheduled`, with the `mode` `custom`. A time that has passed is taken, and the post is taken up at once: "Scheduling" below. Rejected with `not_found`, `not_a_draft` and `no_channels` as `post.publish` is, and with `too_many_scheduled` if the post is a draft and the workspace has 500 scheduled posts |
-| `post.enqueue` | `id`, `first` | Puts a draft, or a post that is scheduled for a time, into the queue: at its end, or at its front with `first`. The post is `scheduled`, with the `mode` `queue`. A post that is in the queue stays where it is, or moves to the front with `first`. Rejected as `post.schedule` is |
+| `post.enqueue` | `id`, `first`, and since `schemaVersion` 14 optionally `afterId` | Puts a draft, or a post that is scheduled for a time, into the queue: at its end, or at its front with `first`. The post is `scheduled`, with the `mode` `queue`. A post that is in the queue stays where it is, or moves to the front with `first`. With `afterId` next to `first` the post goes to after the post `afterId` instead, and to the front if that post is not in the queue. A post that is to go after itself stays where it is, if it is in the queue. Without `first`, `afterId` says nothing. Rejected as `post.schedule` is |
 | `post.move` | `id`, `afterId` | Moves a post within the queue, to after the post `afterId`, or to the front for null. Does nothing if that post is not in the queue, or if the post is there already. Rejected with `not_found` if the post is gone, with `not_scheduled` if it is not in the queue |
 | `post.unschedule` | `id` | Takes a scheduled post back to the drafts. Does nothing to a draft. Rejected with `not_found` if the post is gone, with `not_scheduled` if it has gone out |
 | `post.trash` | `id` | Puts a scheduled post aside, with the time as its `trashedAt`: the first step of deleting it, which `post.restore` takes back. The post is as good as gone from then on: "Scheduling" below. Does nothing if the post is gone or put aside already. Rejected with `not_scheduled` if the post is not `scheduled`: it has gone out, or is a draft again |

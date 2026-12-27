@@ -94,6 +94,7 @@ import {
 } from "@/lib/publish";
 import { timeAgo, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { moveWasScheduled } from "@/lib/was-scheduled";
 import {
   useHasSynced,
   useMutate,
@@ -151,6 +152,7 @@ function isWide(): boolean {
  */
 function Drafts() {
   const { draft: openId } = Route.useSearch();
+  const { workspace } = Route.useRouteContext();
   const navigate = Route.useNavigate();
   const drafts = useSynced(selectDrafts);
   const mutate = useMutate();
@@ -213,6 +215,7 @@ function Drafts() {
     const [first, ...more] = draft.parts;
     let last = uuidv7(new Date());
     mutate("post.create", { id, partId: last, text: first?.text ?? "" });
+    moveWasScheduled(workspace.id, draft.id, id);
     // With the images that each part had: the images themselves were
     // not deleted with the draft, the server keeps one that is in no
     // part for a day.
@@ -1432,7 +1435,16 @@ const PartField = memo(function PartField({
           ref={field}
           data-part={part.id}
           aria-label={label}
-          aria-describedby={notes.length > 0 ? `${part.id}-notes` : undefined}
+          // With what the publish panel says of a draft that was in the
+          // queue, where it does: "Edit" there leads into this field.
+          aria-describedby={
+            [
+              index === 0 && `${part.postId}-was`,
+              notes.length > 0 && `${part.id}-notes`,
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
           placeholder={index === 0 ? "Write something…" : "Go on…"}
           value={text}
           maxLength={maxPartTextLength}

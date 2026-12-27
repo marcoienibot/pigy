@@ -885,6 +885,228 @@ test("every post of a day can be reached from the calendar, which brings it into
   await expect(page).toHaveURL(/\/queue\/calendar$/);
 });
 
+/** What the editor says of when its draft was to go out. */
+function wasLine(page: Page) {
+  return publishPanel(page).getByText(/^Was (scheduled|queued|in)/);
+}
+
+/** How many posts the device remembers that of. */
+function remembered(page: Page): Promise<number> {
+  return page.evaluate(
+    () =>
+      Object.keys(localStorage).filter((key) =>
+        key.startsWith("pigy-was-scheduled"),
+      ).length,
+  );
+}
+
+test("a post that is taken out of the queue to be edited says when it was to go out, also after a reload, and goes back to its place", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openSchedule(page);
+  await addTime(page, "09:00", everyDay);
+  await openScreen(page, "Drafts");
+  for (const text of ["First", "Second", "Third"]) await addToQueue(page, text);
+
+  await openScreen(page, "Queue");
+  const times = await queueTimes(page);
+  await act(page, "Second", "Edit");
+  await expect(wasLine(page)).toContainText(/^Was queued for .+, 09:00\./);
+  // The keyboard is in the text, and whoever does not see the line hears
+  // it there.
+  await expect(editor(page)).toBeFocused();
+  await expect(editor(page)).toHaveAccessibleDescription(
+    /^Was queued for .+ As a draft it does not go out\.$/,
+  );
+  await editor(page).fill("Second, corrected");
+  // Another draft was never in the queue, and says nothing.
+  await backToList(page, isMobile);
+  await page.getByRole("button", { name: "New draft" }).click();
+  await expect(editor(page)).toHaveValue("");
+  await expect(wasLine(page)).toHaveCount(0);
+  await backToList(page, isMobile);
+  // Back at the first one, and after a reload of the page.
+  await draftRow(page, "Second, corrected").click();
+  await expect(wasLine(page)).toBeVisible();
+  await expectSync(page, "Synced");
+  await page.reload();
+  await expect(wasLine(page)).toBeVisible();
+  expect(await overflowOf(page)).toBe(0);
+
+  await publishPanel(page).getByRole("button", { name: "Put back" }).click();
+  await expect(notice(page, "Back in the queue")).toBeVisible();
+  await expect(editor(page)).toHaveCount(0);
+  await openScreen(page, "Queue");
+  // Between the two that it was between, with the times as they were,
+  // and the server says so too.
+  await expectSync(page, "Synced");
+  expect(await queueTitles(page)).toEqual([
+    "First",
+    "Second, corrected",
+    "Third",
+  ]);
+  expect(await queueTimes(page)).toEqual(times);
+
+  // Two that were next to each other, in the order they were taken out.
+  await act(page, "First", "Edit");
+  await backToList(page, isMobile);
+  await openScreen(page, "Queue");
+  await act(page, "Second, corrected", "Edit");
+  await backToList(page, isMobile);
+  for (const text of ["First", "Second, corrected"]) {
+    await draftRow(page, text).click();
+    await publishPanel(page).getByRole("button", { name: "Put back" }).click();
+    await expect(editor(page)).toHaveCount(0);
+  }
+  await openScreen(page, "Queue");
+  expect(await queueTitles(page)).toEqual([
+    "First",
+    "Second, corrected",
+    "Third",
+  ]);
+});
+
+test("a post with a time of its own is put back at that time, asks for another once it has passed, and says nothing when it was taken back on purpose", async ({
+  ownPage: page,
+}) => {
+  const { sandbox } = await workspacesOf(page);
+  const channel = await connectInSandbox(page, sandbox, grace);
+  // First in the app, which gives the workspace the zone of the device:
+  // a client of the protocol does not, and times would be said in UTC.
+  await openScreen(page, "Drafts");
+  await scheduleFor2031(page, "In spring");
+  await expectSync(page, "Synced");
+  // One that the server holds, because its time was two hours ago.
+  await publishNow(page, sandbox, channel, "Too late", -2 * 60 * 60 * 1000);
+
+  await openScreen(page, "Queue");
+  await act(page, "In spring", "Edit");
+  await expect(wasLine(page)).toContainText(
+    "Was scheduled for Tue, 6 May 2031, 09:30.",
+  );
+  // For another time, the dialog begins with the one that it had.
+  await publishPanel(page).getByRole("button", { name: "Schedule…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Schedule this post" });
+  const field = dialog.getByLabel("Date and time");
+  await expect(field).toHaveValue("2031-05-06T09:30");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await publishPanel(page).getByRole("button", { name: "Put back" }).click();
+  await expect(editor(page)).toHaveCount(0);
+  await openScreen(page, "Queue");
+  await expect(queueRow(page, "In spring")).toContainText(
+    "Tue, 6 May 2031, 09:30",
+  );
+
+  // Taken back on purpose, it is a draft like any other.
+  await act(page, "In spring", "Back to drafts");
+  await notice(page, "Back in the drafts")
+    .getByRole("button", { name: "Open" })
+    .click();
+  await expect(editor(page)).toHaveValue("In spring");
+  await expect(wasLine(page)).toHaveCount(0);
+
+  // A time that has passed cannot be given back: the dialog asks.
+  await page.goto("/queue");
+  await act(page, "Too late", "Edit");
+  await expect(wasLine(page)).toBeVisible();
+  await publishPanel(page)
+    .getByRole("button", { name: "Schedule again…" })
+    .click();
+  await field.fill("2031-06-07T18:15");
+  await dialog.getByRole("button", { name: "Schedule" }).click();
+  await openScreen(page, "Queue");
+  await expect(queueRow(page, "Too late")).toContainText(
+    "Sat, 7 Jun 2031, 18:15",
+  );
+  await expectSync(page, "Synced");
+
+  // The Undo of a draft that is deleted brings it back as another post,
+  // which was to go out at the same time.
+  await act(page, "Too late", "Edit");
+  await expect(wasLine(page)).toBeVisible();
+  await page.getByRole("button", { name: "Delete draft" }).click();
+  await notice(page, "Draft deleted")
+    .getByRole("button", { name: "Undo" })
+    .click();
+  await expect(editor(page)).toHaveValue("Too late");
+  await expect(wasLine(page)).toContainText("Sat, 7 Jun 2031, 18:15");
+  await expectSync(page, "Synced");
+
+  // Nothing of it stays on the device for whoever comes next.
+  expect(await remembered(page)).toBe(1);
+  await page.goto("/settings");
+  await page
+    .getByRole("button", { name: "Account" })
+    .filter({ visible: true })
+    .click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/sign-in/);
+  expect(await remembered(page)).toBe(0);
+});
+
+test("a post that cannot be put back because the workspace is full stays open as the draft that it is, and says when it was to go out", async ({
+  ownPage: page,
+}) => {
+  const { sandbox } = await workspacesOf(page);
+  await connectInSandbox(page, sandbox, grace);
+  await openScreen(page, "Drafts");
+  await scheduleFor2031(page, "In spring");
+  await openScreen(page, "Queue");
+  await act(page, "In spring", "Edit");
+  await expect(wasLine(page)).toBeVisible();
+  await expectSync(page, "Synced");
+
+  // As many other scheduled posts as a workspace can have. Only the page
+  // hears of them, in what the server says, and the server, which has
+  // room, does not hear what the page asks for.
+  const others = Array.from({ length: 500 }, (_, index) => ({
+    op: "put",
+    table: "post",
+    row: {
+      id: `01900000-0000-7000-8000-${String(index).padStart(12, "0")}`,
+      status: "scheduled",
+      createdAt: 1,
+      updatedAt: 1,
+      mode: "custom",
+      dueAt: Date.UTC(2032, 0, 1),
+      queuePosition: null,
+      heldAt: null,
+      trashedAt: null,
+    },
+  }));
+  await page.routeWebSocket(/\/sync\//, (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => {
+      if (JSON.parse(String(message)).type !== "mutate") server.send(message);
+    });
+    server.onMessage((message) => {
+      const said = JSON.parse(String(message));
+      if (said.type === "patch") said.changes.push(...others.splice(0));
+      socket.send(JSON.stringify(said));
+    });
+  });
+  await page.reload();
+  await expect(wasLine(page)).toBeVisible();
+  await expectSync(page, "Synced");
+
+  await publishPanel(page).getByRole("button", { name: "Put back" }).click();
+  await expect(notice(page, "A post was not scheduled")).toContainText(
+    "A workspace has at most 500 scheduled posts.",
+  );
+  await expect(editor(page)).toHaveValue("In spring");
+  await expect(notice(page, "Scheduled for")).toHaveCount(0);
+  // Nothing waits to be sent, which would schedule the post when another
+  // one has gone out: what is typed is the only change.
+  await expectSync(page, "Synced");
+  await editor(page).fill("In spring, corrected");
+  await expectSync(page, "Syncing 1 change");
+  await page.reload();
+  await expect(wasLine(page)).toContainText("Tue, 6 May 2031, 09:30");
+});
+
 test("the word inbox in the command palette leads to the Inbox screen", async ({
   ownPage: page,
 }) => {
