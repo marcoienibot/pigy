@@ -1,9 +1,11 @@
 import {
+  backToList,
   channelChoice,
   connectSimulated,
   connectSimulatedBluesky,
   connectSimulatedLinkedIn,
   connectSimulatedThreads,
+  draftRow,
   editor,
   expectSync,
   feedOf,
@@ -146,6 +148,145 @@ test("the tints stand behind the words that they are for, also in a text of seve
   // And it begins after "Next ", not at the edge of the field.
   expect(tint.x).toBeGreaterThan(box.x + 30);
   expect(await overflowOf(page)).toBeLessThanOrEqual(0);
+});
+
+/**
+ * What the letters of `field` look like as `drawn`: by the field, or by
+ * the layer behind it, which draws none by itself. In one colour, without
+ * the tints and the caret, so that the two pictures are the same only if
+ * every letter stands in the same place.
+ */
+async function drawnBy(
+  field: Locator,
+  drawn: "field" | "layer",
+): Promise<string> {
+  await field.evaluate((element: HTMLTextAreaElement, drawn) => {
+    const layer =
+      element.parentElement?.querySelector<HTMLElement>("[data-marks]");
+    if (!layer) throw new Error("The field has no layer behind it");
+    element.style.caretColor = "transparent";
+    element.style.color = drawn === "field" ? "black" : "transparent";
+    layer.style.color = drawn === "layer" ? "black" : "transparent";
+    for (const mark of layer.querySelectorAll<HTMLElement>("[data-mark]")) {
+      mark.style.background = "none";
+      mark.style.boxShadow = "none";
+      mark.style.outline = "none";
+    }
+  }, drawn);
+  return (await field.screenshot()).toString("base64");
+}
+
+/**
+ * How many pixels are ink in one of two pictures and paper in the other.
+ * The browser smooths the edge of a letter now and then in another way,
+ * which changes a few pixels a little: a letter that stands elsewhere, by
+ * one pixel already, changes many from one to the other.
+ */
+function misplaced(page: Page, pictures: string[]): Promise<number> {
+  return page.evaluate(async (pictures) => {
+    const [one, other] = await Promise.all(
+      pictures.map(async (picture) => {
+        const bytes = Uint8Array.from(atob(picture), (c) => c.charCodeAt(0));
+        const image = await createImageBitmap(new Blob([bytes]));
+        const { width, height } = image;
+        const context = new OffscreenCanvas(width, height).getContext("2d");
+        if (!context) throw new Error("There is no canvas to draw on");
+        context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, width, height).data;
+      }),
+    );
+    if (!one || one.length !== other?.length) return Number.NaN;
+    // The green of each pixel, which has most of its brightness.
+    let [ink, count] = [0, 0];
+    for (let at = 1; at < one.length; at += 4) {
+      const [a = 0, b = 0] = [one[at], other[at]];
+      if (a < 128) ink += 1;
+      if (Math.abs(a - b) > 127) count += 1;
+    }
+    // Two pictures without a letter in them say nothing.
+    return ink === 0 ? Number.NaN : count;
+  }, pictures);
+}
+
+// "Hello" and "world" in Arabic, and "peace" in Hebrew.
+const [hello, world, peace] = ["مرحبا", "بالعالم", "שלום"];
+
+for (const [what, text] of [
+  [
+    "paragraphs of both directions",
+    `${hello} ${world}! #${world} (1).\nHello, @ada.\n\n${`${peace} `.repeat(40)}#${peace}!`,
+  ],
+  ["a link at the beginning", `${link} ${hello}, ${world}.`],
+  ["a paragraph without a letter", `${hello}\n@1234 42.\n\n(1) 2!\n`],
+  ["a mention at the beginning", `@ada ${hello}, ${world}.\n${hello} @ada.`],
+] as const) {
+  test(`the tints stand behind their words in a text from right to left: ${what}`, async ({
+    ownPage: page,
+  }) => {
+    await page.getByRole("button", { name: "New draft" }).click();
+    await editor(page).fill(text);
+    await expect
+      .poll(async () => (await marksIn(editor(page))).length)
+      .toBeGreaterThan(0);
+    // Asked again where the preview of the link came between the pictures,
+    // which changes the size of the field.
+    await expect
+      .poll(async () => {
+        const byLayer = await drawnBy(editor(page), "layer");
+        const byField = await drawnBy(editor(page), "field");
+        return misplaced(page, [byLayer, byField]);
+      })
+      .toBe(0);
+  });
+}
+
+test("each paragraph has the side of its own direction, in the field and where the text is read", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  // A tag each, whose place says on which side the line is.
+  await editor(page).fill(`#${hello} ${world}.\n#hello world.`);
+  /** How far the tags are from the left edge of `box`, in its width. */
+  const sides = async (box: Locator) => {
+    const [around, ...tags] = await Promise.all([
+      box.boundingBox(),
+      ...[hello, "hello"].map((tag) =>
+        box.locator("[data-mark]").getByText(`#${tag}`).boundingBox(),
+      ),
+    ]);
+    return tags.map((tag) => {
+      if (!around || !tag) throw new Error("The text or a tag is not there");
+      return tag.x + tag.width / 2 < around.x + around.width / 2
+        ? "left"
+        : "right";
+    });
+  };
+  expect(await sides(editor(page).locator("xpath=.."))).toEqual([
+    "right",
+    "left",
+  ]);
+
+  await backToList(page, isMobile);
+  // In a list the row keeps its edge, and the words have their order.
+  const title = draftRow(page, hello).getByText(hello);
+  await expect(title).toHaveCSS("direction", "rtl");
+  await draftRow(page, hello).click();
+  await channelChoice(page, grace).click();
+  await publishPanel(page).getByRole("button", { name: "Publish now" }).click();
+
+  await openScreen(page, "Sent");
+  const sent = sentPost(page, hello).locator("header p");
+  await expect(sent).toBeVisible();
+  expect(await sides(sent)).toEqual(["right", "left"]);
+
+  await openScreen(page, "Simulator");
+  const posted = feedOf(page, grace).getByRole("article").locator("p").first();
+  await expect(posted).toContainText(world);
+  expect(await sides(posted)).toEqual(["right", "left"]);
 });
 
 test("a selection, an edit in the middle and an undo are the field's own, under the marks", async ({

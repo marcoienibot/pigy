@@ -176,6 +176,21 @@ export function segmentsOf(text: string, marks: readonly Mark[]): Segment[] {
   return segments;
 }
 
+/**
+ * `text` cut at its `marks`, paragraph by paragraph: what is between two
+ * line breaks, without them. One paragraph at least.
+ */
+export function paragraphsOf(text: string, marks: readonly Mark[]) {
+  const paragraphs: Segment[][] = [[]];
+  for (const { text: stretch, mark } of segmentsOf(text, marks)) {
+    stretch.split("\n").forEach((line, index) => {
+      if (index > 0) paragraphs.push([]);
+      if (line) paragraphs.at(-1)?.push({ text: line, mark });
+    });
+  }
+  return paragraphs;
+}
+
 // Why a network takes something for text, by what it is.
 const reasons: {
   [Name in Network]: { [Kind in TextEntity["kind"]]: string };

@@ -134,7 +134,10 @@ function Item({
           {item.unread && <span className="sr-only">Unread: </span>}
           {title}
         </span>
-        <span className="mt-0.5 line-clamp-2 block break-words text-muted-foreground">
+        <span
+          dir="auto"
+          className="mt-0.5 line-clamp-2 block break-words text-left text-muted-foreground"
+        >
           {detail}
         </span>
         <span className="mt-1 block text-xs text-muted-foreground">

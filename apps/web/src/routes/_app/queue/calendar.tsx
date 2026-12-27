@@ -316,7 +316,9 @@ function EntryLink({
         {kindWords[entry.kind]}
         {compact ? ": " : ""}
       </span>
-      <span className="block truncate">{entry.title || "Empty post"}</span>
+      <span dir="auto" className="block truncate text-left">
+        {entry.title || "Empty post"}
+      </span>
     </>
   );
   return (

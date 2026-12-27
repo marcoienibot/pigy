@@ -316,6 +316,7 @@ const SentItem = memo(function SentItem({
       <header className="flex items-start gap-2 px-3 pt-2.5">
         <p
           id={textId}
+          dir="auto"
           className="line-clamp-6 min-w-0 flex-1 break-words whitespace-pre-wrap"
         >
           {post.title ? (
@@ -494,6 +495,7 @@ function TargetRow({
               {target.ownText.map(({ id, text }) => (
                 <li
                   key={id}
+                  dir="auto"
                   className="line-clamp-4 break-words whitespace-pre-wrap"
                 >
                   <MarkedText

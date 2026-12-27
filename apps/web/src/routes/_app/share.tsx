@@ -168,6 +168,7 @@ function Share() {
           // As text: nothing in it is a link or anything else to press.
           <blockquote
             aria-label="What was shared"
+            dir="auto"
             className="max-h-[50vh] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border bg-muted/30 px-3 py-2"
           >
             {text}

@@ -48,7 +48,10 @@ function Picture({ path, alt }: { path: string | undefined; alt: string }) {
       {src ? (
         <img src={src} alt={alt} className="size-full object-cover" />
       ) : (
-        <span className="line-clamp-4 p-1 text-[0.65rem] text-muted-foreground">
+        <span
+          dir="auto"
+          className="line-clamp-4 p-1 text-[0.65rem] text-muted-foreground"
+        >
           {alt || "Image"}
         </span>
       )}
@@ -108,7 +111,7 @@ function Video({
           <span className="tabular-nums">{formatDuration(duration)}</span>
         )}
         {duration !== null && alt.trim() !== "" && " · "}
-        {alt}
+        <bdi>{alt}</bdi>
         {failed && (
           <span role="status" className="block text-xs">
             This video could not be played.
@@ -143,9 +146,13 @@ export function PostImages({ attached }: { attached: readonly PartImage[] }) {
           />
         ) : (
           <p key={id} className="my-1 text-xs text-muted-foreground">
-            {alt.trim() === ""
-              ? "A video, which pigy no longer keeps."
-              : `A video, which pigy no longer keeps: ${alt}`}
+            {alt.trim() === "" ? (
+              "A video, which pigy no longer keeps."
+            ) : (
+              <>
+                A video, which pigy no longer keeps: <bdi>{alt}</bdi>
+              </>
+            )}
           </p>
         ),
       )}

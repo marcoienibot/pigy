@@ -552,11 +552,19 @@ function QueueRow({
         )}
 
         <div className="min-w-0">
-          <p className={cn("truncate", !item.title && "text-muted-foreground")}>
+          <p
+            dir="auto"
+            className={cn(
+              "truncate text-left",
+              !item.title && "text-muted-foreground",
+            )}
+          >
             {title}
           </p>
           {item.snippet && (
-            <p className="truncate text-muted-foreground">{item.snippet}</p>
+            <p dir="auto" className="truncate text-left text-muted-foreground">
+              {item.snippet}
+            </p>
           )}
         </div>
 

@@ -268,6 +268,7 @@ function Tile({
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <textarea
+          dir="auto"
           aria-label={`Description of ${name}`}
           placeholder={`Describe the ${video ? "video" : "image"} for people who cannot see it`}
           value={image.alt}

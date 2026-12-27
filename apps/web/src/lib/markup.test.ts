@@ -6,6 +6,7 @@ import {
   lookedUpHandles,
   markNotes,
   marksOf,
+  paragraphsOf,
   previewsOf,
   segmentsOf,
   visiblePreviews,
@@ -93,6 +94,19 @@ describe("marksOf", () => {
     expect(marksOf("see example.com", ["bluesky"])[0]?.url).toBe(
       "https://example.com",
     );
+  });
+});
+
+describe("paragraphsOf", () => {
+  it("cuts a text at its line breaks, and keeps the marks and the empty lines", () => {
+    const text = "One #tag\n\n@ada.bsky.test two\n";
+    expect(
+      paragraphsOf(text, marksOf(text, [])).map((paragraph) =>
+        paragraph.map(({ text, mark }) => (mark ? `[${text}]` : text)),
+      ),
+    ).toEqual([["One ", "[#tag]"], [], ["[@ada.bsky.test]", " two"], []]);
+    // The one line of an empty field.
+    expect(paragraphsOf("", [])).toEqual([[]]);
   });
 });
 

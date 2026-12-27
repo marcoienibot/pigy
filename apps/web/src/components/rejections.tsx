@@ -40,9 +40,14 @@ export function Rejections() {
       // With an ID, a notice that is on screen already is left as it is.
       toast.error(refusedChange(rejection.name), {
         id: rejection.key,
-        description: text
-          ? `${rejection.message}. You wrote: “${quote.length > 80 ? `${quote.slice(0, 80)}…` : quote}”`
-          : `${rejection.message}.`,
+        description: text ? (
+          <>
+            {rejection.message}. You wrote: “
+            <bdi>{quote.length > 80 ? `${quote.slice(0, 80)}…` : quote}</bdi>”
+          </>
+        ) : (
+          `${rejection.message}.`
+        ),
         // Six lines hold an ordinary quote. One in wide letters, such as
         // Chinese, is cut there, or the notice would lie over the links of
         // a low sidebar.

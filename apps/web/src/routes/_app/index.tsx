@@ -660,6 +660,7 @@ const DraftRow = memo(function DraftRow({
     >
       <span className="flex items-baseline gap-2">
         <span
+          dir="auto"
           className={cn(
             "truncate font-medium",
             !draft.title && "text-muted-foreground",
@@ -672,7 +673,9 @@ const DraftRow = memo(function DraftRow({
         </span>
       </span>
       <span className="flex h-5 items-baseline gap-2 text-muted-foreground">
-        <span className="min-w-0 flex-1 truncate">{draft.snippet}</span>
+        <span dir="auto" className="min-w-0 flex-1 truncate text-left">
+          {draft.snippet}
+        </span>
         {thread && <span className="shrink-0 text-xs">· {thread}</span>}
       </span>
     </Link>
@@ -1507,6 +1510,7 @@ const PartField = memo(function PartField({
         <MarkLayer text={text} marks={marks} className={partLetters} />
         <textarea
           ref={field}
+          dir="auto"
           data-part={part.id}
           aria-label={label}
           // With what the publish panel says of a draft that was in the
@@ -1742,11 +1746,14 @@ function LinkPreview({
       {card ? (
         <>
           <div className="flex max-w-md flex-col gap-0.5 rounded-md border px-3 py-2">
-            <span className="line-clamp-2 text-sm font-medium break-words text-foreground">
+            <span
+              dir="auto"
+              className="line-clamp-2 text-sm font-medium break-words text-foreground"
+            >
               {card.title}
             </span>
             {card.description && (
-              <span className="line-clamp-2 break-words">
+              <span dir="auto" className="line-clamp-2 break-words">
                 {card.description}
               </span>
             )}

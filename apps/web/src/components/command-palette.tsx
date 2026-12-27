@@ -521,7 +521,7 @@ function MatchingPosts({
               <span className="block text-xs text-muted-foreground">
                 {postLabel(entry, schedule, now)}
               </span>
-              <span className="line-clamp-3 wrap-anywhere">
+              <span dir="auto" className="line-clamp-3 text-left wrap-anywhere">
                 {snippet.map(({ start, text, match }) =>
                   match ? (
                     <mark

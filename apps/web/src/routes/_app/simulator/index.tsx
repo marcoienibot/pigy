@@ -312,7 +312,7 @@ function FeedPost({
         wanted && "bg-accent",
       )}
     >
-      <p className="break-words whitespace-pre-wrap">
+      <p dir="auto" className="break-words whitespace-pre-wrap">
         {/* As the network has them: found by itself, or as the post
             marked them. */}
         <MarkedText
@@ -338,11 +338,14 @@ function FeedPost({
               id={post.card.picture}
             />
           )}
-          <span className="line-clamp-2 text-sm font-medium break-words text-foreground">
+          <span
+            dir="auto"
+            className="line-clamp-2 text-sm font-medium break-words text-foreground"
+          >
             {post.card.title}
           </span>
           {post.card.description && (
-            <span className="line-clamp-2 break-words">
+            <span dir="auto" className="line-clamp-2 break-words">
               {post.card.description}
             </span>
           )}

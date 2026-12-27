@@ -137,6 +137,18 @@
     @apply bg-background text-sm text-foreground antialiased;
   }
   /*
+   * A text that somebody wrote is laid out in the direction of its own
+   * letters, `dir="auto"`, and each of its paragraphs in that of the
+   * paragraph: so a browser does it in a field, and so the layer behind
+   * the field and every place where the text is read do it too. Each stands
+   * at the side that it begins at, also in a list: Firefox and Safari hand
+   * a text there the side of the list.
+   */
+  [dir="auto"] {
+    unicode-bidi: plaintext;
+    text-align: start;
+  }
+  /*
    * Installed, pigy is an app and not a page in a browser: pulling the
    * screen down does not load it again, and its edges do not give way.
    */
