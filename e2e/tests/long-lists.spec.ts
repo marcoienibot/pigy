@@ -270,3 +270,42 @@ test("the address leads to a post far down the Queue, and a row that a pause of 
   // Not with all of the 300 that are in between.
   expect(await posts.count()).toBeLessThan(250);
 });
+
+test('the list of drafts begins with the ones edited last, its keys go on where "Show more" led, and Escape leads from a draft further down to its row', async ({
+  page,
+  ownEmail,
+  isMobile,
+}) => {
+  test.skip(isMobile, "The editor of a phone leads back to the list itself.");
+  await neverNear(page);
+  const add = await serverSaysMore(page);
+  await signIn(page, ownEmail);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Drafts");
+  await add(range(300).flatMap((n) => postRows(n, "draft")));
+
+  const rows = page
+    .getByRole("list", { name: "Drafts" })
+    .locator("[data-draft]");
+  await expect(rows.first()).toContainText("Post number 299.");
+  await expect(rows).toHaveCount(step);
+
+  await page
+    .getByRole("button", { name: "Show more of the 300 drafts" })
+    .click();
+  await expect(rows.nth(step)).toBeFocused();
+  // No draft is open yet: the next is the one after this row.
+  await page.keyboard.press("j");
+  await expect(rows.nth(step + 1)).toBeFocused();
+  await expect(rows.nth(step + 1)).toHaveAttribute("aria-current", "page");
+
+  await page.goto(`/?draft=${rowId(0, 20)}`);
+  const field = page
+    .getByRole("region", { name: "Draft" })
+    .getByRole("textbox");
+  await expect(field.first()).toHaveValue("Post number 20.");
+  await expect(rows.first()).toBeVisible();
+  await expect(rows).toHaveCount(step);
+  await field.first().focus();
+  await page.keyboard.press("Escape");
+  await expect(rows.filter({ hasText: "Post number 20." })).toBeFocused();
+});

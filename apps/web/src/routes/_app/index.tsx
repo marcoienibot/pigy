@@ -27,6 +27,7 @@ import { NetworkMark } from "@/components/network-mark";
 import { EmptyState, Page } from "@/components/page";
 import { filesOf, PartImagesField, useAttach } from "@/components/part-images";
 import { PublishPanel } from "@/components/publish-panel";
+import { ShowMore } from "@/components/show-more";
 import { SyncIndicator } from "@/components/sync-indicator";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -55,6 +56,7 @@ import {
   useShortcuts,
   withMod,
 } from "@/lib/keyboard";
+import { type LongList, useLongList } from "@/lib/long-list";
 import {
   cardNote,
   lookedUpHandles,
@@ -161,6 +163,7 @@ function Drafts() {
   const newDraft = useNewDraft();
   const open = drafts.find((draft) => draft.id === openId);
   const [wide, setWide] = useState(isWide);
+  const long = useLongList(drafts);
   const list = useRef<HTMLDivElement>(null);
   const newButton = useRef<HTMLButtonElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -194,11 +197,19 @@ function Drafts() {
     list.current?.querySelector<HTMLElement>(
       `[data-draft="${CSS.escape(id)}"]`,
     );
+  /** Takes the keyboard to a row, which may not be on the page yet. */
+  const goTo = (id: string) => {
+    long.reveal(id);
+    rowOf(id)?.focus();
+  };
 
   // The keyboard can go back to a row only once the list is visible.
   const returning = useRef<string>(undefined);
   const show = (id: string | undefined, back = openId) => {
-    if (!id) returning.current = back;
+    if (!id) {
+      returning.current = back;
+      if (back) long.reveal(back);
+    }
     void navigate({ search: id ? { draft: id } : {}, replace: true });
   };
   useLayoutEffect(() => {
@@ -290,11 +301,11 @@ function Drafts() {
       // Otherwise the list comes back.
       const next = wide ? neighbour?.id : undefined;
       show(next, neighbour?.id);
-      if (next) rowOf(next)?.focus();
+      if (next) goTo(next);
     } else if (neighbour && rowOf(draft.id) === document.activeElement) {
       // The focus would go with the row, and the next key press would be
       // about the open draft. It stays in the list.
-      rowOf(neighbour.id)?.focus();
+      goTo(neighbour.id);
     }
     // Where the draft was to go, and what was written for single accounts,
     // which go with it: read before they do.
@@ -354,15 +365,17 @@ function Drafts() {
   // Where opening a draft hides the list, the arrows just move the
   // keyboard through the rows. Enter opens the one it has reached.
   const move = (step: 1 | -1, event: KeyboardEvent) => {
-    const current = wide ? open : focused(event);
-    const index = current ? drafts.indexOf(current) : -1;
+    // The row with the focus, which "Show more" takes to one that is not
+    // open, and otherwise the open draft.
+    const from = focused(event) ?? open;
+    const index = from ? drafts.indexOf(from) : -1;
     const next =
       drafts[
         index < 0 ? 0 : Math.min(drafts.length - 1, Math.max(0, index + step))
       ];
     if (!next) return;
     if (wide) show(next.id);
-    rowOf(next.id)?.focus();
+    goTo(next.id);
   };
 
   useShortcuts((event) => {
@@ -462,7 +475,7 @@ function Drafts() {
         {drafts.length === 0 ? (
           <FirstSteps onWrite={() => newDraft()} />
         ) : (
-          <DraftList drafts={drafts} />
+          <DraftList drafts={long} focus={goTo} />
         )}
       </div>
 
@@ -490,7 +503,7 @@ function Drafts() {
             wide={wide}
             ref={editor}
             onLeave={() => {
-              if (wide) rowOf(open.id)?.focus();
+              if (wide) goTo(open.id);
               else show(undefined);
             }}
             onDelete={() => remove(open)}
@@ -582,19 +595,34 @@ function FirstSteps({ onWrite }: { onWrite: () => void }) {
   );
 }
 
-function DraftList({ drafts }: { drafts: Draft[] }) {
+function DraftList({
+  drafts,
+  focus,
+}: {
+  drafts: LongList<Draft>;
+  /** Takes the keyboard to the row of a draft. */
+  focus: (id: string) => void;
+}) {
   const now = useNow();
 
   return (
-    <ul aria-label="Drafts">
-      {drafts.map((draft) => (
-        <DraftRow
-          key={draft.id}
-          draft={draft}
-          ago={timeAgo(draft.updatedAt, now)}
-        />
-      ))}
-    </ul>
+    <>
+      <ShowMore above list={drafts} what="drafts" focus={focus} />
+      <ul aria-label="Drafts">
+        {drafts.shown.map((draft, index) => (
+          // A screen reader says how many drafts there are, and not how
+          // many of them are on the page.
+          <li
+            key={draft.id}
+            aria-setsize={drafts.total}
+            aria-posinset={drafts.start + index + 1}
+          >
+            <DraftRow draft={draft} ago={timeAgo(draft.updatedAt, now)} />
+          </li>
+        ))}
+      </ul>
+      <ShowMore list={drafts} what="drafts" focus={focus} />
+    </>
   );
 }
 
@@ -613,42 +641,40 @@ const DraftRow = memo(function DraftRow({
 }) {
   const thread = threadLabel(draft);
   return (
-    <li>
-      <Link
-        to="/"
-        search={{ draft: draft.id }}
-        data-draft={draft.id}
-        // The router marks the link of the open draft as the current
-        // page: its address is the one in the address bar. That row is
-        // filled. The focus of the keyboard is a ring, which Tab moves to
-        // other rows: Enter and Backspace go by the ring, so the two must
-        // not look the same.
-        className={cn(
-          "block border-b px-4 py-2 outline-none",
-          "hover:bg-accent/60",
-          "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-          "aria-[current=page]:bg-accent",
-        )}
-      >
-        <span className="flex items-baseline gap-2">
-          <span
-            className={cn(
-              "truncate font-medium",
-              !draft.title && "text-muted-foreground",
-            )}
-          >
-            {draft.title || "Empty draft"}
-          </span>
-          <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
-            {ago}
-          </span>
+    <Link
+      to="/"
+      search={{ draft: draft.id }}
+      data-draft={draft.id}
+      // The router marks the link of the open draft as the current
+      // page: its address is the one in the address bar. That row is
+      // filled. The focus of the keyboard is a ring, which Tab moves to
+      // other rows: Enter and Backspace go by the ring, so the two must
+      // not look the same.
+      className={cn(
+        "block border-b px-4 py-2 outline-none",
+        "hover:bg-accent/60",
+        "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        "aria-[current=page]:bg-accent",
+      )}
+    >
+      <span className="flex items-baseline gap-2">
+        <span
+          className={cn(
+            "truncate font-medium",
+            !draft.title && "text-muted-foreground",
+          )}
+        >
+          {draft.title || "Empty draft"}
         </span>
-        <span className="flex h-5 items-baseline gap-2 text-muted-foreground">
-          <span className="min-w-0 flex-1 truncate">{draft.snippet}</span>
-          {thread && <span className="shrink-0 text-xs">· {thread}</span>}
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
+          {ago}
         </span>
-      </Link>
-    </li>
+      </span>
+      <span className="flex h-5 items-baseline gap-2 text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate">{draft.snippet}</span>
+        {thread && <span className="shrink-0 text-xs">· {thread}</span>}
+      </span>
+    </Link>
   );
 });
 
