@@ -2,6 +2,10 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   type Environment,
+  maxAltLength,
+  maxImagesPerPart,
+  maxParts,
+  maxPartTextLength,
   maxSlots,
   maxWorldVideoBytes,
   memoryBytes,
@@ -21,7 +25,7 @@ import {
 import { videoFile } from "@pigy/core/test-images";
 import { feed } from "@pigy/simulators/world";
 import { drizzle } from "drizzle-orm/durable-sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { postsPage } from "../src/workspace/api.ts";
 import { farthestLookMs } from "../src/workspace/object.ts";
 import { mutateWorkspace } from "../src/workspace/workspaces.ts";
@@ -1397,6 +1401,159 @@ it("lists the posts a page at a time, the newest first, by status and by channel
     });
   }
   await api.refused("/posts?limit=2", {}, 400);
+});
+
+it("reads a full page in batches, including the files and deliveries", async () => {
+  const { api, workspace, channel } = await ready();
+  // Fill the page without running a hundred publishing workflows. Give
+  // each post a file and a result of its own to check the joins as well.
+  using calls = await runInDurableObject(objectOf(workspace), (_, state) => {
+    const { sql } = state.storage;
+    for (let i = 1; i <= 100; i++) {
+      const [post, part, file, target] = [newId(), newId(), newId(), newId()];
+      sql.exec(
+        "insert into post (id, status, created_at, updated_at) values (?, 'sent', ?, ?)",
+        post,
+        i,
+        i,
+      );
+      sql.exec(
+        "insert into post_part (id, post_id, position, text) values (?, ?, 0, ?)",
+        part,
+        post,
+        String(i),
+      );
+      sql.exec(
+        "insert into media (id, kind, status, name, type, size, width, height, animated, created_at) values (?, 'image', 'ready', 'a.png', 'image/png', 100, 10, 10, 0, ?)",
+        file,
+        i,
+      );
+      sql.exec(
+        "insert into part_media (id, part_id, media_id, position, alt) values (?, ?, ?, 0, ?)",
+        newId(),
+        part,
+        file,
+        `Image ${i}`,
+      );
+      sql.exec(
+        "insert into post_target (id, post_id, channel_id, status, attempt, sent_at) values (?, ?, ?, 'sent', 1, ?)",
+        target,
+        post,
+        channel,
+        i,
+      );
+      sql.exec(
+        "insert into target_part_result (id, target_id, part_id, remote_id) values (?, ?, ?, ?)",
+        newId(),
+        target,
+        part,
+        `Sent ${i}`,
+      );
+      sql.exec(
+        "insert into metric (id, status, likes, counted_at) values (?, 'counted', ?, ?)",
+        target,
+        i,
+        i,
+      );
+    }
+    return vi.spyOn(sql, "exec");
+  });
+  const { posts } = await listOf(api, "?first=100");
+  expect(posts).toHaveLength(100);
+  for (const [index, post] of posts.entries()) {
+    const i = 100 - index;
+    expect(post).toMatchObject({
+      text: String(i),
+      assets: [{ image: { metadata: { altText: `Image ${i}` } } }],
+      targets: [
+        { service: "mastodon", remoteId: `Sent ${i}`, metrics: { likes: i } },
+      ],
+    });
+  }
+  // Allow a few queries per table, but none per post, target or file.
+  expect(calls.mock.calls.length).toBeGreaterThan(0);
+  expect(calls.mock.calls.length).toBeLessThan(30);
+  expect(calls.mock.calls.every(([, ...values]) => values.length <= 100)).toBe(
+    true,
+  );
+});
+
+it("stops reading the images of a long draft once it cannot fit on the page", async () => {
+  const { api, workspace, channel } = await ready();
+  const newest = await api.create({ text: "New", saveToDraft: true });
+  const post = newId();
+  using calls = await runInDurableObject(objectOf(workspace), (_, state) => {
+    const { sql } = state.storage;
+    // The post fills an answer on its own. A channel with a text of
+    // its own adds as much again. Another gets the post as it is.
+    const target = newId();
+    sql.exec(
+      "insert into post (id, status, created_at, updated_at) values (?, 'draft', 1, 1)",
+      post,
+    );
+    sql.exec(
+      "insert into post_target (id, post_id, channel_id, status, attempt) values (?, ?, ?, 'pending', 0), (?, ?, ?, 'pending', 0)",
+      target,
+      post,
+      newId(),
+      newId(),
+      post,
+      channel,
+    );
+    const files = Array.from({ length: maxImagesPerPart }, () => newId());
+    for (const file of files) {
+      sql.exec(
+        "insert into media (id, kind, status, name, type, size, width, height, animated, created_at) values (?, 'image', 'ready', 'a.png', 'image/png', 100, 10, 10, 0, 1)",
+        file,
+      );
+    }
+    const text = "a".repeat(maxPartTextLength);
+    const alt = "b".repeat(maxAltLength);
+    for (const id of [null, target]) {
+      for (let i = 0; i < maxParts; i++) {
+        const part = newId();
+        sql.exec(
+          "insert into post_part (id, post_id, target_id, position, text) values (?, ?, ?, ?, ?)",
+          part,
+          post,
+          id,
+          i,
+          text,
+        );
+        for (const [position, file] of files.entries()) {
+          sql.exec(
+            "insert into part_media (id, part_id, media_id, position, alt) values (?, ?, ?, ?, ?)",
+            newId(),
+            part,
+            file,
+            position,
+            alt,
+          );
+        }
+      }
+    }
+    return vi.spyOn(sql, "exec");
+  });
+
+  const partsAskedFor = () =>
+    calls.mock.calls
+      .filter(([query]) => query.includes('from "part_media"'))
+      .map(([, ...ids]) => ids.length);
+  const { posts, pageInfo } = await listOf(api, "?first=2");
+  expect(posts.map(({ id }) => id)).toEqual([newest.id]);
+  expect(pageInfo.hasNextPage).toBe(true);
+  // Only a part at a time, and no need to read the second hundred.
+  const reads = partsAskedFor();
+  expect(Math.max(...reads)).toBe(1);
+  expect(reads.length).toBeLessThanOrEqual(1 + maxParts);
+
+  calls.mockClear();
+  const response = await api.call(`/posts/${post}/targets/${channel}`);
+  expect(await response.json()).toMatchObject({
+    customized: false,
+    assets: null,
+  });
+  expect(partsAskedFor()).toEqual([]);
 });
 
 it("reads a page of posts by walking down an index from the cursor on, without a sort", async () => {

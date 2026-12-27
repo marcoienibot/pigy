@@ -8,6 +8,7 @@ import {
   type MutatorArgs,
   type MutatorName,
   maxApiTime,
+  maxParts,
   mediaKinds,
   type Network,
   networkNames,
@@ -19,6 +20,7 @@ import {
   type RejectionCode,
   type Row,
   settingsId,
+  type TableName,
   uuidv7,
   type VideoFacts,
   validateContent,
@@ -47,13 +49,35 @@ import {
   type PutPostingScheduleRequest,
   type UpdatePostRequest,
 } from "@pigy/core/api";
-import { and, desc, eq, exists, isNull, ne, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  exists,
+  inArray,
+  isNull,
+  ne,
+  sql,
+} from "drizzle-orm";
 import type { DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
 import { z } from "zod";
 import { storageRefusal } from "../media/uses.ts";
 import { contentFor } from "./content.ts";
-import { media, posts, postTargets, workspaceRecord } from "./schema.ts";
-import { findRows, readRow, readRows } from "./synced.ts";
+import {
+  media,
+  postParts,
+  posts,
+  postTargets,
+  workspaceRecord,
+} from "./schema.ts";
+import {
+  findRows,
+  findRowsIn,
+  readRow,
+  readRows,
+  selectPosts,
+} from "./synced.ts";
 
 /**
  * What the public API does in a workspace, inside its Durable Object: the
@@ -456,6 +480,41 @@ export function checkPostIntake(db: DrizzleSqliteDODatabase, post: PostIntake) {
   checkStorage(db, minimum);
 }
 
+/**
+ * Which posts to read together, keyed by the first of each group. Count
+ * their parts in the index before reading any text. At most `maxParts`
+ * parts with all their images and descriptions fit in one group. A post
+ * with more (its channels have texts of their own) is read on its own,
+ * with no read ahead.
+ */
+function byParts(db: DrizzleSqliteDODatabase, page: Row<"post">[]) {
+  const groups = new Map<string, string[]>();
+  if (page.length === 0) return groups;
+  // A page has at most 100 posts, as many values as a statement takes.
+  const ids = page.map(({ id }) => id);
+  const counts = db
+    .select({ id: postParts.postId, parts: count() })
+    .from(postParts)
+    .where(inArray(postParts.postId, ids))
+    .groupBy(postParts.postId)
+    .all();
+  const partsOf = new Map(counts.map(({ id, parts }) => [id, parts]));
+  let group: string[] | undefined;
+  let left = 0;
+  for (const id of ids) {
+    const parts = partsOf.get(id) ?? 0;
+    if (!group || parts > left) {
+      group = [];
+      groups.set(id, group);
+      left = maxParts;
+    }
+    left -= parts;
+    // Leave the group empty for a post too large to read ahead.
+    if (left >= 0) group.push(id);
+  }
+  return groups;
+}
+
 /** Carries out `call`, or throws an `ApiRefusal`. */
 export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
   const { db } = bench;
@@ -485,8 +544,61 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     args: MutatorArgs<Name>,
   ): void => run({ name, args });
 
+  /**
+   * Only listPosts reads ahead. Keep even empty results so that a part
+   * with no images, say, needs no query of its own. For a single post
+   * or a write, rowsOf always reads from the database.
+   */
+  const ahead = new Map<string, unknown[]>();
+  const rowsOf = <Table extends TableName>(
+    table: Table,
+    column: keyof Row<Table> & string,
+    value: string,
+  ): Row<Table>[] =>
+    (ahead.get(`${table} ${column} ${value}`) as Row<Table>[] | undefined) ??
+    findRows(db, table, column, value);
+  const readAhead = <Table extends TableName>(
+    table: Table,
+    column: keyof Row<Table> & string,
+    values: string[],
+  ): Row<Table>[] => {
+    const wanted = [...new Set(values)];
+    for (const value of wanted) ahead.set(`${table} ${column} ${value}`, []);
+    const rows = findRowsIn(db, table, column, wanted);
+    for (const row of rows) {
+      ahead.get(`${table} ${column} ${row[column]}`)?.push(row);
+    }
+    return rows;
+  };
+
+  /** Reads ahead what the posts `ids` need, a table at a time. */
+  const readPostsAhead = (ids: string[]): void => {
+    ahead.clear();
+    if (ids.length === 0) return;
+    const parts = readAhead("post_part", "postId", ids);
+    const attached = readAhead(
+      "part_media",
+      "partId",
+      parts.map(({ id }) => id),
+    );
+    readAhead(
+      "media",
+      "id",
+      attached.map(({ mediaId }) => mediaId),
+    );
+    const targets = readAhead("post_target", "postId", ids);
+    const targetIds = targets.map(({ id }) => id);
+    readAhead("target_part_result", "targetId", targetIds);
+    readAhead("metric", "id", targetIds);
+    readAhead(
+      "channel",
+      "id",
+      targets.map(({ channelId }) => channelId),
+    );
+  };
+
   const targetsOf = (postId: string) =>
-    findRows(db, "post_target", "postId", postId).sort((a, b) =>
+    rowsOf("post_target", "postId", postId).sort((a, b) =>
       a.id < b.id ? -1 : 1,
     );
 
@@ -515,24 +627,29 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
 
   /** The attachments of the part `partId`, in their order. */
   const attachmentsIn = (partId: string) =>
-    inReadingOrder(findRows(db, "part_media", "partId", partId));
+    inReadingOrder(rowsOf("part_media", "partId", partId));
 
   /**
    * What `parts` take of the budget of an answer: their texts, and the
    * descriptions of their attachments with `apiAssetWeight` for the rest of
    * each, `maxApiAnswerTextLength`.
    */
-  const weightOf = (parts: { id: string; text: string }[]) =>
-    parts.reduce(
-      (weight, { id, text }) =>
-        weight +
-        text.length +
-        attachmentsIn(id).reduce(
-          (total, { alt }) => total + alt.length + apiAssetWeight,
-          0,
-        ),
-      0,
-    );
+  const weightOf = (
+    parts: Row<"post_part">[],
+    room = maxApiAnswerTextLength,
+  ) => {
+    let weight = 0;
+    for (const { id, text } of parts) {
+      weight += text.length;
+      if (weight > room) break;
+      for (const { alt } of attachmentsIn(id))
+        weight += alt.length + apiAssetWeight;
+      // A post with many channels can have thousands of descriptions.
+      // Once it will not fit, the rest need never be read.
+      if (weight > room) break;
+    }
+    return weight;
+  };
 
   /**
    * How many characters the answer of a post has room for besides the
@@ -544,7 +661,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
 
   const assetsOf = (partId: string): ApiAsset[] =>
     attachmentsIn(partId).map(({ mediaId, alt }) => {
-      const row = readRow(db, "media", mediaId);
+      const [row] = rowsOf("media", "id", mediaId);
       // The foreign key keeps a file as long as a part names it.
       if (!row) throw new Error("Missing media for an attachment");
       const file = { mediaId, status: row.status, metadata: { altText: alt } };
@@ -589,22 +706,19 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
     const customized = parts.some((part) => part.targetId === target.id);
     const gets = partsFor(parts, target.id);
     const [text, ...further] = gets;
-    const published = findRows(
-      db,
-      "target_part_result",
-      "targetId",
-      target.id,
-    ).find(({ partId }) => partId === text?.id);
+    const published = rowsOf("target_part_result", "targetId", target.id).find(
+      ({ partId }) => partId === text?.id,
+    );
     // The text of an account is said where the account has one of its
     // own, and where the answer has room for it. Every other account
     // gets the text of the post, which the post says once. A text that
     // has no room is said to be left out: `textOmitted`.
-    const weight = customized && room ? weightOf(gets) : 0;
+    const weight = customized && room ? weightOf(gets, room.left) : 0;
     const own = customized && (!room || weight <= room.left);
     if (own && room) room.left -= weight;
     return {
       channelId: target.channelId,
-      service: readRow(db, "channel", target.channelId)?.network ?? null,
+      service: rowsOf("channel", "id", target.channelId)[0]?.network ?? null,
       status: target.status,
       text: own ? (text?.text ?? "") : null,
       assets: own ? (text ? assetsOf(text.id) : []) : null,
@@ -616,7 +730,7 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
       error: target.error,
       disconnected: target.disconnected,
       sentAt: target.sentAt === null ? null : apiTime(target.sentAt),
-      metrics: metricsResource(readRow(db, "metric", target.id)),
+      metrics: metricsResource(rowsOf("metric", "id", target.id)[0]),
     };
   };
 
@@ -990,24 +1104,24 @@ export function carryOut(call: ApiCall, bench: ApiBench): ApiAnswer {
       // A page ends before the post that the answer has no room for, so
       // it can have fewer posts than were asked for. It has one at least.
       let room = maxApiAnswerTextLength;
-      let taken = 0;
       const shown: ApiPost[] = [];
-      for (const { id } of page.slice(0, first)) {
-        const post = readRow(db, "post", id);
-        if (post) {
-          const parts = findRows(db, "post_part", "postId", id);
-          const length = weightOf(parts);
-          if (shown.length > 0 && length > room) break;
-          shown.push(postResource(post, parts));
-          room -= length;
-        }
-        taken += 1;
+      const listed = page.slice(0, first);
+      const groups = byParts(db, listed);
+      for (const post of listed) {
+        const ids = groups.get(post.id);
+        if (ids) readPostsAhead(ids);
+        const parts = rowsOf("post_part", "postId", post.id);
+        const length = weightOf(parts, room);
+        if (shown.length > 0 && length > room) break;
+        shown.push(postResource(post, parts));
+        room -= length;
+        if (room < 0) break;
       }
-      const last = page[taken - 1];
+      const last = page[shown.length - 1];
       return ok({
         posts: shown,
         pageInfo: {
-          hasNextPage: page.length > taken,
+          hasNextPage: page.length > shown.length,
           endCursor: last ? cursorAt(last) : null,
         },
       });
@@ -1345,9 +1459,7 @@ export function postsPage(
   },
 ) {
   const { status, channelId, from } = query;
-  return db
-    .select({ id: posts.id, createdAt: posts.createdAt })
-    .from(posts)
+  return selectPosts(db)
     .where(
       and(
         status === undefined ? undefined : eq(posts.status, status),

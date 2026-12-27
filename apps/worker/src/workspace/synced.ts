@@ -1,5 +1,5 @@
 import type { Row, TableName } from "@pigy/core";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import type { DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
 import type { SQLiteColumn, SQLiteTable } from "drizzle-orm/sqlite-core";
 import {
@@ -218,6 +218,36 @@ export function findRows<Table extends TableName>(
     .from(from)
     .where(eq(where, value))
     .all() as Row<Table>[];
+}
+
+/**
+ * The rows of `table` whose `column` is one of `ids`. A statement of a
+ * Durable Object binds 100 values at most.
+ */
+export function findRowsIn<Table extends TableName>(
+  db: Database,
+  table: Table,
+  column: keyof Row<Table> & string,
+  ids: string[],
+): Row<Table>[] {
+  const { table: from, columns }: Synced = synced[table];
+  const where: SQLiteColumn | undefined = columns[column];
+  if (!where) throw new Error(`${table} has no synced column ${column}`);
+  const rows: Row<Table>[] = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const batch = db
+      .select(columns)
+      .from(from)
+      .where(inArray(where, ids.slice(i, i + 100)))
+      .all() as Row<Table>[];
+    for (const row of batch) rows.push(row);
+  }
+  return rows;
+}
+
+/** The API's walk down the index can take the post with it. */
+export function selectPosts(db: Database) {
+  return db.select(synced.post.columns).from(posts);
 }
 
 /** Every row of `table`. */
