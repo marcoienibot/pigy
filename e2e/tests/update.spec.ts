@@ -4,6 +4,7 @@ import {
   draftRow,
   editor,
   expectElsewhere,
+  expectNewerVersion,
   expectSync,
   holdStorage,
   newerVersion,
@@ -142,13 +143,13 @@ test("a new version waits while the app is in use, and takes over when the app i
   const second = await context.newPage();
   await second.goto("/");
   await expect(second.getByRole("heading", { level: 1 })).toHaveText("Drafts");
-  await expect(newerVersion(second)).toHaveCount(1);
+  await expectNewerVersion(second);
 
   // The first window does not stay behind as the older version under
   // the service worker of the newer one: after a real release the files
   // of the older one would be gone. It has loaded itself again, where it
   // was, and nothing that was written in it is lost.
-  await expect(newerVersion(page)).toHaveCount(1);
+  await expectNewerVersion(page);
   await expect(editor(page)).toHaveValue(
     "Begun under the older version, and finished under it",
   );
@@ -184,7 +185,7 @@ test("the new version is loaded at once for somebody who asks in Settings", asyn
   await comeBackTo(page);
   await reload.click();
 
-  await expect(newerVersion(page)).toHaveCount(1);
+  await expectNewerVersion(page);
   await expect(page.getByRole("heading", { name: "Appearance" })).toBeVisible();
   await expect(reload).toHaveCount(0);
 });
@@ -262,7 +263,7 @@ test("a window that is too old for the server loads the new version when it is r
 
   // Now there is a newer version to start as, and the reload that waited
   // for it does.
-  await expect(newerVersion(page)).toHaveCount(1);
+  await expectNewerVersion(page);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Drafts");
 });
 
@@ -410,8 +411,8 @@ test("a new version does not take over while a window holds changes that it coul
   // version from taking over now. The first window follows, and has the
   // text: it did not load itself again before the text was stored.
   await second.reload();
-  await expect(newerVersion(second)).toHaveCount(1);
-  await expect(newerVersion(page)).toHaveCount(1);
+  await expectNewerVersion(second);
+  await expectNewerVersion(page);
   await page
     .getByRole("navigation", { name: "Main" })
     .getByRole("link", { name: "Drafts" })
@@ -481,8 +482,8 @@ test("a change that could not be stored in the workspace that is not on screen k
   // Nothing keeps the newer version from taking over now. The first window
   // follows, and the change of the sandbox is there.
   await second.reload();
-  await expect(newerVersion(second)).toHaveCount(1);
-  await expect(newerVersion(page)).toHaveCount(1);
+  await expectNewerVersion(second);
+  await expectNewerVersion(page);
   await switchTo(page, "Sandbox");
   await nav.getByRole("link", { name: "Drafts" }).click();
   await expect(draftRow(page, "Written with no room left")).toBeVisible();
@@ -528,7 +529,7 @@ test("a window that is still storing a change waits for it before it loads the n
   // since.
   const second = await context.newPage();
   await second.goto("/");
-  await expect(newerVersion(second)).toHaveCount(1);
+  await expectNewerVersion(second);
   // The first window is under the newer version now, and would load
   // itself again for it. It is still the page that the change was made
   // in, and has not begun to leave: that would lose the change, which is
@@ -539,7 +540,7 @@ test("a window that is still storing a change waits for it before it loads the n
   // The change is stored, and the window loads itself again as the newer
   // version, with the change.
   await storage.release();
-  await expect(newerVersion(page)).toHaveCount(1);
+  await expectNewerVersion(page);
   await page
     .getByRole("navigation", { name: "Main" })
     .getByRole("link", { name: "Drafts" })
@@ -584,14 +585,14 @@ test("a window that is still storing a change of the workspace that is not on sc
   await expect.poll(() => newerWaits(page)).toBe(true);
   const second = await context.newPage();
   await second.goto("/");
-  await expect(newerVersion(second)).toHaveCount(1);
+  await expectNewerVersion(second);
   // The first window waits for the change of the sandbox, although the
   // workspace on screen has none.
   await expect.poll(() => takenOver(page)).toBe(true);
   expect(await markOf(page)).toEqual({ sameLoad: true, leaving: false });
 
   await storage.release();
-  await expect(newerVersion(page)).toHaveCount(1);
+  await expectNewerVersion(page);
   await switchTo(page, "Sandbox");
   await expect(
     draftRow(page, "Written while the device was slow"),

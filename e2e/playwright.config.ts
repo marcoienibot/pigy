@@ -55,6 +55,10 @@ export default defineConfig({
     command: "pnpm preview:e2e",
     cwd: "..",
     env: { PIGY_E2E_PORT: String(port ?? 0) },
+    // Three minutes and not the one that Playwright gives by itself: the
+    // command builds the app first, which can take more than a minute on a
+    // machine that is busy. A build that fails ends the run at once.
+    timeout: 180_000,
     // The server is ready when it says where it listens, after its build
     // has said its ID. Playwright puts both into the environment, under
     // the names of the groups in capitals: PIGY_E2E_BUILD and

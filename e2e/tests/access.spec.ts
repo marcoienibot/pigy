@@ -1,27 +1,44 @@
-import { expect, signIn, test, uniqueEmail } from "../fixtures.ts";
+import {
+  expect,
+  type Locator,
+  type Page,
+  signIn,
+  test,
+  uniqueEmail,
+} from "../fixtures.ts";
 
-test("an admin invites a member, changes their role and removes them", async ({
+/** Goes to the Access screen as the admin, through the navigation. */
+async function openAccess(admin: Page): Promise<void> {
+  await admin
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("link", { name: "Settings" })
+    .click();
+  await admin.getByRole("link", { name: "Access" }).click();
+}
+
+/** Invites `email` on the Access screen. Returns their row in the list. */
+async function invite(admin: Page, email: string): Promise<Locator> {
+  await admin.getByLabel("Email address to invite").fill(email);
+  await admin.getByRole("button", { name: "Invite" }).click();
+  // Other tests add rows of their own to the same list.
+  const row = admin.getByRole("listitem").filter({ hasText: email });
+  await expect(row).toContainText("Has not signed in yet");
+  return row;
+}
+
+test("an admin invites a member and changes their role", async ({
   signedInPage: admin,
   newPerson,
 }, testInfo) => {
   const email = uniqueEmail(testInfo, "member");
-  // The row of the member in the admin's list. Other tests add rows of
-  // their own to the same list.
-  const row = admin.getByRole("listitem").filter({ hasText: email });
 
   // Before the invitation, the member is refused.
   const member = await newPerson();
   await signIn(member, email);
   await expect(member).toHaveURL("/invite-only");
 
-  await admin
-    .getByRole("navigation", { name: "Main" })
-    .getByRole("link", { name: "Settings" })
-    .click();
-  await admin.getByRole("link", { name: "Access" }).click();
-  await admin.getByLabel("Email address to invite").fill(email);
-  await admin.getByRole("button", { name: "Invite" }).click();
-  await expect(row).toContainText("Has not signed in yet");
+  await openAccess(admin);
+  const row = await invite(admin, email);
   // The form is ready for the next invitation.
   await expect(admin.getByLabel("Email address to invite")).toHaveValue("");
 
@@ -49,6 +66,18 @@ test("an admin invites a member, changes their role and removes them", async ({
   await expect(row.getByLabel(`Role of ${email}`)).toHaveValue("admin");
   await member.getByRole("link", { name: "About" }).click();
   await expect(member.getByRole("link", { name: "Access" })).toBeVisible();
+});
+
+test("a member whom an admin removes is signed out and cannot get back in", async ({
+  signedInPage: admin,
+  newPerson,
+}, testInfo) => {
+  const email = uniqueEmail(testInfo, "removed");
+  await openAccess(admin);
+  const row = await invite(admin, email);
+  const member = await newPerson();
+  await signIn(member, email);
+  await expect(member.getByRole("heading", { level: 1 })).toHaveText("Drafts");
 
   // Removal asks first, and cancelling keeps the member.
   await row.getByRole("button", { name: `Remove ${email}` }).click();

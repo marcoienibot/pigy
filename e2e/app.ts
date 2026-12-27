@@ -61,6 +61,10 @@ export async function switchTo(
     .getByRole("menuitemradio", { name: new RegExp(`^${name}`) })
     .click();
   await expectWorkspace(page, name);
+  // The menu fades out, and can still be there when the page shows the
+  // workspace. A test that opened it again then would look at the one that
+  // is closing, and a key that it pressed would be lost on that one.
+  await expect(page.getByRole("menu")).toHaveCount(0);
 }
 
 /**
@@ -443,6 +447,19 @@ export async function olderVersionFirst(context: BrowserContext) {
  */
 export function newerVersion(page: Page): Locator {
   return page.locator("html[data-newer]");
+}
+
+/**
+ * Waits until `page` is the newer version of the app, for longer than an
+ * expectation waits by itself. Chromium holds a take-over back for as long
+ * as the older service worker has something to finish. A page that starts
+ * meanwhile gives it three seconds, `takeOverMs` in
+ * apps/web/src/lib/service-worker.ts, goes on as the older version, and
+ * loads itself again when the newer one has taken over. That is right,
+ * and can take longer than five seconds.
+ */
+export async function expectNewerVersion(page: Page): Promise<void> {
+  await expect(newerVersion(page)).toHaveCount(1, { timeout: 15_000 });
 }
 
 /**

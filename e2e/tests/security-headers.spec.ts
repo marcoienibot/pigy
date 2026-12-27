@@ -55,36 +55,41 @@ function injectScript(page: Page): Promise<boolean> {
   });
 }
 
-test("every screen is under the policy, and does nothing that it refuses", async ({
-  ownPage: page,
-  policyViolations,
-}) => {
-  const paths = screens();
-  // Otherwise the loop below would pass without looking at anything.
-  expect(paths).toContain("/queue/calendar");
-  expect(paths).toContain("/sign-in");
+// In parts, which run at the same time: every screen is a page load of its
+// own, and all of them together take most of the time that a test has.
+const parts = 4;
+for (let part = 1; part <= parts; part++) {
+  test(`every screen is under the policy, and does nothing that it refuses (${part} of ${parts})`, async ({
+    ownPage: page,
+    policyViolations,
+  }) => {
+    const paths = screens();
+    // Otherwise the loop below would pass without looking at anything.
+    expect(paths).toContain("/queue/calendar");
+    expect(paths).toContain("/sign-in");
 
-  for (const path of paths) {
-    await page.goto(path);
-    // The screen is drawn: its scripts and its style sheet were let
-    // through, or there would be nothing in the page.
-    await expect(page.locator("#root > *").first(), path).toBeVisible();
-    // Where the app has left the person, which for some addresses is
-    // another screen.
-    const { pathname } = new URL(page.url());
-    // Nothing that the screen did by itself was refused.
-    expect(policyViolations, path).toEqual([]);
+    for (const path of paths.filter((_, index) => index % parts === part - 1)) {
+      await page.goto(path);
+      // The screen is drawn: its scripts and its style sheet were let
+      // through, or there would be nothing in the page.
+      await expect(page.locator("#root > *").first(), path).toBeVisible();
+      // Where the app has left the person, which for some addresses is
+      // another screen.
+      const { pathname } = new URL(page.url());
+      // Nothing that the screen did by itself was refused.
+      expect(policyViolations, path).toEqual([]);
 
-    // And the policy is in force here: without it, the list above is
-    // empty whatever the screen does.
-    expect(await injectScript(page), path).toBe(false);
-    await expect
-      .poll(() => policyViolations, { message: path })
-      .toEqual([`script-src-elem refused inline on ${pathname}`]);
-    // The violation of the test's own, which must not fail it.
-    policyViolations.length = 0;
-  }
-});
+      // And the policy is in force here: without it, the list above is
+      // empty whatever the screen does.
+      expect(await injectScript(page), path).toBe(false);
+      await expect
+        .poll(() => policyViolations, { message: path })
+        .toEqual([`script-src-elem refused inline on ${pathname}`]);
+      // The violation of the test's own, which must not fail it.
+      policyViolations.length = 0;
+    }
+  });
+}
 
 test("the screens of somebody who is not signed in are under the policy", async ({
   page,

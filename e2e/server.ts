@@ -21,8 +21,8 @@
 //
 // A server that says where it listens is not ready yet: it answers once
 // the Workers runtime behind it is, and until then leaves every request
-// waiting. So the first check is also the wait for that, and is given as
-// long as a server has to start: `expectOwnServer`.
+// waiting. So the first check is also the wait for that, and is given a
+// minute of its own: `expectOwnServer`.
 
 import { appendFileSync, readFileSync } from "node:fs";
 import { request } from "node:http";
@@ -201,9 +201,10 @@ export class OtherServer extends Error {}
  *
  * A server that is starting has `patience` milliseconds to answer, and is
  * asked for as long: it listens before the Workers runtime behind it is
- * ready, and a request waits for that. The time is what Playwright gives
- * a `webServer` to start. During the run the server has answered before,
- * so one that does not answer when asked twice fails the test.
+ * ready, and a request waits for that. The build is over by then: its time
+ * is in `timeout` of the `webServer` in playwright.config.ts. During the
+ * run the server has answered before, so one that does not answer when
+ * asked twice fails the test.
  */
 export async function expectOwnServer(
   port: number,
