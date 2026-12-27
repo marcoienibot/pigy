@@ -146,6 +146,25 @@ function numbersIn(locale: string | undefined, short: boolean) {
 }
 
 /**
+ * The counts of `of` that are there, in the order of `statNames`, in the
+ * words of `network`, or in those of most networks for null.
+ */
+function countsOf(
+  of: Readonly<Record<StatName, number | null>>,
+  network: Network | null,
+  locale: string | undefined,
+): StatCount[] {
+  return statNames.flatMap((name): StatCount[] => {
+    const count = of[name];
+    if (count === null) return [];
+    const [one, many] =
+      name === "reposts" && network === "mastodon" ? boosts : statWords[name];
+    const written = numbersIn(locale, false).format(count);
+    return [{ name, count, label: `${written} ${count === 1 ? one : many}` }];
+  });
+}
+
+/**
  * The stats of a delivery to `network`, null for one that is disconnected
  * since, as `metric` has them. The numbers are written in `locale`, or in
  * the language of the browser.
@@ -155,14 +174,7 @@ export function statsOf(
   network: Network | null,
   locale?: string,
 ): SentStats {
-  const counts = statNames.flatMap((name): StatCount[] => {
-    const count = metric[name];
-    if (count === null) return [];
-    const [one, many] =
-      name === "reposts" && network === "mastodon" ? boosts : statWords[name];
-    const written = numbersIn(locale, false).format(count);
-    return [{ name, count, label: `${written} ${count === 1 ? one : many}` }];
-  });
+  const counts = countsOf(metric, network, locale);
   const where = network ? networkInfo[network].label : "the network";
   let note: string | null = null;
   if (metric.status === "unavailable") note = metric.reason;
@@ -173,6 +185,62 @@ export function statsOf(
         : `The post was deleted on ${where}.`;
   }
   return { status: metric.status, counts, countedAt: metric.countedAt, note };
+}
+
+/** What people did with a post at all the accounts that have counts of it. */
+export type SentTotal = {
+  /** The sums, in the order of `statNames`. */
+  counts: StatCount[];
+  /** How many deliveries they are the sums of. */
+  of: number;
+};
+
+/**
+ * The stats of the deliveries `targets` of a post, added up, or null where
+ * fewer than two have counts: LinkedIn never has any.
+ *
+ * Only what every one of those counts is added, and only where it means the
+ * same: a sum of some would be read as one of all. Views are Threads' alone.
+ * Replies are left out for a thread, whose own parts the networks count
+ * among them, each in its way, and where Threads is one of several
+ * networks, because it counts the replies to replies too: PLAN.md section
+ * 14.
+ */
+export function totalOf(
+  targets: readonly Pick<SentTarget, "stats" | "channel" | "published">[],
+  locale?: string,
+): SentTotal | null {
+  const counted = targets.filter(({ stats }) => stats?.counts.length);
+  if (counted.length < 2) return null;
+  // Undefined for an account that is disconnected since.
+  const networks = new Set(counted.map(({ channel }) => channel?.network));
+  const repliesAlike =
+    counted.every(({ published }) => publishedPosts(published).length === 1) &&
+    (networks.size === 1 || !networks.has("threads")) &&
+    !networks.has(undefined);
+  const sum = (name: StatName) => {
+    if (name === "replies" && !repliesAlike) return null;
+    let total = 0;
+    for (const { stats } of counted) {
+      const one = stats?.counts.find((count) => count.name === name);
+      if (!one) return null;
+      total += one.count;
+    }
+    return total;
+  };
+  const [network = null] = networks.size === 1 ? networks : [];
+  const counts = countsOf(
+    {
+      likes: sum("likes"),
+      reposts: sum("reposts"),
+      replies: sum("replies"),
+      quotes: sum("quotes"),
+      views: sum("views"),
+    },
+    network,
+    locale,
+  );
+  return counts.length > 0 ? { counts, of: counted.length } : null;
 }
 
 /**
@@ -209,6 +277,8 @@ export type SentPost = {
   publishedAt: number;
   /** In the order of their channels, those that are gone last. */
   targets: SentTarget[];
+  /** The stats of `targets` together, where that says more than they do. */
+  total: SentTotal | null;
 };
 
 function isSent(status: PostStatus): status is SentStatus {
@@ -333,6 +403,7 @@ export function selectSent(tables: Tables, locale?: string): SentPost[] {
       ...nameOf([shown.parts]),
       publishedAt: publishedAt(post, ofPost),
       targets: sentTo,
+      total: totalOf(sentTo, locale),
     };
     made.set(post, { from, sent });
     posts.push(sent);

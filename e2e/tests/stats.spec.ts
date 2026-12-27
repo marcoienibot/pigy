@@ -1,10 +1,12 @@
 import {
   channelChoice,
   connectSimulated,
+  connectSimulatedBluesky,
   connectSimulatedLinkedIn,
   deliveryTo,
   editor,
   grace,
+  graceOnBluesky,
   graceOnLinkedIn,
   openScreen,
   overflowOf,
@@ -23,17 +25,19 @@ import { expect, test } from "../fixtures.ts";
 // and the counts that they find, are tested in
 // apps/worker/test/stats.test.ts, where the clock moves.
 
-test("a delivery that is sent shows its stats a moment later, and one to LinkedIn says that it has none", async ({
+test("a delivery that is sent shows its stats a moment later, one to LinkedIn says that it has none, and the post has the total of the others", async ({
   ownPage: page,
 }) => {
   await openScreen(page, "Channels");
   await connectSimulated(page, grace);
+  await connectSimulatedBluesky(page, graceOnBluesky);
   await connectSimulatedLinkedIn(page, graceOnLinkedIn);
   await openScreen(page, "Drafts");
   const text = "A post to count";
   await page.getByRole("button", { name: "New draft" }).click();
   await editor(page).fill(text);
   await channelChoice(page, grace).click();
+  await channelChoice(page, graceOnBluesky).click();
   await channelChoice(page, graceOnLinkedIn).click();
   await publishPanel(page).getByRole("button", { name: "Publish now" }).click();
   await expect(editor(page)).toHaveCount(0);
@@ -60,6 +64,12 @@ test("a delivery that is sent shows its stats a moment later, and one to LinkedI
     "LinkedIn does not give pigy the stats of its posts.",
   );
   await expect(linkedin.getByRole("list", { name: "Stats" })).toHaveCount(0);
+
+  // The two that count are added up, and the post says that they are two.
+  await expect(post).toContainText("Total of 2 of 3 accounts");
+  const total = post.getByRole("list", { name: "Total stats" });
+  await expect(total.getByTitle("0 reposts")).toBeVisible();
+  await expect(total.getByRole("listitem")).toHaveCount(4);
   // On one line of a phone too.
   expect(await overflowOf(page)).toBe(0);
 });

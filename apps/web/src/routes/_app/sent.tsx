@@ -66,6 +66,7 @@ import {
   type SentPost,
   type SentStats,
   type SentTarget,
+  type StatCount,
   type StatName,
   type StatusWords,
   selectSent,
@@ -475,6 +476,16 @@ const SentItem = memo(function SentItem({
           </>
         )}
       </p>
+      {post.total && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 pb-2 text-xs text-muted-foreground">
+          <span>
+            {post.total.of < post.targets.length
+              ? `Total of ${post.total.of} of ${post.targets.length} accounts`
+              : "Total"}
+          </span>
+          <Counts label="Total stats" counts={post.total.counts} />
+        </div>
+      )}
       <ul aria-label="Where it went" className="divide-y border-t">
         {post.targets.map((target) => (
           <TargetRow key={target.id} target={target} sandbox={sandbox} />
@@ -631,32 +642,39 @@ const statIcons: Record<StatName, LucideIcon> = {
 };
 
 /**
- * What people did with a post that a delivery published: each count with
- * its icon, small enough to fit the row of a phone, and when it was read.
- * The words of each count are there for whoever does not see the icons.
+ * Counts, each with its icon, small enough to fit the row of a phone. The
+ * words of each are there for whoever does not see the icons.
+ */
+function Counts({ label, counts }: { label: string; counts: StatCount[] }) {
+  return (
+    <ul aria-label={label} className="flex flex-wrap items-center gap-x-3">
+      {counts.map(({ name, count, label }) => {
+        const Icon = statIcons[name];
+        return (
+          <li
+            key={name}
+            title={label}
+            className="inline-flex items-center gap-1 tabular-nums"
+          >
+            <Icon aria-hidden className="size-3.5" />
+            <span aria-hidden>{compactCount(count)}</span>
+            <span className="sr-only">{label}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * What people did with a post that a delivery published, and when that was
+ * read.
  */
 function Stats({ stats }: { stats: SentStats }) {
   const { counts, countedAt, note, status } = stats;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-      {counts.length > 0 && (
-        <ul aria-label="Stats" className="flex flex-wrap items-center gap-x-3">
-          {counts.map(({ name, count, label }) => {
-            const Icon = statIcons[name];
-            return (
-              <li
-                key={name}
-                title={label}
-                className="inline-flex items-center gap-1 tabular-nums"
-              >
-                <Icon aria-hidden className="size-3.5" />
-                <span aria-hidden>{compactCount(count)}</span>
-                <span className="sr-only">{label}</span>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      {counts.length > 0 && <Counts label="Stats" counts={counts} />}
       {countedAt !== null && (
         <span>
           Counted <Ago time={countedAt} say={whenAgo} />

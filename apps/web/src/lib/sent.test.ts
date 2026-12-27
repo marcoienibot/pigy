@@ -25,6 +25,7 @@ import {
   statsOf,
   takesLong,
   targetExplanation,
+  totalOf,
 } from "@/lib/sent";
 
 const ada = channel({ handle: "@ada@mastodon.example" });
@@ -823,5 +824,94 @@ describe("the stats of a delivery", () => {
         ({ name }) => name === "views",
       )?.label,
     ).toBe("12,345 views");
+  });
+});
+
+describe("the total of a post", () => {
+  const linkedin = channel({ network: "linkedin" });
+  const threads = channel({ network: "threads" });
+  const none = {
+    likes: null,
+    reposts: null,
+    replies: null,
+    quotes: null,
+    countedAt: null,
+  };
+  type Delivery = [
+    channel: Row<"channel"> | null,
+    counts: Partial<Row<"metric">> | null,
+    posts?: number,
+  ];
+  /** The labels of the total, and how many deliveries it is of. */
+  const total = (...deliveries: Delivery[]) => {
+    const made = totalOf(
+      deliveries.map(([channel, counts, posts = 1]) => ({
+        channel,
+        stats: counts && statsOf(metric("t", counts), "bluesky", "en"),
+        published: Array.from({ length: posts }, (_, index) => ({
+          partId: `${index}`,
+          remoteId: `${index}`,
+          url: null,
+        })),
+      })),
+      "en",
+    );
+    return made && [made.of, ...made.counts.map(({ label }) => label)];
+  };
+  const some = { likes: 1200, reposts: 1, replies: 2, quotes: 3 };
+
+  it("adds up what the deliveries that have counts were counted, and says how many those are", () => {
+    expect(
+      total([ada, some], [bluesky, { likes: 34 }], [linkedin, none]),
+    ).toEqual([2, "1,234 likes", "1 repost", "2 replies", "3 quotes"]);
+    // One network, in its own word.
+    expect(total([ada, some], [grace, some])).toContain("2 boosts");
+  });
+
+  it("is none where fewer than two deliveries have counts", () => {
+    // The third was sent a moment ago, and has not been read.
+    expect(total([ada, some], [linkedin, none], [bluesky, null])).toBeNull();
+  });
+
+  it("leaves out what one of them does not count, and what does not mean the same on each", () => {
+    // Views are of Threads alone, and an old Mastodon has no quotes.
+    expect(
+      total(
+        [bluesky, { ...some, views: 90 }],
+        [ada, { ...some, quotes: null }],
+      ),
+    ).toEqual([2, "2,400 likes", "2 reposts", "4 replies"]);
+    // Threads counts the replies to replies too.
+    const withThreads = ["2,400 likes", "2 reposts", "6 quotes"];
+    expect(total([ada, some], [threads, some])).toEqual([2, ...withThreads]);
+    expect(total([threads, some], [threads, some])).toContain("4 replies");
+    // The parts of a thread are replies to its first.
+    expect(total([ada, some, 2], [bluesky, some, 2])).toEqual([
+      2,
+      ...withThreads,
+    ]);
+    // Nobody knows which network a disconnected account was of.
+    expect(total([null, some], [ada, some])).toEqual([2, ...withThreads]);
+  });
+
+  it("comes with the post, which is another once one of its deliveries was counted again", () => {
+    const published = post({ status: "sent" });
+    const deliveries = [ada, bluesky].map(({ id }) =>
+      target(published.id, id, { status: "sent", queuedAt: 1, sentAt: 2 }),
+    );
+    const rows = {
+      post: [published],
+      post_part: [part(published.id)],
+      channel: [ada, bluesky],
+      post_target: deliveries,
+    };
+    const metrics = deliveries.map(({ id }) => metric(id, { likes: 1 }));
+    const likes = (metric: Row<"metric">[]) =>
+      selectSent(tablesOf({ ...rows, metric }), "en")[0]?.total?.counts[0]
+        ?.count;
+    expect(likes(metrics)).toBe(2);
+    const [first, ...others] = metrics;
+    if (!first) throw new Error("No metric");
+    expect(likes([{ ...first, likes: 5 }, ...others])).toBe(6);
   });
 });
