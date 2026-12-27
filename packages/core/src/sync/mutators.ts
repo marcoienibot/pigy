@@ -1081,7 +1081,11 @@ export const mutators = {
     (tx, { id, partId, mediaId, alt }) => {
       const { part, post } = partOfDraft(tx, partId);
       const media = tx.get("media", mediaId);
-      if (!media || media.originalGoneAt !== null) {
+      // One whose bytes are gone goes into the part all the same. A device
+      // that was offline can have asked for it, and then for the post to go
+      // out: with the image in it, the post is not sent and says why.
+      // Without it, the text would go out alone.
+      if (!media) {
         throw new MutationRejected("not_found", "This image no longer exists");
       }
       if (tx.get("part_media", id)) {

@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ChevronDown,
+  CopyPlus,
   ExternalLink,
   Eye,
   Heart,
@@ -21,6 +22,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { toast } from "sonner";
 import { Avatar } from "@/components/avatar";
 import { PostImages } from "@/components/image-strip";
 import { MarkedText } from "@/components/marked-text";
@@ -45,10 +47,13 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import type { Channel } from "@/lib/channels";
+import { contentToReuse, makeDraft } from "@/lib/copy-post";
+import { focusWhenOpened } from "@/lib/drafts";
 import { useShortcuts } from "@/lib/keyboard";
 import { useLongList } from "@/lib/long-list";
 import { marksOf } from "@/lib/markup";
 import { networkInfo } from "@/lib/networks";
+import { undoMs } from "@/lib/notices";
 import { emptyPost } from "@/lib/post-name";
 import {
   canDelete,
@@ -129,6 +134,31 @@ function Sent() {
       setDeleting(post);
     },
     [tablesNow],
+  );
+  const mutate = useMutate();
+  const navigate = Route.useNavigate();
+  // The screen goes with the first press, and a second one that comes
+  // before that would make another draft.
+  const reused = useRef(false);
+  const reuse = useCallback(
+    ({ id }: SentPost) => {
+      if (reused.current) return;
+      reused.current = true;
+      const tables = tablesNow();
+      const { content, missing } = contentToReuse(tables, id);
+      const draft = makeDraft(mutate, content, tables.channel);
+      if (missing) {
+        toast("Not everything could be copied", {
+          description: missing,
+          // As long as an Undo is offered: it has to be read.
+          duration: undoMs,
+        });
+      }
+      // The button goes with the screen, and the keyboard into the text.
+      focusWhenOpened(draft);
+      void navigate({ to: "/", search: { draft } });
+    },
+    [mutate, tablesNow, navigate],
   );
   const list = useRef<HTMLOListElement>(null);
   const now = useNow();
@@ -241,6 +271,7 @@ function Sent() {
                     post={post}
                     sandbox={sandbox}
                     wanted={post.id === wanted}
+                    onReuse={reuse}
                     onDelete={askToDelete}
                   />
                 </li>
@@ -296,12 +327,15 @@ const SentItem = memo(function SentItem({
   post,
   sandbox,
   wanted,
+  onReuse,
   onDelete,
 }: {
   post: SentPost;
   sandbox: boolean;
   /** The address names this post. */
   wanted: boolean;
+  /** Makes a new draft of the post. */
+  onReuse: (post: SentPost) => void;
   onDelete: (post: SentPost) => void;
 }) {
   const textId = `${post.id}-text`;
@@ -360,26 +394,43 @@ const SentItem = memo(function SentItem({
             className="min-w-0 flex-1 gap-3"
           />
         )}
+        {/* Not while it is on its way: what comes of it is not known. */}
         {canDelete(post) && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Delete post"
-                  className="-mt-1 -mr-1.5"
-                  onClick={() => onDelete(post)}
-                >
-                  <Trash2 aria-hidden="true" />
-                </Button>
-              }
-            />
-            <TooltipContent>
-              Delete from pigy
-              <Kbd>⌫</Kbd>
-            </TooltipContent>
-          </Tooltip>
+          <div className="-mt-1 -mr-1.5 flex">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Use as new draft"
+                    onClick={() => onReuse(post)}
+                  >
+                    <CopyPlus aria-hidden="true" />
+                  </Button>
+                }
+              />
+              <TooltipContent>Use as new draft</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Delete post"
+                    onClick={() => onDelete(post)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </Button>
+                }
+              />
+              <TooltipContent>
+                Delete from pigy
+                <Kbd>⌫</Kbd>
+              </TooltipContent>
+            </Tooltip>
+          </div>
         )}
       </header>
       {!open && (

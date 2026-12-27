@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/tooltip";
 import { fetchLinkCard, fetchMentioned } from "@/lib/api";
 import { type Channel, selectChannels, selectNoChannels } from "@/lib/channels";
+import { makeDraft } from "@/lib/copy-post";
 import {
   type Draft,
   focusWhenOpened,
@@ -255,38 +256,15 @@ function Drafts() {
     toast.dismiss(notice);
     // A post that is deleted is gone for every device, so what comes back
     // is a new draft with the same text, part after part in their order,
-    // which is to go where the deleted one was.
-    const id = uuidv7(new Date());
-    const [first, ...more] = draft.parts;
-    let last = uuidv7(new Date());
-    mutate("post.create", { id, partId: last, text: first?.text ?? "" });
+    // which is to go where the deleted one was. With the images that each
+    // part had, which were not deleted with the draft: the server keeps
+    // one that is in no part for a day.
+    const id = makeDraft(
+      mutate,
+      { parts: draft.parts, accounts: went, images },
+      tablesNow().channel,
+    );
     moveWasScheduled(workspace.id, draft.id, id);
-    // With the images that each part had: the images themselves were
-    // not deleted with the draft, the server keeps one that is in no
-    // part for a day.
-    if (first) attachAgain(mutate, last, images.get(first.id) ?? []);
-    for (const part of more) {
-      const partId = uuidv7(new Date());
-      mutate("part.add", {
-        id: partId,
-        postId: id,
-        channelId: null,
-        afterId: last,
-        text: part.text,
-      });
-      attachAgain(mutate, partId, images.get(part.id) ?? []);
-      last = partId;
-    }
-    const connected = tablesNow().channel;
-    for (const { channelId, own } of went) {
-      // An account that was disconnected since is left out: the server
-      // would refuse the choice, and take it back with a notice.
-      if (!connected.has(channelId)) continue;
-      mutate("target.add", { id: uuidv7(new Date()), postId: id, channelId });
-      // With the text that was written for it, if it had one: all of
-      // it, also where it has grown longer than one step carries.
-      if (own) restoreOwnText(mutate, id, channelId, own, images);
-    }
     // The notice that was pressed leaves the page, and the keyboard with
     // it: it goes into the text of the draft, and not to the page, where
     // the next letter would be a shortcut. So does the row that had the

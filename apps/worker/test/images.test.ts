@@ -384,6 +384,15 @@ it("lets go of the image of a post 30 days after it was sent everywhere, and kee
     (await browser.fetch(mediaFilePath(workspaceId, sent.id, "original")))
       .status,
   ).toBe(404);
+
+  // A device that was offline all the while used the image again and
+  // published that, which the server hears of only now. The text does not
+  // go out without its image.
+  const again = await writeDraft(later, workspaceId, "Once more");
+  await attach(later, again.partIds[0] ?? "", sent.id);
+  const [targetId = ""] = await publishTo(later, again.postId, channel);
+  expect(await ended(later, again.postId)).toMatchObject({ status: "error" });
+  expect(targetOf(later, targetId)?.error).toContain("is no longer kept");
 });
 
 it("keeps the bytes of an image that a device puts into a draft while the alarm goes through the images", async () => {

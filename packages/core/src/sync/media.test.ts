@@ -327,20 +327,24 @@ it("lets the server remove an image that is in no part, and not one that is in a
   expect(workspace.rows("media").map((row) => row.id)).toEqual([mediaId]);
 });
 
-it("marks images that the server has let go of, and puts none of them into a part afterwards", () => {
+it("marks images that the server has let go of, and leaves none out of a part that a device put it into without knowing", () => {
   const workspace = withDraft();
   workspace.mutate("media.expire", { ids: [mediaId, id(99)] }, 5000, "server");
   expect(workspace.rows("media")[0]?.originalGoneAt).toBe(5000);
   // A second time changes nothing: the time is when it went.
   workspace.mutate("media.expire", { ids: [mediaId] }, 6000, "server");
   expect(workspace.rows("media")[0]?.originalGoneAt).toBe(5000);
+  // Refused, the text would go out alone where the device published it.
+  const attach = { id: id(20), partId, mediaId, alt: "" };
+  workspace.mutate("media.attach", attach);
+  expect(workspace.rows("part_media")).toMatchObject([attach]);
+  // One that is deleted altogether cannot be shown as missing either.
   expect(
     rejectionOf(() =>
       workspace.mutate("media.attach", {
-        id: id(20),
-        partId,
-        mediaId,
-        alt: "",
+        ...attach,
+        id: id(21),
+        mediaId: id(99),
       }),
     ),
   ).toBe("not_found");

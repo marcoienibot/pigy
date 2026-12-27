@@ -1,6 +1,6 @@
 # pigy sync protocol
 
-How a client keeps a copy of a workspace and changes it. Protocol version 2, schema version 14.
+How a client keeps a copy of a workspace and changes it. Protocol version 2, schema version 15.
 
 This document is the contract between the server and any client: the browser store of the app, or anything else. It is meant to be enough to write a client from. The message schemas, the row schemas, the mutators, the limits and the versions are code in `packages/core/src/sync`, and a client should use them rather than copy them. The server is `apps/worker/src/workspace`. `apps/worker/test/sync-client.ts` is a small client written from this document, which the tests of the server use. The client of the app is `packages/core/src/sync/client`, and what it takes from a browser is in `apps/web/src/sync`.
 
@@ -38,7 +38,7 @@ Every message is one text frame with one JSON object, which has a `type`. A fiel
 **`hello`** is the first message on every socket, and is sent once.
 
 ```json
-{ "type": "hello", "protocolVersion": 2, "schemaVersion": 14, "clientId": "0192…", "cursor": 42, "lastMutationId": 7 }
+{ "type": "hello", "protocolVersion": 2, "schemaVersion": 15, "clientId": "0192…", "cursor": 42, "lastMutationId": 7 }
 ```
 
 `cursor` is the `to` of the last patch that the client has applied, or `null` if it has applied no patch. `lastMutationId` is the `lastMutationId` of the last patch that the client has applied, or 0 if it has applied no patch. It says that the client knows what became of its mutations up to that one, and the server forgets what it kept to tell the client: see section 4.
@@ -95,7 +95,7 @@ Steps 1 to 4 belong in one transaction of the local store: the rows, the cursor,
 **`error`** says what the client did wrong. The server then closes the socket with the code 4400.
 
 ```json
-{ "type": "error", "code": "version_mismatch", "message": "…", "protocolVersion": 2, "schemaVersion": 14 }
+{ "type": "error", "code": "version_mismatch", "message": "…", "protocolVersion": 2, "schemaVersion": 15 }
 ```
 
 `protocolVersion` and `schemaVersion` are what the server speaks. The codes:
@@ -151,7 +151,7 @@ The mutators, their arguments and what they refuse are in `packages/core/src/syn
 | `notification.read` | `notifications`: 1 to 100 of `{ id, createdAt }` | Marks notifications of the inbox as read. Each is named as the device saw it, with its `createdAt`. One that is gone, read already, or has another `createdAt` by now is left as it is |
 | `notification.dismiss` | `id`, `createdAt` | Takes a notification out of the inbox, named as the device saw it. Does nothing if it is gone or has another `createdAt` by now |
 | `media.create` | `id`, `kind`, `name`, `type`, `size`, `width`, `height`, and `animated` for an image, or `duration`, `frameRate`, `videoCodec` and `audioCodec` for a video | Makes the row of an image or a video that the client is about to upload, as `uploading`, with what the client read in the file. `kind` is `image`, which a client from before videos leaves out, or `video`. An image is one of `image/jpeg`, `image/png`, `image/webp` and `image/gif`, 20 MiB at most. A video is `video/mp4` or `video/quicktime`, 512 MiB at most, with how long it plays in milliseconds, its frames a second or null, how its picture is coded, one of `h264`, `hevc`, `av1` and `vp9`, and how its sound is coded, or null for a video without sound. Both have 64 million pixels at most. Rejected with `already_exists` if the ID is taken, with `too_many_uploads` if the workspace has 40 uploads in progress, including images reserved by the public API. "Images" below |
-| `media.attach` | `id`, `partId`, `mediaId`, `alt` | Puts an image or a video into a part of a draft, after the images that the part has, with its description. Rejected with `not_found` if the part or the file is gone, or the server has let go of it, with `not_a_draft` if the post is past being a draft, with `already_exists` if the ID is taken, with `too_many_media` if the part has four images, if it has a video, and for a video if it has anything |
+| `media.attach` | `id`, `partId`, `mediaId`, `alt` | Puts an image or a video into a part of a draft, after the images that the part has, with its description. A file whose bytes the server has let go of is put there too, so that a post that is published after it, both without a connection, is not sent without its image: its delivery fails, and says that the image is no longer kept. Rejected with `not_found` if the part or the row of the file is gone, with `not_a_draft` if the post is past being a draft, with `already_exists` if the ID is taken, with `too_many_media` if the part has four images, if it has a video, and for a video if it has anything |
 | `media.setAlt` | `id`, `alt` | Replaces the description of an image or video in a part, 5000 characters at most. Rejected with `not_found` if the file is no longer in the part, with `not_a_draft` if its post is past being a draft |
 | `media.detach` | `id` | Takes an image or video out of a part. Does nothing if it is not in it. Rejected with `not_a_draft` if its post is past being a draft |
 | `media.move` | `id`, `afterId` | Moves an image within its part, to after the image `afterId`, or to the beginning for null. Does nothing if that image is not in the part. Rejected with `not_found` if the image is no longer in the part, with `not_a_draft` if its post is past being a draft |

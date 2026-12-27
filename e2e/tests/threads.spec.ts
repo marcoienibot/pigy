@@ -1,6 +1,7 @@
 import {
   backToList,
   channelChoice,
+  channelRows,
   connectionOf,
   connectSimulated,
   connectSimulatedBluesky,
@@ -24,7 +25,7 @@ import {
   wholeCounterOf,
   writeDraft,
 } from "../app.ts";
-import { expect, type Page, test } from "../fixtures.ts";
+import { expect, type Page, signIn, test } from "../fixtures.ts";
 import { file, png } from "../images.ts";
 
 // The editor of a thread: the parts of a draft, how long each is for the
@@ -488,6 +489,117 @@ test("a thread that is deleted comes back with all its parts in their order, and
   await backToList(page, isMobile);
   await expect(draftRow(page, "First")).toHaveCount(1);
   await expect(draftRow(page, "First")).toContainText("3 parts");
+});
+
+test("a post that has gone out is used again as a new draft without a connection, with its parts, its image and the text of an account, and what cannot come along is said", async ({
+  page,
+  ownEmail,
+  isMobile,
+}) => {
+  // Two accounts, an image and two deliveries, before what this is about.
+  test.setTimeout(120_000);
+  const connection = await connectionOf(page);
+  await signIn(page, ownEmail);
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await connectSimulatedBluesky(page, graceOnBluesky);
+  await openScreen(page, "Drafts");
+  await writeThread(page, "The harbour", "The way back");
+  await page
+    .getByLabel("Image or video files for part 2")
+    .setInputFiles([file("boats.png", png(320, 240))]);
+  const images = page.getByRole("list", { name: "Images of part 2" });
+  await expect(images.getByRole("listitem")).toHaveCount(1);
+  // The server reads the file, which takes its time on a busy machine.
+  await expect(images.getByRole("status")).toHaveCount(0, { timeout: 30_000 });
+  await images.getByRole("textbox").fill("Boats at dusk");
+  await channelChoice(page, grace).click();
+  await channelChoice(page, graceOnBluesky).click();
+  await draftEditor(page)
+    .getByRole("button", { name: `Customize for ${graceOnBluesky}` })
+    .click();
+  await page
+    .getByRole("textbox", { name: `Part 1 for ${graceOnBluesky}` })
+    .fill("Hello, sky");
+  await publishPanel(page).getByRole("button", { name: "Publish now" }).click();
+  await expect(editor(page)).toHaveCount(0);
+  await openScreen(page, "Sent");
+  const post = sentPost(page, "The harbour");
+  await expect(deliveryTo(post, grace)).toContainText("Sent");
+  await expect(deliveryTo(post, graceOnBluesky)).toContainText("Sent");
+
+  await connection.cut();
+  await expectSync(page, /Offline/);
+  await post.getByRole("button", { name: "Use as new draft" }).click();
+  // In the editor, with the keyboard in the text.
+  await expect(partField(page, 1)).toBeFocused();
+  const isCopy = async () => {
+    await expect(partField(page, 1)).toHaveValue("The harbour");
+    await expect(partField(page, 2)).toHaveValue("The way back");
+    await expect(images.getByRole("textbox")).toHaveValue("Boats at dusk");
+    for (const handle of [grace, graceOnBluesky]) {
+      await expect(channelChoice(page, handle)).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    }
+    const texts = draftEditor(page).getByRole("group", {
+      name: "Text to edit",
+    });
+    await texts.getByRole("button", { name: graceOnBluesky }).click();
+    const forBluesky = (number: number) =>
+      page.getByRole("textbox", {
+        name: `Part ${number} for ${graceOnBluesky}`,
+      });
+    await expect(forBluesky(1)).toHaveValue("Hello, sky");
+    await expect(forBluesky(2)).toHaveValue("The way back");
+    await texts.getByRole("button", { name: "Post text" }).click();
+  };
+  await isCopy();
+  // Read again once the server has it: before, the screen shows what the
+  // device asked for, refused or not.
+  await connection.restore();
+  await expectSync(page, "Synced");
+  await isCopy();
+  await expect(notice(page, "was not")).toHaveCount(0);
+  // Everything came along, so nothing is said.
+  const incomplete = notice(page, "Not everything could be copied");
+  await expect(incomplete).toHaveCount(0);
+
+  // The copy is a post of its own: the old one stays as it went out.
+  await partField(page, 1).fill("The harbour, once more");
+  await expectSync(page, "Synced");
+  await backToList(page, isMobile);
+  await openScreen(page, "Sent");
+  await expect(post).toHaveCount(1);
+  await expect(post).not.toContainText("once more");
+  await expect(deliveryTo(post, grace)).toContainText("Sent");
+
+  // An account that is gone by then is left out, with its text.
+  await openScreen(page, "Channels");
+  await page
+    .getByRole("button", { name: `Disconnect ${graceOnBluesky}` })
+    .click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Disconnect" })
+    .click();
+  await expect(channelRows(page)).toHaveCount(1);
+  await openScreen(page, "Sent");
+  await post.getByRole("button", { name: "Use as new draft" }).click();
+  await expect(incomplete).toContainText(
+    "An account that is no longer connected was left out, with the text that was written for it.",
+  );
+  await expect(partField(page, 1)).toBeFocused();
+  await expect(partField(page, 1)).toHaveValue("The harbour");
+  await expect(channelChoice(page, grace)).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expectSync(page, "Synced");
+  await expect(notice(page, "was not")).toHaveCount(0);
+  await backToList(page, isMobile);
+  await expect(draftRow(page, "The harbour")).toHaveCount(2);
 });
 
 test("a draft with nothing of its own and a text for an account is no empty draft: New draft makes another, and the list calls it by that text", async ({
