@@ -20,6 +20,7 @@ import {
   targetStatuses,
   videoCodecs,
 } from "@pigy/core";
+import { isNotNull, sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
   index,
@@ -71,6 +72,16 @@ export const posts = sqliteTable(
     ),
     // For the pages of all posts that the API lists, the newest first.
     index("post_created_at_idx").on(table.createdAt, table.id),
+    // The alarm asks for the first due post and the first put aside.
+    // Every mutation also looks for due posts in this order.
+    index("post_due_at_idx")
+      .on(table.status, table.dueAt, table.id)
+      .where(
+        sql`(${table.dueAt} is not null and ${table.heldAt} is null and ${table.trashedAt} is null)`,
+      ),
+    index("post_trashed_at_idx")
+      .on(table.status, table.trashedAt)
+      .where(isNotNull(table.trashedAt)),
   ],
 );
 
@@ -393,6 +404,13 @@ export const media = sqliteTable(
   (table) => [
     // The mutator that makes a row counts the ones that are on their way.
     index("media_status_idx").on(table.status),
+    // The alarm needs only the first of each, among all the files kept.
+    index("media_unattached_since_idx")
+      .on(table.unattachedSince)
+      .where(isNotNull(table.unattachedSince)),
+    index("media_upload_abort_at_idx")
+      .on(table.uploadAbortAt)
+      .where(isNotNull(table.uploadAbortAt)),
   ],
 );
 

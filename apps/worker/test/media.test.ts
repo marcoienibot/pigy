@@ -1,7 +1,9 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   mediaFilePath,
   mediaUploadPath,
+  originalLifetimeMs,
   unattachedMs,
   uploadChunkBytes,
   uploadLifetimeMs,
@@ -44,7 +46,7 @@ import {
   upload,
 } from "./media.ts";
 import { follow, patience, writeDraft } from "./publishing.ts";
-import { newId, SyncClient, workspaceIds } from "./sync-client.ts";
+import { newId, objectOf, SyncClient, workspaceIds } from "./sync-client.ts";
 
 /** A signed-in admin with a client of their live workspace. */
 async function ready() {
@@ -466,6 +468,100 @@ test("an upload that is not finished within a week is given up", async () => {
     409,
   );
   expect(await kept(workspaceId)).toEqual([]);
+});
+
+test("an edit looks up the next alarm without reading every scheduled post and file", async () => {
+  const { workspaceId, test: app } = await ready();
+  const now = app.clock.time.getTime();
+  await runInDurableObject(objectOf(workspaceId), (_, state) => {
+    const { sql } = state.storage;
+    const store = new WorkspaceStore(state.storage);
+    // One file on its way out and a hundred that are scheduled for later.
+    const file = newId();
+    const target = newId();
+    for (let i = 0; i <= 100; i++) {
+      const post = newId();
+      const part = newId();
+      const image = i === 0 ? file : newId();
+      sql.exec(
+        "insert into post (id, status, created_at, updated_at, due_at) values (?, ?, ?, ?, ?)",
+        post,
+        i ? "scheduled" : "sending",
+        now,
+        now,
+        i ? now + originalLifetimeMs + i * 1000 : null,
+      );
+      sql.exec(
+        "insert into post_part (id, post_id, position, text) values (?, ?, 0, 'Hello')",
+        part,
+        post,
+      );
+      sql.exec(
+        "insert into media (id, kind, status, name, type, size, width, height, animated, created_at) values (?, 'image','ready','a.png','image/png',100,10,10,0,?)",
+        image,
+        now,
+      );
+      sql.exec(
+        "insert into part_media (id, part_id, media_id, position, alt) values (?, ?, ?, 0, '')",
+        newId(),
+        part,
+        image,
+      );
+      if (i === 0)
+        sql.exec(
+          "insert into post_target (id, post_id, channel_id, status, attempt) values (?, ?, ?, 'sending', 1)",
+          target,
+          post,
+          newId(),
+        );
+    }
+    const partId = newId();
+    store.mutate(
+      { name: "post.create", args: { id: newId(), partId, text: "" } },
+      now,
+    );
+    expect(store.nextMediaAt).toBeNull();
+    const edit = () => {
+      using calls = vi.spyOn(sql, "exec");
+      expect(
+        store.mutate(
+          { name: "part.setText", args: { id: partId, text: "A" } },
+          now + 1,
+        ),
+      ).toEqual({ ok: true });
+      expect(store.nextDueAt).toBe(now + originalLifetimeMs + 1000);
+      expect(store.nextPruneAt).toBeNull();
+      expect(store.nextMediaAt).toBeNull();
+      return calls.mock.results.reduce(
+        (sum, result) =>
+          sum + (result.type === "return" ? result.value.rowsRead : 0),
+        0,
+      );
+    };
+    const read = edit();
+    // Sending the post starts the thirty days. Reusing the file in a
+    // draft cancels that deadline. Detaching it brings the deadline back.
+    const expires = now + 2 + originalLifetimeMs;
+    expect(
+      store.endDelivery({ id: target, attempt: 1, status: "sent" }, now + 2),
+    ).toEqual({ ok: true });
+    expect(store.nextMediaAt).toBe(expires);
+    const id = newId();
+    store.mutate(
+      { name: "media.attach", args: { id, mediaId: file, partId, alt: "" } },
+      now + 3,
+    );
+    expect(store.nextMediaAt).toBeNull();
+    store.mutate({ name: "media.detach", args: { id } }, now + 4);
+    expect(store.nextMediaAt).toBe(expires);
+    expect(store.claimMedia("outlived", file, expires)).toEqual({
+      done: "expired",
+    });
+    expect(store.nextMediaAt).toBeNull();
+    // A scan of even one of the tables costs more than this.
+    expect(read).toBeGreaterThan(0);
+    expect(read).toBeLessThan(80);
+  });
 });
 
 test("an image that is in no part is deleted after a day, and one that is in a part stays", async () => {

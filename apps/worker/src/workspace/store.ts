@@ -1871,12 +1871,36 @@ export class WorkspaceStore {
     const unattached = this.db
       .select({ at: min(media.unattachedSince) })
       .from(media)
-      .where(or(isNull(media.uploadId), eq(media.status, "uploading")))
+      .where(
+        and(
+          isNotNull(media.unattachedSince),
+          or(isNull(media.uploadId), eq(media.status, "uploading")),
+        ),
+      )
       .get();
     const abort = this.db
       .select({ at: min(media.uploadAbortAt) })
       .from(media)
+      .where(isNotNull(media.uploadAbortAt))
       .get();
+    if (this.expiryAt === undefined) this.expiryAt = this.nextExpiryAt();
+    const times = [
+      ...(uploading?.at == null ? [] : [uploading.at + uploadLifetimeMs]),
+      ...(unattached?.at == null ? [] : [unattached.at + unattachedMs]),
+      ...(abort?.at == null ? [] : [abort.at]),
+      ...(this.expiryAt === null ? [] : [this.expiryAt]),
+    ];
+    return times.length > 0 ? Math.min(...times) : null;
+  }
+
+  /**
+   * Only this deadline takes a look at every attachment. Keep the
+   * absolute time (null for none) until a mutation can change it, in
+   * `run`. A new object starts without an answer.
+   */
+  private expiryAt: number | null | undefined;
+
+  private nextExpiryAt(): number | null {
     // Of the images whose posts have all gone everywhere, the one whose
     // last post went first.
     const sent = this.db
@@ -1891,13 +1915,7 @@ export class WorkspaceStore {
       .orderBy(sql`last`)
       .limit(1)
       .get();
-    const times = [
-      ...(uploading?.at == null ? [] : [uploading.at + uploadLifetimeMs]),
-      ...(unattached?.at == null ? [] : [unattached.at + unattachedMs]),
-      ...(abort?.at == null ? [] : [abort.at]),
-      ...(sent?.last == null ? [] : [sent.last + originalLifetimeMs]),
-    ];
-    return times.length > 0 ? Math.min(...times) : null;
+    return sent?.last == null ? null : sent.last + originalLifetimeMs;
   }
 
   /**
@@ -2829,14 +2847,13 @@ export class WorkspaceStore {
         return error.refusal;
       }
       this.queuePushes(tx, time);
-      // What is in a part has changed, or an image is new or gone.
-      if (
-        [...tx.changed.values()].some(
-          ({ table }) => table === "part_media" || table === "media",
-        )
-      ) {
-        this.noteAttachments(time);
-      }
+      const wrote = new Set([...tx.changed.values()].map(({ table }) => table));
+      const filesChanged = wrote.has("media") || wrote.has("part_media");
+      // What nextExpiryAt goes by: the files, what they are attached to,
+      // and whether a post is sent, which follows from its targets. A
+      // part never moves between posts.
+      if (filesChanged || wrote.has("post_target")) this.expiryAt = undefined;
+      if (filesChanged) this.noteAttachments(time);
       recorded =
         this.recordPublishing(tx, time, mutation, from, requester) || recorded;
       if (tx.changed.size > 0) {
