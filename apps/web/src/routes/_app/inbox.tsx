@@ -1,6 +1,14 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { CalendarClock, CircleAlert, Clock, Unplug, X } from "lucide-react";
+import {
+  CalendarClock,
+  CheckCheck,
+  CircleAlert,
+  Clock,
+  Unplug,
+  X,
+} from "lucide-react";
 import { useRef } from "react";
+import { HeaderAction } from "@/components/header-action";
 import { EmptyState, Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { type InboxItem, inboxWords, readAll, selectInbox } from "@/lib/inbox";
@@ -43,9 +51,9 @@ function Inbox() {
       heading={heading}
       actions={
         anyUnread && (
-          <Button
-            variant="outline"
-            size="sm"
+          <HeaderAction
+            icon={CheckCheck}
+            label="Mark all read"
             // All of them, in as many mutations as that takes.
             onClick={() =>
               together(() => {
@@ -54,9 +62,7 @@ function Inbox() {
                 }
               })
             }
-          >
-            Mark all read
-          </Button>
+          />
         )
       }
     >

@@ -32,6 +32,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { useFileDrop, usePreventFileNavigation } from "@/components/file-drop";
+import { HeaderAction } from "@/components/header-action";
 import { MarkLayer } from "@/components/marked-text";
 import { NetworkMark } from "@/components/network-mark";
 import { EmptyState, Page } from "@/components/page";
@@ -459,17 +460,14 @@ function Drafts() {
       // The editor is over all of the screen then: see below.
       covered={!wide && Boolean(openId)}
       actions={
-        <Button
+        <HeaderAction
           ref={newButton}
           data-new-draft=""
-          variant="outline"
-          size="sm"
+          icon={Plus}
+          label="New draft"
+          shortcut="C"
           onClick={() => newDraft()}
-        >
-          <Plus aria-hidden="true" />
-          New draft
-          <Kbd className="hidden md:inline-flex">C</Kbd>
-        </Button>
+        />
       }
     >
       <div

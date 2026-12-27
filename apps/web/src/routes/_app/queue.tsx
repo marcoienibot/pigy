@@ -1,8 +1,8 @@
 import { createFileRoute, Link, Outlet } from "@tanstack/react-router";
 import { Pause, Play } from "lucide-react";
+import { HeaderAction } from "@/components/header-action";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
 import { useShortcuts } from "@/lib/keyboard";
 import { selectSchedule, zoneNote } from "@/lib/queue";
 import { cn } from "@/lib/utils";
@@ -45,11 +45,12 @@ function Queue() {
     <Page
       title="Queue"
       actions={
-        <Button variant="outline" size="sm" onClick={toggle}>
-          {paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
-          {paused ? "Resume queue" : "Pause queue"}
-          <Kbd className="hidden md:inline-flex">P</Kbd>
-        </Button>
+        <HeaderAction
+          icon={paused ? Play : Pause}
+          label={paused ? "Resume queue" : "Pause queue"}
+          shortcut="P"
+          onClick={toggle}
+        />
       }
     >
       <div className="mx-auto max-w-3xl">

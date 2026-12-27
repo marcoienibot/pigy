@@ -1,4 +1,4 @@
-import { openScreen } from "../app.ts";
+import { openScreen, overflowOf } from "../app.ts";
 import { expect, test } from "../fixtures.ts";
 
 test("settings show the health reported by the Worker", async ({
@@ -61,6 +61,35 @@ test("navigation is a sidebar on desktop and a bottom bar on phones", async ({
       document.documentElement.clientWidth,
   );
   expect(overflow).toBe(0);
+});
+
+test("on a phone the title of a screen can be read next to its action, which is an icon with a name and a tooltip", async ({
+  signedInPage: page,
+  isMobile,
+}) => {
+  test.skip(!isMobile, "On a desktop there is room for the label");
+  const title = page.getByRole("heading", { level: 1 });
+  for (const [screen, label] of [
+    ["Drafts", "New draft"],
+    ["Queue", "Pause queue"],
+    ["Channels", "Connect account"],
+  ] as const) {
+    await openScreen(page, screen);
+    const action = page.getByRole("button", { name: label });
+    await expect(action).toBeVisible();
+    // The narrowest is that of an old phone, or of a page that is zoomed.
+    for (const width of [390, 360, 320]) {
+      await page.setViewportSize({ width, height: 740 });
+      const cut = await title.evaluate((h1) => h1.scrollWidth - h1.clientWidth);
+      expect(cut, `${screen} at ${width} px`).toBe(0);
+      expect(await overflowOf(page), `${screen} at ${width} px`).toBe(0);
+    }
+    // The label is for a screen reader there, and in the tooltip, which
+    // the keyboard brings up too.
+    await page.keyboard.press("Tab");
+    await action.focus();
+    await expect(page.locator("[data-slot=tooltip-content]")).toHaveText(label);
+  }
 });
 
 test("deep links and unknown paths get the app, unknown API paths do not", async ({

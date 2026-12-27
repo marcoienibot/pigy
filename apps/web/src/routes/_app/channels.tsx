@@ -19,6 +19,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { Avatar } from "@/components/avatar";
+import { HeaderAction } from "@/components/header-action";
 import { NetworkMark } from "@/components/network-mark";
 import { EmptyState, Page } from "@/components/page";
 import {
@@ -217,16 +218,13 @@ function Channels() {
       title="Channels"
       heading={heading}
       actions={
-        <Button
+        <HeaderAction
           ref={connectButton}
-          variant="outline"
-          size="sm"
+          icon={Plus}
+          label="Connect account"
           disabled={offline}
           onClick={() => open({ add: true })}
-        >
-          <Plus aria-hidden="true" />
-          Connect account
-        </Button>
+        />
       }
     >
       <div className="mx-auto flex max-w-xl flex-col gap-3">

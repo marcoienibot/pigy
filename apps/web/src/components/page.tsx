@@ -9,8 +9,9 @@ import { cn } from "@/lib/utils";
 
 /**
  * Header and body shared by every screen of the app. `actions` go to the
- * right of the title. The body scrolls and has a margin, unless the screen
- * asks to `fill` it and lays it out itself.
+ * right of the title, each a `HeaderAction`, which is an icon on a phone.
+ * The body scrolls and has a margin, unless the screen asks to `fill` it
+ * and lays it out itself.
  *
  * A screen that asks for the `heading` can send the keyboard to it: the
  * title can take the focus then, from code and not with Tab. That is where
