@@ -1272,6 +1272,12 @@ export class WorkspaceStore {
           and(
             eq(postTargets.channelId, target.channelId),
             ne(postTargets.id, targetId),
+            // A retry can already be queued. Look for what to forget
+            // whatever the status, leaving drafts and other empty rows alone.
+            or(
+              isNotNull(postTargets.progress),
+              eq(postTargets.mayHaveSent, true),
+            ),
             notExists(
               this.db
                 .select({ id: targetPartResults.id })

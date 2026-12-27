@@ -5,7 +5,7 @@ import {
   runInDurableObject,
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import type { Fetch } from "@pigy/core";
+import type { Fetch, PostStatus, TargetStatus } from "@pigy/core";
 import { feed } from "@pigy/simulators/world";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { lostTrackMessage } from "../src/publish/delivery.ts";
@@ -83,6 +83,65 @@ function beforePost(nth: number) {
   let count = 0;
   return gate((request) => request === postStatus && ++count >= nth);
 }
+
+it("writes only the other deliveries that have something to forget before sending", async () => {
+  const { workspace, channel } = await ready();
+  await runInDurableObject(objectOf(workspace), (_, state) => {
+    const { sql } = state.storage;
+    const store = new WorkspaceStore(state.storage);
+    const target = (
+      postStatus: PostStatus,
+      status: TargetStatus,
+      progress: string | null,
+      mayHaveSent: boolean,
+    ) => {
+      const post = newId();
+      const id = newId();
+      sql.exec(
+        "insert into post (id, status, created_at, updated_at) values (?, ?, 1, 1)",
+        post,
+        postStatus,
+      );
+      sql.exec(
+        "insert into post_target (id, post_id, channel_id, status, attempt, progress, may_have_sent) values (?, ?, ?, ?, ?, ?, ?)",
+        id,
+        post,
+        channel,
+        status,
+        status === "pending" ? 0 : 1,
+        progress,
+        Number(mayHaveSent),
+      );
+      return id;
+    };
+    const sending = target("sending", "sending", "{}", true);
+    // A retry can already be in the queue. A delivery whose network
+    // recorded no progress can still have sent a post.
+    target("sending", "queued", "{}", false);
+    target("error", "uncertain", null, true);
+    target("draft", "pending", null, false);
+    target("error", "error", null, false);
+    const send = () => {
+      using calls = vi.spyOn(sql, "exec");
+      expect(store.aboutToSend({ targetId: sending, attempt: 1 })).toBe(true);
+      return calls.mock.results.reduce(
+        (sum, result) =>
+          sum + (result.type === "return" ? result.value.rowsWritten : 0),
+        0,
+      );
+    };
+    expect(send()).toBe(2);
+    expect(
+      sql
+        .exec(
+          "select id from post_target where progress is not null or may_have_sent",
+        )
+        .toArray(),
+    ).toEqual([{ id: sending }]);
+    // The workflow can repeat the step after losing its answer.
+    expect(send()).toBe(0);
+  });
+});
 
 it("goes on after the parts that are published when a delivery is tried again", async () => {
   let asked = 0;
