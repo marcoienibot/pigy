@@ -709,7 +709,11 @@ function media(
     poll_attachment: post.poll
       ? { option_a: "Yes", option_b: "No" }
       : undefined,
-    has_replies: state.posts.all().some((other) => other.replyToId === post.id),
+    // Looked up only when it is asked for: it takes reading every post, and
+    // a list has a hundred posts to say it of.
+    get has_replies() {
+      return state.posts.all().some((other) => other.replyToId === post.id);
+    },
     is_reply: isReply,
     is_reply_owned_by_me: isReply ? post.accountId === user.id : undefined,
     replied_to: isReply ? { id: post.replyToId } : undefined,
