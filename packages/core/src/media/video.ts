@@ -1348,7 +1348,7 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
   const audioCodec = sound ? audioFormats[sound.format] : null;
   if (audioCodec === undefined) {
     throw unsupported(
-      `its sound is coded in a way that pigy does not know, "${printable(sound?.format ?? "")}"`,
+      `its sound is coded in a way that pigy does not know, "${printable(sound?.format ?? "")}". pigy takes AAC, MP3, Opus, AC-3, E-AC-3, ALAC, FLAC and PCM. Export the video with AAC sound, which every network takes`,
     );
   }
   for (const track of [video, audio]) {

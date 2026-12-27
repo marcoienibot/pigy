@@ -485,6 +485,14 @@ describe("videos", () => {
     ).toEqual({
       refused: expect.stringMatching(/^is a video that pigy does not take: /),
     });
+    // Sound that it does not know, with what to do about it.
+    expect(
+      await readFile(file(videoFile({ audioFormat: "samr" }), "old.mp4")),
+    ).toEqual({
+      refused: expect.stringMatching(
+        /^is a video that pigy does not take: its sound .*"samr"\. .* Export the video with AAC sound, which every network takes$/,
+      ),
+    });
   });
 
   it("distinguishes a large movie header from a large file", async () => {

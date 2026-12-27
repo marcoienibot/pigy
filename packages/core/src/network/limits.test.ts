@@ -718,6 +718,21 @@ describe("validateContent with a video", () => {
     ]);
   });
 
+  it("says of sound that a network does not take what it takes, and what every network does", () => {
+    const refused = (limits: Limits, audioCodec: "aac" | "ac3" | "mp3") =>
+      said(limits, with_({ audioCodec })).map(({ message }) => message);
+    expect(refused(threads, "mp3")).toEqual([
+      "The video of the post has sound in MP3, and Threads takes AAC. Export the video with AAC sound, which every network takes.",
+    ]);
+    expect(refused(bluesky, "ac3")).toEqual([
+      "The video of the post has sound in AC-3, and Bluesky takes AAC, MP3 and Opus. Export the video with AAC sound, which every network takes.",
+    ]);
+    // What the words promise.
+    for (const { audioCodecs } of Object.values(defaultVideoLimits)) {
+      expect(audioCodecs).toContain("aac");
+    }
+  });
+
   it("takes a frame rate that rounds to the limit, as phones record a little unevenly", () => {
     const refused = (limits: Limits, frameRate: number) =>
       said(limits, with_({ frameRate })).map(({ message }) => message);

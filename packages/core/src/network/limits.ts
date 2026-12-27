@@ -490,9 +490,13 @@ export function videoRefusals(
     video.audioCodec !== null &&
     !limits.audioCodecs.includes(video.audioCodec)
   ) {
+    // "A, B and C": "en" by itself has a comma before the "and".
+    const names = new Intl.ListFormat("en-GB").format(
+      limits.audioCodecs.map((codec) => codecNames[codec]),
+    );
     refusals.push({
       rule: "codec",
-      message: `has sound in ${codecNames[video.audioCodec]}, which ${network} does not take`,
+      message: `has sound in ${codecNames[video.audioCodec]}, and ${network} takes ${names}. Export the video with AAC sound, which every network takes`,
     });
   }
   if (limits.maxAspectRatio !== null) {

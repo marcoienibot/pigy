@@ -17,7 +17,9 @@ import {
   videoFile,
 } from "./test-images.ts";
 import {
+  audioCodecs,
   cleanVideo,
+  codecNames,
   formatDuration,
   maxMovieBytes,
   maxVideoBytes,
@@ -700,9 +702,15 @@ describe("what is not taken", () => {
   });
 
   test("sound coded in a way that pigy does not know", async () => {
-    expect((await refusal(videoFile({ audioFormat: "samr" }))).code).toBe(
-      "unsupported",
+    const error = await refusal(videoFile({ audioFormat: "samr" }));
+    expect(error.code).toBe("unsupported");
+    expect(error.message).toBe(
+      'pigy does not take this video: its sound is coded in a way that pigy does not know, "samr". pigy takes AAC, MP3, Opus, AC-3, E-AC-3, ALAC, FLAC and PCM. Export the video with AAC sound, which every network takes.',
     );
+    // The words name every codec that pigy knows.
+    for (const codec of audioCodecs) {
+      expect(error.message).toContain(codecNames[codec]);
+    }
   });
 
   test("mp4a sound of an object type that pigy does not know", async () => {
