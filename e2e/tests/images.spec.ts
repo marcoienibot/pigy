@@ -728,6 +728,90 @@ test("of two tabs, the one that attached an image uploads it, and the other take
   expect(sentBySecond.at(-1)).toBe("POST /complete");
 });
 
+test("an image that is removed can be brought back, with its description and in its place, while there is room for it", async ({
+  ownPage: page,
+}) => {
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("A harbour");
+  await choose(
+    page,
+    ["a", "b", "c", "d"].map((name) => file(`${name}.png`, png(64, 48))),
+  );
+  // Nothing waits for the uploads: an image can go and come back while
+  // its own is under way.
+  await expect(images(page).getByRole("listitem")).toHaveCount(4);
+  for (const [index, alt] of ["One", "Two", "Three", "Four"].entries()) {
+    await description(image(page, index + 1)).fill(alt);
+  }
+  const removed = page
+    .getByRole("listitem")
+    .filter({ hasText: "Image removed" });
+  const undo = removed.getByRole("button", { name: "Undo" });
+
+  await image(page, 2)
+    .getByRole("button", { name: /^Remove/ })
+    .click();
+  expect(await descriptions(page)).toEqual(["One", "Three", "Four"]);
+  // The keyboard is on the image in its place, and not on the page, where
+  // the next letter is a shortcut.
+  await expect(
+    image(page, 2).getByRole("button", { name: /^Remove/ }),
+  ).toBeFocused();
+  // Enter that is held goes on pressing a button, and must not take out
+  // one image after another.
+  await page.keyboard.down("Enter");
+  await expect(images(page).getByRole("listitem")).toHaveCount(2);
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  expect(await descriptions(page)).toEqual(["One", "Four"]);
+
+  // The notices are a stack, the newest first.
+  await removed.first().hover();
+  await expect(undo).toHaveCount(2);
+  await undo.last().click();
+  await expect.poll(() => descriptions(page)).toEqual(["One", "Two", "Four"]);
+  await expect(editor(page)).toBeFocused();
+  // The place that the other one had is taken by a new image.
+  await choose(page, [file("e.png", png(64, 48))]);
+  await expect(images(page).getByRole("listitem")).toHaveCount(4);
+  // The notice that was pressed stays on the page while it fades.
+  await expect(undo).toHaveCount(1);
+  await undo.click();
+  await expect(
+    page.getByRole("listitem").filter({
+      hasText: "The image was not brought back",
+    }),
+  ).toContainText("A part has 4 images at most.");
+  await expect(editor(page)).toBeFocused();
+
+  // And the server has taken all of it.
+  await uploaded(page, 4);
+  await expectSync(page, "Synced");
+  expect(await descriptions(page)).toEqual(["One", "Two", "Four", ""]);
+
+  // The last one leaves the keyboard on the button that adds one.
+  for (let left = 4; left > 0; left -= 1) {
+    await image(page, left)
+      .getByRole("button", { name: /^Remove/ })
+      .click();
+    await expect(images(page).getByRole("listitem")).toHaveCount(left - 1);
+  }
+  await expect(
+    page.getByRole("button", { name: "Add images or a video" }),
+  ).toBeFocused();
+
+  // With the only draft gone there is no text and no row to go to.
+  await page.getByRole("button", { name: "Delete draft" }).click();
+  // The newest notice, which lies over the others until they spread.
+  await page.getByRole("listitem").filter({ hasText: "Draft deleted" }).hover();
+  await undo.first().click();
+  await expect(
+    page.getByRole("listitem").filter({ hasText: "that it was in is gone" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "New draft" })).toBeFocused();
+});
+
 test("an image that is dropped on a part of a thread goes into that part, and an Undo brings a removed part back with it", async ({
   ownPage: page,
   isMobile,

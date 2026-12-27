@@ -272,10 +272,36 @@ export function useNewDraft() {
 }
 
 /**
+ * Why a text that was written for the account `channelId` cannot come
+ * back into the draft `postId`, for people, or null: what may have
+ * happened while a notice offered to undo that it was dropped.
+ */
+export function ownTextRefused(
+  tables: Tables,
+  postId: string,
+  channelId: string,
+): string | null {
+  const post = tables.post.get(postId);
+  if (!post) return "The draft was deleted.";
+  if (post.status !== "draft") return "The post is no longer a draft.";
+  const target = [...tables.post_target.values()].find(
+    (one) => one.postId === postId && one.channelId === channelId,
+  );
+  if (!target) return "The post no longer goes to this account.";
+  // The two texts must not be mixed: the newer one stays.
+  return [...tables.post_part.values()].some(
+    ({ targetId }) => targetId === target.id,
+  )
+    ? "The account has a text of its own again."
+    : null;
+}
+
+/**
  * Gives the account `channelId` of the draft `postId` the text `parts`
  * as its own, all of it, however long it is, with the images that each
  * part had, by its ID in `images`: for a text that is brought back, with
- * a draft that was deleted or an account that was left out.
+ * a draft that was deleted, an account that was left out or one that was
+ * given the post's text again.
  * `ownTextMutations` of `@pigy/core` has how, and why it is more than
  * one mutation for a long text. Returns the IDs of the parts of the text.
  */

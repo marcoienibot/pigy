@@ -48,8 +48,8 @@ export function dismissWorkspaceNotices(): void {
 
 /**
  * How long a notice that offers to take something back stays, in
- * milliseconds: a deleted draft, a removed part, an account that was left
- * out with its text. Longer than a notice that only says something: this
+ * milliseconds: a deleted draft, a removed part or image, a text that was
+ * written for an account. Longer than a notice that only says something: this
  * one has to be noticed, read and reached. Its time is its own, too: a
  * notice that comes later does not give an earlier one more.
  */

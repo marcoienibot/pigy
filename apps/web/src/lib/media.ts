@@ -501,6 +501,58 @@ export function attachAgain(
   }
 }
 
+/** Whether pigy still has the file of `image`, to put it into a part. */
+export const isKept = ({ media }: PartImage) =>
+  media !== undefined && media.originalGoneAt === null;
+
+/**
+ * Puts `image`, which was taken out of the part `partId`, back into it:
+ * with its description, and after those of the images `before` it that
+ * the part still has. An image that is still uploading goes on with its
+ * upload, which belongs to the image and not to the part. It comes back
+ * under the ID that it was attached with, which is what tells it from
+ * another one of the part with the same file: a post that was made with
+ * the public API can have two.
+ *
+ * Returns why the image cannot come back, for people, or null. The part
+ * may have changed since, or the draft may have gone out, and the server
+ * would refuse the image then.
+ */
+export function putBack(
+  mutate: Mutate,
+  tables: Tables,
+  partId: string,
+  image: PartImage,
+  before: readonly PartImage[],
+): string | null {
+  const part = tables.post_part.get(partId);
+  if (!part) return "The part that it was in is gone.";
+  if (tables.post.get(part.postId)?.status !== "draft") {
+    return "The post is no longer a draft.";
+  }
+  const { id, alt } = image;
+  const media = image.media && tables.media.get(image.media.id);
+  if (!media || media.originalGoneAt !== null) {
+    return "pigy no longer has the file.";
+  }
+  const now = imagesOf(selectPartImages(tables), partId);
+  // Back already: a second click on a notice that is on its way out.
+  if (now.some(({ id }) => id === image.id)) return null;
+  if (now.some(isVideo) || (isVideo(image) && now.length > 0)) {
+    return "A video must be the only attachment of its part.";
+  }
+  if (now.length >= maxImagesPerPart) {
+    return `A part has ${maxImagesPerPart} images at most.`;
+  }
+  mutate("media.attach", { id, partId, mediaId: media.id, alt });
+  const after = now.findLast((one) => before.some(({ id }) => id === one.id));
+  // It is the last one now.
+  if (after !== now.at(-1)) {
+    mutate("media.move", { id, afterId: after?.id ?? null });
+  }
+  return null;
+}
+
 const uploadsOf = new Map<string, Uploads>();
 
 /** The uploads of this tab for the person `userId`. */

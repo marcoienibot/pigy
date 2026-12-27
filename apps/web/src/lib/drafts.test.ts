@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { restoreOwnText, selectDrafts, threadLabel } from "@/lib/drafts";
+import {
+  ownTextRefused,
+  restoreOwnText,
+  selectDrafts,
+  threadLabel,
+} from "@/lib/drafts";
 import { selectPartImages } from "@/lib/media";
 import {
   media,
@@ -232,6 +237,32 @@ describe("selectDrafts", () => {
     expect(of(after, typedIn.id)?.parts[0]).toBe(
       of(before, typedIn.id)?.parts[0],
     );
+  });
+});
+
+describe("ownTextRefused", () => {
+  it("lets a text come back into a draft that still goes to the account without one", () => {
+    const draft = post();
+    const to = target(draft.id, "channel-1");
+    const rows = { post: [draft], post_part: [part(draft.id)] };
+    const why = (more: Parameters<typeof tablesOf>[0]) =>
+      ownTextRefused(tablesOf({ ...rows, ...more }), draft.id, "channel-1");
+
+    expect(why({ post_target: [to] })).toBeNull();
+    expect(why({ post: [] })).toBe("The draft was deleted.");
+    expect(
+      why({ post: [{ ...draft, status: "scheduled" }], post_target: [to] }),
+    ).toBe("The post is no longer a draft.");
+    // It goes to another account only.
+    expect(why({ post_target: [target(draft.id, "channel-2")] })).toBe(
+      "The post no longer goes to this account.",
+    );
+    expect(
+      why({
+        post_target: [to],
+        post_part: [part(draft.id, { targetId: to.id })],
+      }),
+    ).toBe("The account has a text of its own again.");
   });
 });
 

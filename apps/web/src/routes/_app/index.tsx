@@ -41,6 +41,7 @@ import { type Channel, selectChannels, selectNoChannels } from "@/lib/channels";
 import {
   type Draft,
   focusWhenOpened,
+  ownTextRefused,
   type Part,
   restoreOwnText,
   selectDrafts,
@@ -70,7 +71,10 @@ import {
   attachAgain,
   contentImagesOf,
   imagesOf,
+  isKept,
+  isVideo,
   type PartImage,
+  putBack,
   selectPartImages,
 } from "@/lib/media";
 import { accountOn, connectableNetworks, networkInfo } from "@/lib/networks";
@@ -449,6 +453,7 @@ function Drafts() {
       actions={
         <Button
           ref={newButton}
+          data-new-draft=""
           className={!wide && openId ? "hidden" : undefined}
           variant="outline"
           size="sm"
@@ -750,6 +755,8 @@ type PartActions = {
   addAfter(part: Part): void;
   /** Removes `part`, and takes the keyboard to a part next to it. */
   remove(part: Part): void;
+  /** Takes `image`, or the video, out of `part`. */
+  removeImage(part: Part, image: PartImage): void;
   /** Moves `part` one place up or down in its text. */
   move(part: Part, step: 1 | -1): void;
   /**
@@ -781,6 +788,22 @@ let openEditor:
 let revealOnOpen:
   | { draftId: string; channelId: string | null; partId: string }
   | undefined;
+
+/**
+ * Takes the keyboard to what the screen shows, from the Undo of a notice
+ * that has nothing left to bring back: into the text that is open, or to
+ * the button for a new draft. Not to a row of the list, where Backspace
+ * would delete a draft that has nothing to do with it. It would be left on
+ * the page otherwise, where the next letter is a shortcut.
+ */
+function focusWhatIsShown() {
+  const field = document.querySelector<HTMLTextAreaElement>(
+    "textarea[data-part]",
+  );
+  takeFocus(field ?? document.querySelector<HTMLElement>("[data-new-draft]"));
+  // At the end of the text, to go on writing.
+  field?.setSelectionRange(field.value.length, field.value.length);
+}
 
 /**
  * The editor of a draft: its text, part after part, each saved as it is
@@ -984,6 +1007,25 @@ function Editor({
       : undefined;
   };
 
+  /**
+   * Takes the keyboard to the part `partId` of the text of `channelId`,
+   * or of the post's for null, from the Undo of a notice. The notice
+   * leaves the page with the press, and the keyboard would be left on the
+   * page, where the next letter is a shortcut. It can be pressed when
+   * the editor shows another text of the draft, or when this editor is
+   * gone, because another draft was opened or none: the part is shown
+   * first, by the editor that is on the page, or by the one that opens
+   * its draft.
+   */
+  const returnTo = (channelId: string | null, partId: string) => {
+    if (openEditor?.draftId === draft.id) {
+      openEditor.reveal(channelId, partId);
+      return;
+    }
+    revealOnOpen = { draftId: draft.id, channelId, partId };
+    void navigate({ to: "/", search: { draft: draft.id }, replace: true });
+  };
+
   const actions: PartActions = {
     register: () => {},
     setText: (part, text) => mutate("part.setText", { id: part.id, text }),
@@ -1030,22 +1072,42 @@ function Editor({
               text: part.text,
             });
             attachAgain(mutate, id, images);
-            // The notice leaves the page with the press: the keyboard
-            // goes to the part that is back, and not to the page, where
-            // its keys open and delete drafts. The notice can be
-            // pressed when the editor shows another text of the draft,
-            // or when this editor is gone, because another draft was
-            // opened or none: the part is shown first, by the editor
-            // that is on the page, or by the one that opens its draft.
-            if (openEditor?.draftId === draft.id) {
-              openEditor.reveal(channelId, id);
-            } else {
-              revealOnOpen = { draftId: draft.id, channelId, partId: id };
-              void navigate({
-                to: "/",
-                search: { draft: draft.id },
-                replace: true,
+            returnTo(channelId, id);
+          },
+        },
+      });
+    },
+    removeImage: (part, image) => {
+      const images = imagesOf(partImages, part.id);
+      const before = images.slice(0, images.indexOf(image));
+      mutate("media.detach", { id: image.id });
+      // Nothing to bring back of a file that pigy no longer has.
+      if (!isKept(image)) return;
+      const channelId = shown;
+      const kind = isVideo(image) ? "video" : "image";
+      toast(isVideo(image) ? "Video removed" : "Image removed", {
+        duration: undoMs,
+        action: {
+          label: "Undo",
+          onClick: () => {
+            const refused = putBack(
+              mutate,
+              tablesNow(),
+              part.id,
+              image,
+              before,
+            );
+            if (refused) {
+              toast(`The ${kind} was not brought back`, {
+                description: refused,
               });
+            }
+            // To the part also when it had no room for the image, to see
+            // why, unless it is gone or can no longer be edited.
+            if (textOf(part)?.some(({ id }) => id === part.id)) {
+              returnTo(channelId, part.id);
+            } else {
+              focusWhatIsShown();
             }
           },
         },
@@ -1090,6 +1152,7 @@ function Editor({
       setText: (...args) => latest.current.setText(...args),
       addAfter: (...args) => latest.current.addAfter(...args),
       remove: (...args) => latest.current.remove(...args),
+      removeImage: (...args) => latest.current.removeImage(...args),
       move: (...args) => latest.current.move(...args),
       go: (...args) => latest.current.go(...args),
       leave: () => latest.current.leave(),
@@ -1123,8 +1186,53 @@ function Editor({
   };
 
   const followPost = (channel: Channel) => {
+    // The text that was written for the account goes, with its images,
+    // which are read before: `partImages` has them as they are now.
+    const written = own.get(channel.id);
     mutate("target.followPost", { postId: draft.id, channelId: channel.id });
     show(null);
+    if (!written) return;
+    let pressed = false;
+    toast(`${channel.handle} gets the post's text again`, {
+      duration: undoMs,
+      action: {
+        label: "Undo",
+        onClick: () => {
+          // The notice can be pressed again while it fades, and the text
+          // that is back would be in the way of itself.
+          if (pressed) return;
+          pressed = true;
+          const tables = tablesNow();
+          const refused = ownTextRefused(tables, draft.id, channel.id);
+          if (!refused) {
+            const [first] = restoreOwnText(
+              mutate,
+              draft.id,
+              channel.id,
+              written,
+              partImages,
+            );
+            if (first) returnTo(channel.id, first);
+            return;
+          }
+          toast(`The text for ${channel.handle} was not brought back`, {
+            description: refused,
+          });
+          // To the text that the account has now, or else the post's, if
+          // the draft is still one.
+          const now = selectDrafts(tables).find(({ id }) => id === draft.id);
+          if (!now) {
+            focusWhatIsShown();
+            return;
+          }
+          const its = ownTextsOf(selectOwnTexts(tables), draft.id).get(
+            channel.id,
+          );
+          const [first] = its ?? now.parts;
+          if (first) returnTo(its ? channel.id : null, first.id);
+        },
+      },
+    });
   };
 
   const customized = composer.choices.filter((choice) => choice.own);
@@ -1639,6 +1747,7 @@ const PartField = memo(function PartField({
         hasLink={marks.some(({ kind }) => kind === "link")}
         parts={count}
         joinedCard={joinedCard}
+        onRemove={(image) => actions.removeImage(part, image)}
       />
       <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 px-4 pb-2 text-xs text-muted-foreground md:px-6">
         {!alone && (

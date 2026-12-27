@@ -9,13 +9,16 @@ import { useRouteContext } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight, Film, ImagePlus, X } from "lucide-react";
 import {
   type ChangeEvent,
+  type KeyboardEvent,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { takeFocus } from "@/lib/keyboard";
 import {
   acceptedTypes,
   attachFiles,
@@ -203,12 +206,22 @@ function useStatus(image: PartImage, uploads: Uploads): string | null {
     : "Waiting to upload";
 }
 
+/**
+ * Keeps a button from being pressed again while Enter is held: for the
+ * buttons that the keyboard goes to when an image is removed, which would
+ * go on with the next one.
+ */
+function oncePerPress(event: KeyboardEvent): void {
+  if (event.repeat && event.key === "Enter") event.preventDefault();
+}
+
 function Tile({
   image,
   index,
   count,
   label,
   onMove,
+  onRemove,
 }: {
   image: PartImage;
   index: number;
@@ -217,6 +230,7 @@ function Tile({
   label: string;
   /** Moves the image by one place: earlier for -1, later for 1. */
   onMove: (step: -1 | 1) => void;
+  onRemove: () => void;
 }) {
   const uploads = useUploads();
   const mutate = useMutate();
@@ -307,7 +321,9 @@ function Tile({
             variant="ghost"
             size="icon-sm"
             aria-label={`Remove ${name}`}
-            onClick={() => mutate("media.detach", { id: image.id })}
+            data-remove=""
+            onKeyDown={oncePerPress}
+            onClick={onRemove}
           >
             <X aria-hidden="true" />
           </Button>
@@ -336,6 +352,7 @@ export function PartImagesField({
   hasLink,
   parts,
   joinedCard,
+  onRemove,
 }: {
   partId: string;
   images: readonly PartImage[];
@@ -351,10 +368,14 @@ export function PartImagesField({
    * a link of the text, in whichever part it is.
    */
   joinedCard: boolean;
+  /** Takes `image` out of the part. */
+  onRemove: (image: PartImage) => void;
 }) {
   const mutate = useMutate();
   const attach = useAttach();
   const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const add = useRef<HTMLButtonElement>(null);
   const notes = imageNotes(images, limits, hasLink, { parts, joinedCard });
   const video = images.some(isVideo);
   const full = partIsFull(images);
@@ -377,10 +398,39 @@ export function PartImagesField({
     });
   };
 
+  // The button that removes an image leaves the page with it, and the
+  // keyboard would be left on the page, where the next letter is a shortcut:
+  // it goes to the image that takes the place, or to the button that adds
+  // one. Not into a text, where a phone would open its keyboard over the
+  // notice that offers the Undo.
+  const removed = useRef<{ id: string; next: string | undefined }>(null);
+  const remove = (image: PartImage) => {
+    const index = images.indexOf(image);
+    const next = images[index + 1] ?? images[index - 1];
+    removed.current = { id: image.id, next: next?.id };
+    onRemove(image);
+  };
+  // Once the image is gone: the button that adds one is disabled until
+  // then, in a part that is full.
+  useLayoutEffect(() => {
+    if (!removed.current) return;
+    const { id, next } = removed.current;
+    if (images.some((image) => image.id === id)) return;
+    removed.current = null;
+    takeFocus(
+      next
+        ? list.current?.querySelector<HTMLElement>(
+            `[data-image="${next}"] [data-remove]`,
+          )
+        : add.current,
+    );
+  }, [images]);
+
   return (
     <div className="@container flex flex-col gap-2 px-4 pb-1 md:px-6">
       {images.length > 0 && (
         <ul
+          ref={list}
           aria-label={video ? `Video of ${label}` : `Images of ${label}`}
           className="grid grid-cols-1 gap-2 @min-[36rem]:grid-cols-2"
         >
@@ -392,6 +442,7 @@ export function PartImagesField({
               count={images.length}
               label={label}
               onMove={(step) => move(index, step)}
+              onRemove={() => remove(image)}
             />
           ))}
         </ul>
@@ -417,9 +468,11 @@ export function PartImagesField({
           onChange={choose}
         />
         <Button
+          ref={add}
           variant="ghost"
           size="sm"
           disabled={full}
+          onKeyDown={oncePerPress}
           onClick={() => input.current?.click()}
         >
           <ImagePlus aria-hidden="true" />

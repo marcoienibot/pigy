@@ -25,6 +25,7 @@ import {
   fetchedUrl,
   imageNotes,
   imagesOf,
+  putBack,
   readFile,
   selectPartImages,
   selectUploading,
@@ -449,6 +450,148 @@ describe("attaching files", () => {
     expect(refusals).toEqual([
       "c.png was not added: a part has 4 images at most.",
     ]);
+  });
+});
+
+describe("putBack", () => {
+  const draft = post();
+  const text = part(draft.id);
+  const files = [media(), media(), media({ status: "uploading" }), media()];
+  const attached = files.map((file, position) =>
+    partMedia(text.id, file.id, { position, alt: `Image ${position}` }),
+  );
+  const tablesWith = (
+    part_media: ReturnType<typeof partMedia>[],
+    { status = "draft" as const, more = [] as ReturnType<typeof media>[] } = {},
+  ) =>
+    tablesOf({
+      post: [{ ...draft, status }],
+      post_part: [text],
+      media: [...files, ...more],
+      part_media,
+    });
+  const images = imagesOf(selectPartImages(tablesWith(attached)), text.id);
+  const [first, second, third] = images;
+  if (!first || !second || !third) throw new Error("The part has four images");
+
+  /** Puts `image` back into a part that has `left`, and says what was asked. */
+  const undo = (
+    image: typeof first,
+    before: readonly (typeof first)[],
+    tables: ReturnType<typeof tablesOf>,
+  ) => {
+    const made: { name: string; args: Record<string, unknown> }[] = [];
+    const refused = putBack(
+      (name, args) =>
+        made.push({ name, args: args as Record<string, unknown> }),
+      tables,
+      text.id,
+      image,
+      before,
+    );
+    return { refused, made };
+  };
+
+  it("puts an image back with its description and in its place, also while it uploads", () => {
+    const left = attached.filter((_, index) => index !== 2);
+    const { refused, made } = undo(third, [first, second], tablesWith(left));
+    expect(refused).toBeNull();
+    expect(made).toEqual([
+      {
+        name: "media.attach",
+        args: {
+          id: third.id,
+          partId: text.id,
+          mediaId: files[2]?.id,
+          alt: "Image 2",
+        },
+      },
+      {
+        name: "media.move",
+        args: { id: third.id, afterId: second.id },
+      },
+    ]);
+  });
+
+  it("goes by the images that are left of those before it", () => {
+    // The first is in another place since, and the second is gone.
+    const [one, , , last] = attached;
+    if (!one || !last) throw new Error("The part has four images");
+    const again = { ...one, position: 5 };
+    expect(
+      undo(
+        third,
+        [first, second],
+        tablesWith([again, { ...last, position: 6 }]),
+      ).made[1]?.args,
+    ).toMatchObject({ afterId: again.id });
+    // None of them is left: to the beginning.
+    expect(
+      undo(third, [first, second], tablesWith([last])).made[1]?.args,
+    ).toMatchObject({ afterId: null });
+    // Nothing comes after it: it is where it belongs.
+    expect(undo(third, [first, second], tablesWith([])).made).toHaveLength(1);
+  });
+
+  it("tells two images of the part with the same file apart", () => {
+    // As the public API can attach them: A, B and A again.
+    const [a, b, , same] = attached;
+    if (!a || !b || !same) throw new Error("The part has four images");
+    const twin = { ...same, mediaId: a.mediaId };
+    const twice = imagesOf(selectPartImages(tablesWith([a, b, twin])), text.id);
+    const [, middle, copy] = twice;
+    if (!middle || !copy) throw new Error("The part has three images");
+    // The one that is left does not count as the one that went.
+    expect(undo(copy, twice.slice(0, 2), tablesWith([a, b])).made).toEqual([
+      {
+        name: "media.attach",
+        args: expect.objectContaining({ id: twin.id, mediaId: a.mediaId }),
+      },
+    ]);
+    // Nor as the one that it followed.
+    expect(
+      undo(middle, twice.slice(0, 1), tablesWith([a, twin])).made[1]?.args,
+    ).toEqual({ id: b.id, afterId: a.id });
+  });
+
+  it("asks for nothing that the server would refuse, and says why", () => {
+    const clip = media({ kind: "video" });
+    const refusals = {
+      gone: tablesOf({ post: [draft] }),
+      sent: tablesWith([], { status: "sending" as never }),
+      full: tablesWith(
+        [1, 2, 3, 4].map((position) =>
+          partMedia(text.id, media().id, { position }),
+        ),
+      ),
+      video: tablesWith([partMedia(text.id, clip.id)], { more: [clip] }),
+      noFile: tablesOf({ post: [draft], post_part: [text] }),
+    };
+    expect(
+      Object.fromEntries(
+        Object.entries(refusals).map(([name, tables]) => [
+          name,
+          undo(third, [], tables),
+        ]),
+      ),
+    ).toEqual({
+      gone: { made: [], refused: "The part that it was in is gone." },
+      sent: { made: [], refused: "The post is no longer a draft." },
+      full: { made: [], refused: "A part has 4 images at most." },
+      video: {
+        made: [],
+        refused: "A video must be the only attachment of its part.",
+      },
+      noFile: { made: [], refused: "pigy no longer has the file." },
+    });
+    // A video does not go next to images either.
+    const video = { id: "removed", alt: "", media: clip };
+    expect(
+      undo(video, [], tablesWith(attached.slice(0, 1), { more: [clip] })),
+    ).toEqual({
+      made: [],
+      refused: "A video must be the only attachment of its part.",
+    });
   });
 });
 

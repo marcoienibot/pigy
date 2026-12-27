@@ -25,6 +25,7 @@ import {
   writeDraft,
 } from "../app.ts";
 import { expect, type Page, test } from "../fixtures.ts";
+import { file, png } from "../images.ts";
 
 // The editor of a thread: the parts of a draft, how long each is for the
 // accounts that get it, and the text that one account gets in place of the
@@ -629,6 +630,79 @@ test("the Undo of an account that was left out puts nothing into the text that t
   await expectSync(page, "Synced");
   expect(await partTexts(page)).toEqual(["New one", "Two"]);
   await expect(notice(page, "was not")).toHaveCount(0);
+});
+
+test("the text of an account that was given the post's text again can be brought back, and not into a post that has gone out", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  await writeDraft(page, isMobile, "A neighbour");
+  await writeThread(page, "One", "Two");
+  await channelChoice(page, grace).click();
+  const customize = draftEditor(page).getByRole("button", {
+    name: `Customize for ${grace}`,
+  });
+  const followPost = draftEditor(page).getByRole("button", {
+    name: "Use the post's text",
+  });
+  const forGrace = (number: number) =>
+    page.getByRole("textbox", { name: `Part ${number} for ${grace}` });
+  await customize.click();
+  await forGrace(2).fill("Two, for Grace");
+  await draftEditor(page)
+    .getByLabel("Image or video files for part 2")
+    .setInputFiles([file("boats.png", png(64, 48))]);
+  await draftEditor(page)
+    .getByRole("textbox", { name: "Description of image 1 of part 2" })
+    .fill("Boats");
+
+  await followPost.click();
+  expect(await partTexts(page)).toEqual(["One", "Two"]);
+  const follows = notice(page, `${grace} gets the post's text again`);
+  // The second press of a double click finds the text back already, which
+  // is no reason to say that it was not brought back. Pressed from within
+  // the page: the notice fades, and a mouse may come too late for it.
+  await follows
+    .getByRole("button", { name: "Undo" })
+    .evaluate((button: HTMLElement) => {
+      button.click();
+      button.click();
+    });
+
+  await expect(forGrace(1)).toBeFocused();
+  // Asked once, while such a notice would still be there: an expectation
+  // that waits would pass when it has gone by itself.
+  await expect(follows).toHaveCount(0);
+  expect(await notice(page, "was not brought back").count()).toBe(0);
+  // The description of the image is a text field of the editor too.
+  const all = ["One", "Two, for Grace", "Boats"];
+  expect(await partTexts(page)).toEqual(all);
+  await expectSync(page, "Synced");
+  expect(await partTexts(page)).toEqual(all);
+
+  // Published before the notice is answered: nothing is changed in a post
+  // that is on its way, and the person is told.
+  await followPost.click();
+  await expect(partField(page, 1)).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(draftRows(page)).toHaveCount(1);
+  await notice(page, "Publishing to").hover();
+  await follows.getByRole("button", { name: "Undo" }).click();
+  await expect(
+    notice(page, `The text for ${grace} was not brought back`),
+  ).toContainText("The post is no longer a draft.");
+  // The draft is gone, and the keyboard is not on another one, which the
+  // next Backspace would delete.
+  await expect(page.getByRole("button", { name: "New draft" })).toBeFocused();
+  // The server has answered by then, had it been asked. The notice of a
+  // refusal is the one with a button that closes it.
+  await expectSync(page, "Synced");
+  await expect(
+    page.locator("[data-sonner-toast] [data-close-button]"),
+  ).toHaveCount(0);
 });
 
 test("a part that is brought back is shown before it gets the keyboard, also when another text or another draft was opened since", async ({
