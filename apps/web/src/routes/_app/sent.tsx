@@ -50,6 +50,7 @@ import {
   type StatusWords,
   selectSent,
   serverHas,
+  takesLong,
   targetExplanation,
   targetStatusWords,
 } from "@/lib/sent";
@@ -340,7 +341,7 @@ const linkStyle =
   "inline-flex items-center gap-1 font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:underline";
 
 /** What the status of a delivery means, where its word does not say it. */
-function Explanation({ target }: { target: SentTarget }) {
+function Explanation({ target, now }: { target: SentTarget; now: number }) {
   const { connection, outdated } = useSyncState();
   const confirmed = useConfirmed((tables) => serverHas(target, tables));
   // A window that is too old for the server waits for a reload, as its
@@ -349,6 +350,11 @@ function Explanation({ target }: { target: SentTarget }) {
   const words = targetExplanation(
     target,
     confirmed ? null : offline ? "offline" : "sending",
+    // Said only while this device hears how the delivery goes on: it may
+    // have arrived long since. The time counts also without a connection.
+    target.status === "sending" &&
+      takesLong(target, now) &&
+      connection === "online",
   );
   return words && <p className="text-xs text-muted-foreground">{words}</p>;
 }
@@ -410,7 +416,7 @@ function TargetRow({
           </p>
         )}
         {/* Most of a long list is sent, and has nothing to follow. */}
-        {status !== "sent" && <Explanation target={target} />}
+        {status !== "sent" && <Explanation target={target} now={now} />}
         {status === "uncertain" && channel && (
           <p className="text-xs">
             <AccountLink channel={channel} sandbox={sandbox} />

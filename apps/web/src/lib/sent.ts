@@ -37,6 +37,8 @@ export type SentTarget = {
   status: TargetStatus;
   /** Why it failed, for the person. Null unless it did. */
   error: string | null;
+  /** How often the delivery was begun: a retry is an attempt of its own. */
+  attempt: number;
   /** When the last part was published, if every part is. */
   sentAt: number | null;
   /**
@@ -258,6 +260,7 @@ export function selectSent(tables: Tables, locale?: string): SentPost[] {
           id: target.id,
           status: target.status,
           error: target.error,
+          attempt: target.attempt,
           sentAt: target.sentAt,
           channel,
           ownText: got.some((part) => part.targetId === target.id)
@@ -339,6 +342,33 @@ export function serverHas(target: SentTarget, confirmed: Tables): boolean {
   return confirmed.post_target.get(target.id)?.status === target.status;
 }
 
+/** For how long a delivery is sending before that is said to be long. */
+const longSendingMs = 2 * 60_000;
+
+/**
+ * When this window first showed each attempt at a delivery as sending, by
+ * the clock of the device. Kept here so that it outlasts the screen.
+ */
+const seenSending = new Map<string, number>();
+
+/**
+ * Whether the attempt at `target`, which is sending, takes long at `now`:
+ * since this window first asked this about it. Not since the delivery was
+ * asked for, because it may have waited its turn behind others since then,
+ * and because the server says that by a clock that the one of the device can
+ * be ahead of or behind.
+ */
+export function takesLong(
+  { id, attempt }: Pick<SentTarget, "id" | "attempt">,
+  now: number,
+  clock: () => number = Date.now,
+): boolean {
+  const key = `${id}/${attempt}`;
+  const seenAt = seenSending.get(key) ?? clock();
+  seenSending.set(key, seenAt);
+  return now - seenAt > longSendingMs;
+}
+
 /**
  * What a status of a delivery means, said under the target where the
  * status alone does not say it: PLAN.md section 5.
@@ -351,8 +381,14 @@ export function serverHas(target: SentTarget, confirmed: Tables): boolean {
 export function targetExplanation(
   target: SentTarget,
   unconfirmed: Unconfirmed = null,
+  /** Whether it takes long, for one that is sending: `takesLong`. */
+  long = false,
 ): string | null {
   switch (target.status) {
+    case "sending":
+      return long
+        ? "Takes longer than usual. pigy keeps trying by itself: there is nothing that you have to do."
+        : null;
     case "queued":
       // Not in a line behind other posts before the server has it.
       if (unconfirmed === "sending") return null;

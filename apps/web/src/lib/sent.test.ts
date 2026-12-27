@@ -16,9 +16,11 @@ import {
   postStatusWords,
   postTimeWord,
   publishedPosts,
+  type SentTarget,
   selectSent,
   serverHas,
   statsOf,
+  takesLong,
   targetExplanation,
 } from "@/lib/sent";
 
@@ -410,6 +412,90 @@ describe("a delivery that waits", () => {
     expect(has({ ...row, status: "error" })).toBe(false);
     // The post itself has not left the device.
     expect(has()).toBe(false);
+  });
+});
+
+describe("a delivery that is sending", () => {
+  const minute = 60_000;
+
+  it("says that it takes longer than usual once it does, and nothing before", () => {
+    const published = post({ status: "sending" });
+    const [item] = selectSent(
+      tablesOf({
+        post: [published],
+        post_part: [part(published.id)],
+        channel: [ada],
+        post_target: [
+          target(published.id, ada.id, { status: "sending", queuedAt: 1 }),
+        ],
+      }),
+    );
+    const sending = item?.targets[0];
+    if (!sending) throw new Error("The post has a delivery");
+
+    expect(targetExplanation(sending, null, false)).toBeNull();
+    expect(targetExplanation(sending, null, true)).toContain(
+      "Takes longer than usual",
+    );
+  });
+
+  /** A delivery that was asked for at `queuedAt`, as the screen has it. */
+  const sendingSince = (queuedAt: number) => {
+    const published = post({ status: "sending" });
+    const row = target(published.id, ada.id, {
+      status: "sending",
+      queuedAt,
+      attempt: 1,
+    });
+    const select = (fields: Partial<typeof row>) => {
+      const [item] = selectSent(
+        tablesOf({
+          post: [published],
+          post_part: [part(published.id)],
+          channel: [ada],
+          post_target: [{ ...row, ...fields }],
+        }),
+      );
+      const shown = item?.targets[0];
+      if (!shown) throw new Error("The post has a delivery");
+      return shown;
+    };
+    return select;
+  };
+  /** Asks at `now`, when the clock of the device says the same. */
+  const longAt = (shown: SentTarget, now: number) =>
+    takesLong(shown, now, () => now);
+
+  it("takes long after two minutes in which this window has shown it as sending", () => {
+    // Asked for ten minutes ago: it has waited its turn behind another.
+    const seen = 100 * minute;
+    const shown = sendingSince(seen - 10 * minute)({});
+
+    expect(longAt(shown, seen)).toBe(false);
+    expect(longAt(shown, seen + 2 * minute)).toBe(false);
+    expect(longAt(shown, seen + 2 * minute + 1)).toBe(true);
+  });
+
+  it("goes by what the window has seen, whether the clock of the device is ahead or behind", () => {
+    const asked = 100 * minute;
+    for (const off of [60 * minute, -60 * minute]) {
+      const shown = sendingSince(asked)({});
+      expect(longAt(shown, asked + off)).toBe(false);
+      expect(longAt(shown, asked + off + minute)).toBe(false);
+      expect(longAt(shown, asked + off + 3 * minute)).toBe(true);
+    }
+  });
+
+  it("counts anew for a retry that this window sees as sending right after the first attempt", () => {
+    // Without a connection meanwhile, it hears neither of the failure nor
+    // of the wait before the retry.
+    const seen = 100 * minute;
+    const select = sendingSince(seen);
+    expect(longAt(select({ attempt: 1 }), seen)).toBe(false);
+
+    const later = seen + 30 * minute;
+    expect(longAt(select({ attempt: 2 }), later)).toBe(false);
+    expect(longAt(select({ attempt: 2 }), later + 3 * minute)).toBe(true);
   });
 });
 
