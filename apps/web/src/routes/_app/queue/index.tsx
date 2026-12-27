@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { Avatar } from "@/components/avatar";
 import { EmptyState } from "@/components/page";
 import { ScheduleDialog } from "@/components/schedule-dialog";
+import { ShowMore } from "@/components/show-more";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -28,6 +29,7 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 import { focusWhenOpened, useNewDraft } from "@/lib/drafts";
 import { useShortcuts } from "@/lib/keyboard";
+import { useLongList } from "@/lib/long-list";
 import { networkInfo } from "@/lib/networks";
 import { undoMs } from "@/lib/notices";
 import {
@@ -84,6 +86,7 @@ function QueueList() {
   const list = useRef<HTMLUListElement>(null);
   /** The post that is given another time, while the dialog asks for it. */
   const [rescheduling, setRescheduling] = useState<QueueItem | null>(null);
+  const long = useLongList(items, wanted);
   // Where each post of the queue can move, worked out once for the list.
   const moves = useMemo(() => movesIn(items), [items]);
 
@@ -113,15 +116,21 @@ function QueueList() {
     if (id === wanted) setHandled(true);
   };
 
-  const rows = () => [
-    ...(list.current?.querySelectorAll<HTMLElement>("[data-post]") ?? []),
-  ];
+  const rowOf = (id: string) =>
+    list.current?.querySelector<HTMLElement>(`[data-post="${id}"]`);
+  const focusRow = (id: string) => rowOf(id)?.focus();
   /** The post whose row has the keyboard, if one has. */
   const focused = (event: KeyboardEvent) => {
     const row = (event.target as HTMLElement).closest<HTMLElement>(
       "[data-post]",
     );
     return items.find((item) => item.id === row?.dataset.post);
+  };
+
+  const keepRow = ({ target }: { target: EventTarget }) => {
+    const id = (target as HTMLElement).closest<HTMLElement>("[data-post]")
+      ?.dataset.post;
+    if (id) long.keep(id);
   };
 
   const edit = (item: QueueItem) => {
@@ -217,23 +226,20 @@ function QueueList() {
 
   useShortcuts((event) => {
     const key = event.key.toLowerCase();
+    const item = focused(event);
     if (key === "j" || key === "k") {
-      const all = rows();
-      const row = (event.target as HTMLElement).closest<HTMLElement>(
-        "[data-post]",
-      );
-      const index = row ? all.indexOf(row) : -1;
+      const index = item ? items.indexOf(item) : -1;
       const step = key === "j" ? 1 : -1;
       const next =
-        all[
-          index < 0 ? 0 : Math.min(all.length - 1, Math.max(0, index + step))
+        items[
+          index < 0 ? 0 : Math.min(items.length - 1, Math.max(0, index + step))
         ];
       if (!next) return;
       event.preventDefault();
-      next.focus();
+      long.reveal(next.id);
+      focusRow(next.id);
       return;
     }
-    const item = focused(event);
     if (!item) return;
     if (key === "e") {
       event.preventDefault();
@@ -301,15 +307,23 @@ function QueueList() {
           </Link>
         </div>
       )}
+      <ShowMore above list={long} what="scheduled posts" focus={focusRow} />
       <ul
         ref={list}
         aria-label="Scheduled posts"
         className="flex flex-col gap-3"
+        // The row that the person is at can move a long way, as when the
+        // queue is paused. A press counts as well: not every browser gives
+        // the keyboard to a button that is clicked.
+        onFocus={keepRow}
+        onClickCapture={keepRow}
       >
-        {items.map((item) => (
+        {long.shown.map((item, index) => (
           <QueueRow
             key={item.id}
             item={item}
+            place={long.start + index + 1}
+            total={items.length}
             schedule={schedule}
             now={now}
             moves={moves.get(item.id) ?? {}}
@@ -327,6 +341,7 @@ function QueueList() {
           />
         ))}
       </ul>
+      <ShowMore list={long} what="scheduled posts" focus={focusRow} />
       <p className="mt-4 hidden flex-wrap items-center gap-1 text-xs text-muted-foreground md:flex">
         <Kbd>J</Kbd>
         <Kbd>K</Kbd>
@@ -382,6 +397,8 @@ function timeWords(item: QueueItem, schedule: Schedule, now: number): string {
 
 function QueueRow({
   item,
+  place,
+  total,
   schedule,
   now,
   moves,
@@ -395,6 +412,9 @@ function QueueRow({
   onEnqueue,
 }: {
   item: QueueItem;
+  /** Its place in the list, of `total`: not every row is on the page. */
+  place: number;
+  total: number;
   schedule: Schedule;
   now: number;
   moves: Moves;
@@ -417,6 +437,8 @@ function QueueRow({
   return (
     <li
       data-post={item.id}
+      aria-posinset={place}
+      aria-setsize={total}
       tabIndex={-1}
       className={cn(
         "rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-ring",

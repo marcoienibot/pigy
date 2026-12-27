@@ -199,3 +199,74 @@ test("the keyboard goes on past the last post on the page, by the keys, after a 
   await page.keyboard.press("ArrowUp");
   await expect(number(132)).toBeFocused();
 });
+
+test("the keys of the Queue go past the last post on the page, and a post that is put off for long keeps the keyboard", async ({
+  page,
+  ownEmail,
+}) => {
+  const add = await serverSaysMore(page);
+  await signIn(page, ownEmail);
+  await openScreen(page, "Queue");
+  await add(range(100).flatMap((n) => postRows(n, "scheduled")));
+
+  const posts = page
+    .getByRole("list", { name: "Scheduled posts" })
+    .locator("> li");
+  await expect(posts).toHaveCount(step);
+  await expect(posts.first()).toHaveAttribute("aria-setsize", "100");
+  // In one go, so that the end of the list has no time to come near.
+  const text = await posts.last().evaluate((last: HTMLElement) => {
+    last.focus({ preventScroll: true });
+    const press = { key: "j", bubbles: true, cancelable: true };
+    last.dispatchEvent(new KeyboardEvent("keydown", press));
+    return document.activeElement?.textContent;
+  });
+  // Soonest first: the last one on the page was the 40th.
+  expect(text).toContain(`Post number ${step}.`);
+
+  // The first post goes to the end of the list, which is not on the page.
+  // From its menu, whose button gets the keyboard back.
+  const actions = (post: Locator) =>
+    post.getByRole("button", { name: /^Actions for/ });
+  await actions(posts.first()).click();
+  await page.getByRole("menuitem", { name: "Reschedule…" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Date and time").fill("2032-01-01T09:00");
+  await dialog.getByRole("button", { name: "Schedule", exact: true }).click();
+  await expect(posts.first()).toContainText("Post number 1.");
+  await expect(posts.last()).toContainText("Post number 0.");
+  await expect(actions(posts.last())).toBeFocused();
+});
+
+test("the address leads to a post far down the Queue, and a row that a pause of the queue moves far keeps the keyboard", async ({
+  page,
+  ownEmail,
+}) => {
+  const add = await serverSaysMore(page);
+  await signIn(page, ownEmail);
+  await openScreen(page, "Queue");
+  // The posts of the queue go out before those with a time of their own.
+  await add([
+    ...range(100).flatMap((n) => postRows(n, "queued")),
+    ...range(300, 100).flatMap((n) => postRows(n, "scheduled")),
+  ]);
+  const posts = page
+    .getByRole("list", { name: "Scheduled posts" })
+    .locator("> li");
+  const number = (n: number) => posts.filter({ hasText: `Post number ${n}.` });
+  await expect(posts.first()).toBeVisible();
+
+  await page.goto(`/queue?post=${rowId(0, 95)}`);
+  await expect(number(95)).toBeFocused();
+  await expect(number(95)).toBeInViewport();
+  await expect(number(95)).toHaveAttribute("aria-posinset", "96");
+
+  // Without a time while the queue is paused, its posts are the last. Not
+  // the row that the address named: the one that the person went to.
+  await number(60).focus();
+  await page.keyboard.press("p");
+  await expect(number(60)).toHaveAttribute("aria-posinset", "361");
+  await expect(number(60)).toBeFocused();
+  // Not with all of the 300 that are in between.
+  expect(await posts.count()).toBeLessThan(250);
+});
