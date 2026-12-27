@@ -9,14 +9,11 @@ import {
 import { useRouteContext } from "@tanstack/react-router";
 import { useState } from "react";
 import {
-  imagesOf,
   isVideo,
   type PartImage,
-  selectPartImages,
   thumbnailPath,
   usePicture,
 } from "@/lib/media";
-import { useSynced } from "@/sync/react";
 
 /**
  * Pictures in a row, for reading: the images of a post on the Sent
@@ -124,13 +121,11 @@ function Video({
 }
 
 /**
- * The images or the videos of the parts `partIds` of a post of the
- * workspace on screen.
+ * The images and the videos that are attached to a post of the workspace
+ * on screen.
  */
-export function PostImages({ partIds }: { partIds: readonly string[] }) {
+export function PostImages({ attached }: { attached: readonly PartImage[] }) {
   const { workspace } = useRouteContext({ from: "/_app" });
-  const all = useSynced(selectPartImages);
-  const attached = partIds.flatMap((partId) => imagesOf(all, partId));
   const videos = attached.filter(isVideo);
   const images = attached.filter((image) => !isVideo(image));
   if (attached.length === 0) return null;

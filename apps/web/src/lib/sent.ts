@@ -9,6 +9,7 @@ import {
   type TargetStatus,
 } from "@pigy/core";
 import { type Channel, selectChannels } from "@/lib/channels";
+import { imagesOf, type PartImage, selectPartImages } from "@/lib/media";
 import { networkInfo } from "@/lib/networks";
 
 /**
@@ -189,6 +190,8 @@ export type SentPost = {
    * account that no other text was written for.
    */
   parts: { id: string; text: string }[];
+  /** The images and the videos of these parts, in their order. */
+  images: readonly PartImage[];
   /**
    * What the post is called: the first part of its own text, or, where
    * that has nothing in it because every account got a text of its own,
@@ -222,6 +225,19 @@ export function publishedAt(
 }
 
 /**
+ * The posts that were made before, by the row of the post, each with what
+ * it was made of: as `made` of lib/drafts.ts. A post of which nothing has
+ * changed is handed out as the same object, for the list to render only
+ * the items that changed. The row of the post does not say all of it: the
+ * stats of a delivery change, and an account is disconnected, and leave it
+ * as it was.
+ */
+const made = new WeakMap<
+  Row<"post">,
+  { from: readonly unknown[]; sent: SentPost }
+>();
+
+/**
  * The posts of the Sent screen, the one published last first, with their
  * numbers written in `locale`, or in the language of the browser.
  */
@@ -248,13 +264,35 @@ export function selectSent(tables: Tables, locale?: string): SentPost[] {
   const order = new Map(
     selectChannels(tables).map((channel, index) => [channel.id, index]),
   );
+  const images = selectPartImages(tables);
 
   const posts: SentPost[] = [];
   for (const post of tables.post.values()) {
     if (!isSent(post.status)) continue;
     const all = parts.get(post.id) ?? [];
-    const ordered = ownParts(all);
     const ofPost = targets.get(post.id) ?? [];
+    // All that the post is made of. A row that has not changed is the
+    // same object in every view, and so is the list of images of a part.
+    const from: unknown[] = [locale];
+    for (const part of all) from.push(part, imagesOf(images, part.id));
+    for (const target of ofPost) {
+      from.push(
+        target,
+        // Which also says where the target stands among the others.
+        tables.channel.get(target.channelId),
+        tables.metric.get(target.id),
+        ...(results.get(target.id) ?? []),
+      );
+    }
+    const before = made.get(post);
+    if (
+      before?.from.length === from.length &&
+      before.from.every((one, index) => one === from[index])
+    ) {
+      posts.push(before.sent);
+      continue;
+    }
+    const ordered = ownParts(all);
     const sentTo = ofPost
       .map((target): SentTarget => {
         const channel = tables.channel.get(target.channelId) ?? null;
@@ -298,10 +336,11 @@ export function selectSent(tables: Tables, locale?: string): SentPost[] {
           (a.id < b.id ? -1 : 1),
       );
     const hasText = ({ text }: { text: string }) => text.trim() !== "";
-    posts.push({
+    const sent: SentPost = {
       id: post.id,
       status: post.status,
       parts: ordered.map(({ id, text }) => ({ id, text })),
+      images: ordered.flatMap(({ id }) => imagesOf(images, id)),
       title:
         (ordered[0] && hasText(ordered[0])
           ? ordered[0]
@@ -309,7 +348,9 @@ export function selectSent(tables: Tables, locale?: string): SentPost[] {
         )?.text ?? "",
       publishedAt: publishedAt(post, ofPost),
       targets: sentTo,
-    });
+    };
+    made.set(post, { from, sent });
+    posts.push(sent);
   }
   return posts.sort(
     (a, b) => b.publishedAt - a.publishedAt || (a.id < b.id ? 1 : -1),

@@ -10,7 +10,16 @@ import {
   Repeat2,
   Trash2,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  type ReactNode,
+  use,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Avatar } from "@/components/avatar";
 import { PostImages } from "@/components/image-strip";
 import { MarkedText } from "@/components/marked-text";
@@ -56,7 +65,13 @@ import {
 } from "@/lib/sent";
 import { timeAgo, useNow, whenAgo } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { useConfirmed, useMutate, useSynced, useSyncState } from "@/sync/react";
+import {
+  useConfirmed,
+  useMutate,
+  useSynced,
+  useSyncedNow,
+  useSyncState,
+} from "@/sync/react";
 
 type SentSearch = {
   /** The ID of a post to bring into view, such as one just published. */
@@ -68,6 +83,17 @@ export const Route = createFileRoute("/_app/sent")({
     typeof search.post === "string" ? { post: search.post } : {},
   component: Sent,
 });
+
+/**
+ * One clock for every time that the list shows, read by `Ago` and
+ * `Explanation` alone: its tick renders those and not the items around them.
+ */
+const Now = createContext(0);
+
+/** How long ago `time` was: `whenAgo` in a sentence, `timeAgo` by itself. */
+function Ago({ time, say }: { time: number; say: typeof timeAgo }) {
+  return say(time, use(Now));
+}
 
 /**
  * The posts that were published, newest first, each with where it went and
@@ -85,13 +111,18 @@ function Sent() {
   // one next to it, where the keyboard goes when it is gone.
   const [deleting, setDeleting] = useState<SentPost | null>(null);
   const next = useRef<string>(undefined);
-  const askToDelete = (post: SentPost) => {
-    const index = posts.indexOf(post);
-    next.current = (posts[index + 1] ?? posts[index - 1])?.id;
-    setDeleting(post);
-  };
+  const tablesNow = useSyncedNow();
+  // The same function on every render, which every item is handed.
+  const askToDelete = useCallback(
+    (post: SentPost) => {
+      const posts = selectSent(tablesNow());
+      const index = posts.indexOf(post);
+      next.current = (posts[index + 1] ?? posts[index - 1])?.id;
+      setDeleting(post);
+    },
+    [tablesNow],
+  );
   const list = useRef<HTMLOListElement>(null);
-  // One clock for every time that the list shows.
   const now = useNow();
 
   const itemOf = (id: string) =>
@@ -179,7 +210,7 @@ function Sent() {
             )}
           </EmptyState>
         ) : (
-          <>
+          <Now value={now}>
             <ol
               ref={list}
               aria-label="Sent posts"
@@ -190,9 +221,8 @@ function Sent() {
                   key={post.id}
                   post={post}
                   sandbox={sandbox}
-                  now={now}
                   wanted={post.id === wanted}
-                  onDelete={() => askToDelete(post)}
+                  onDelete={askToDelete}
                 />
               ))}
             </ol>
@@ -201,7 +231,7 @@ function Sent() {
               <Kbd>↑</Kbd>
               <Kbd>↓</Kbd> move through the posts ·<Kbd>⌫</Kbd> deletes one
             </p>
-          </>
+          </Now>
         )}
       </div>
       <DeleteDialog
@@ -237,19 +267,21 @@ function Status({ words }: { words: StatusWords }) {
   );
 }
 
-function SentItem({
+/**
+ * A post of the list. It renders again when `selectSent` hands out another
+ * object for it, which it does when something of the post has changed.
+ */
+const SentItem = memo(function SentItem({
   post,
   sandbox,
-  now,
   wanted,
   onDelete,
 }: {
   post: SentPost;
   sandbox: boolean;
-  now: number;
   /** The address names this post. */
   wanted: boolean;
-  onDelete: () => void;
+  onDelete: (post: SentPost) => void;
 }) {
   const textId = `${post.id}-text`;
   const words = postStatusWords(post);
@@ -296,7 +328,7 @@ function SentItem({
                     size="icon-sm"
                     aria-label="Delete post"
                     className="-mt-1 -mr-1.5"
-                    onClick={onDelete}
+                    onClick={() => onDelete(post)}
                   >
                     <Trash2 aria-hidden="true" />
                   </Button>
@@ -310,13 +342,13 @@ function SentItem({
           )}
         </header>
         <div className="px-3">
-          <PostImages partIds={post.parts.map(({ id }) => id)} />
+          <PostImages attached={post.images} />
         </div>
         <p className="flex flex-wrap items-center gap-x-2 px-3 pt-1 pb-2 text-xs text-muted-foreground">
           <Status words={words} />
           <span aria-hidden="true">·</span>
           <span>
-            {postTimeWord(post)} {whenAgo(post.publishedAt, now)}
+            {postTimeWord(post)} <Ago time={post.publishedAt} say={whenAgo} />
           </span>
           {post.parts.length > 1 && (
             <>
@@ -327,25 +359,21 @@ function SentItem({
         </p>
         <ul aria-label="Where it went" className="divide-y border-t">
           {post.targets.map((target) => (
-            <TargetRow
-              key={target.id}
-              target={target}
-              sandbox={sandbox}
-              now={now}
-            />
+            <TargetRow key={target.id} target={target} sandbox={sandbox} />
           ))}
         </ul>
       </article>
     </li>
   );
-}
+});
 
 /** Text that goes with a link, in the style of the links of this screen. */
 const linkStyle =
   "inline-flex items-center gap-1 font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:underline";
 
 /** What the status of a delivery means, where its word does not say it. */
-function Explanation({ target, now }: { target: SentTarget; now: number }) {
+function Explanation({ target }: { target: SentTarget }) {
+  const now = use(Now);
   const { connection, outdated } = useSyncState();
   const confirmed = useConfirmed((tables) => serverHas(target, tables));
   // A window that is too old for the server waits for a reload, as its
@@ -366,11 +394,9 @@ function Explanation({ target, now }: { target: SentTarget; now: number }) {
 function TargetRow({
   target,
   sandbox,
-  now,
 }: {
   target: SentTarget;
   sandbox: boolean;
-  now: number;
 }) {
   const mutate = useMutate();
   const { channel, status, error, published, reconnect } = target;
@@ -403,11 +429,16 @@ function TargetRow({
           {network && (
             <span className="text-xs text-muted-foreground">
               {network}
-              {target.sentAt !== null && ` · ${timeAgo(target.sentAt, now)}`}
+              {target.sentAt !== null && (
+                <>
+                  {" · "}
+                  <Ago time={target.sentAt} say={timeAgo} />
+                </>
+              )}
             </span>
           )}
         </div>
-        {target.stats && <Stats stats={target.stats} now={now} />}
+        {target.stats && <Stats stats={target.stats} />}
         {error && (
           <p
             className={
@@ -420,7 +451,7 @@ function TargetRow({
           </p>
         )}
         {/* Most of a long list is sent, and has nothing to follow. */}
-        {status !== "sent" && <Explanation target={target} now={now} />}
+        {status !== "sent" && <Explanation target={target} />}
         {status === "uncertain" && channel && (
           <p className="text-xs">
             <AccountLink channel={channel} sandbox={sandbox} />
@@ -496,7 +527,7 @@ const statIcons: Record<StatName, LucideIcon> = {
  * its icon, small enough to fit the row of a phone, and when it was read.
  * The words of each count are there for whoever does not see the icons.
  */
-function Stats({ stats, now }: { stats: SentStats; now: number }) {
+function Stats({ stats }: { stats: SentStats }) {
   const { counts, countedAt, note, status } = stats;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
@@ -518,7 +549,11 @@ function Stats({ stats, now }: { stats: SentStats; now: number }) {
           })}
         </ul>
       )}
-      {countedAt !== null && <span>Counted {whenAgo(countedAt, now)}</span>}
+      {countedAt !== null && (
+        <span>
+          Counted <Ago time={countedAt} say={whenAgo} />
+        </span>
+      )}
       {status === "unavailable" && counts.length === 0 && (
         <span>Stats unavailable</span>
       )}

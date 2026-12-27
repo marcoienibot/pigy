@@ -67,7 +67,22 @@ const lists = new Map<
   { rows: readonly unknown[]; images: readonly PartImage[] }
 >();
 
+// What was made last, with the two tables that it was made of. Every
+// screen and every field asks with every change of the copy, most of
+// which change neither table.
+let last:
+  | {
+      media: Tables["media"];
+      attached: Tables["part_media"];
+      images: PartImages;
+    }
+  | undefined;
+
 export function selectPartImages(tables: Tables): PartImages {
+  // A table is never changed: one that has changed is another object.
+  if (last?.media === tables.media && last.attached === tables.part_media) {
+    return last.images;
+  }
   const byPart = new Map<string, Row<"part_media">[]>();
   for (const attached of tables.part_media.values()) {
     const ofPart = byPart.get(attached.partId);
@@ -100,6 +115,7 @@ export function selectPartImages(tables: Tables): PartImages {
   for (const partId of lists.keys()) {
     if (!all.has(partId)) lists.delete(partId);
   }
+  last = { media: tables.media, attached: tables.part_media, images: all };
   return all;
 }
 

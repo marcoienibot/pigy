@@ -2,8 +2,10 @@ import type { Row } from "@pigy/core";
 import { describe, expect, it } from "vitest";
 import {
   channel,
+  media,
   metric,
   part,
+  partMedia,
   post,
   result,
   tablesOf,
@@ -146,6 +148,72 @@ describe("selectSent", () => {
       }),
     );
     expect(item?.targets.map((one) => one.reconnect)).toEqual([false, false]);
+  });
+
+  it("hands out the same post for the same rows, and another when anything that it shows has changed", () => {
+    const sent = post({ status: "sent" });
+    const text = part(sent.id);
+    const image = media();
+    const delivery = target(sent.id, ada.id, { status: "sent", queuedAt: 1 });
+    const rows = {
+      post: [sent],
+      post_part: [text],
+      channel: [ada],
+      post_target: [delivery],
+      target_part_result: [result(delivery.id, text.id)],
+      metric: [metric(delivery.id)],
+      media: [image],
+      part_media: [partMedia(text.id, image.id)],
+    };
+    const select = (changed: Parameters<typeof tablesOf>[0] = {}) =>
+      selectSent(tablesOf({ ...rows, ...changed })).find(
+        ({ id }) => id === sent.id,
+      );
+    const before = select();
+    // A draft that is typed in elsewhere: the list goes by this to render
+    // no item for it.
+    const draft = post();
+    expect(
+      select({ post: [draft, sent], post_part: [part(draft.id), text] }),
+    ).toBe(before);
+    // Another account, which comes before the one that the post went to.
+    const other = channel({ handle: "@aaa@mastodon.example" });
+    expect(select({ channel: [other, ada] })).toBe(before);
+    // Each of these leaves the row of the post as it was.
+    const changes: Parameters<typeof tablesOf>[0][] = [
+      { post_part: [{ ...text, text: "Hello!" }] },
+      { channel: [{ ...ada, status: "needs_reconnect" }] },
+      { channel: [] },
+      { post_target: [{ ...delivery, sentAt: 2 }] },
+      { post_target: [delivery, target(sent.id, grace.id)] },
+      { target_part_result: [] },
+      { metric: [metric(delivery.id, { likes: 1 })] },
+      { media: [{ ...image, originalGoneAt: 2 }] },
+      { part_media: [partMedia(text.id, image.id, { alt: "A boat" })] },
+      { part_media: [] },
+    ];
+    for (const changed of changes) {
+      // From the rows as they were each time: what is kept of a post is
+      // what was made of it last.
+      const before = select();
+      const after = select(changed);
+      expect(after, JSON.stringify(changed)).not.toEqual(before);
+    }
+  });
+
+  it("has the images of the post's own text in the order of its parts", () => {
+    const sent = post({ status: "sent" });
+    const [one, two] = [part(sent.id), part(sent.id, { position: 1 })];
+    const [first, second] = [media(), media()];
+    const [item] = selectSent(
+      tablesOf({
+        post: [sent],
+        post_part: [two, one],
+        media: [first, second],
+        part_media: [partMedia(two.id, second.id), partMedia(one.id, first.id)],
+      }),
+    );
+    expect(item?.images.map(({ media }) => media)).toEqual([first, second]);
   });
 
   it("has the published parts of a thread in the order of the post", () => {

@@ -105,6 +105,27 @@ describe("selectPartImages", () => {
     );
     expect(imagesOf(described, other.id)).not.toBe(imagesOf(before, other.id));
   });
+
+  it("hands out all of what it made before when nothing about the images has changed", () => {
+    const draft = post();
+    const typed = part(draft.id);
+    const image = media();
+    const tables = tablesOf({
+      post: [draft],
+      post_part: [typed],
+      media: [image],
+      part_media: [partMedia(typed.id, image.id)],
+    });
+    const before = selectPartImages(tables);
+    // A key: the two tables are the objects that they were, as in a view
+    // of the sync client, so the attachments are not gone through again.
+    const { post_part } = tablesOf({ post_part: [{ ...typed, text: "Hi" }] });
+    expect(selectPartImages({ ...tables, post_part })).toBe(before);
+    // An upload that ends changes only the table of the files.
+    const uploaded = tablesOf({ media: [{ ...image, size: 1 }] });
+    const after = selectPartImages({ ...tables, media: uploaded.media });
+    expect(imagesOf(after, typed.id)[0]?.media?.size).toBe(1);
+  });
 });
 
 it("lists the images that are on their way, as a text that changes only when they do", () => {

@@ -255,6 +255,26 @@ test("a long handle in the buttons that customize a text does not widen the page
   expect(await overflowOf(page)).toBe(0);
 });
 
+test("the time since a post was published goes on while nothing else on the Sent screen changes", async ({
+  ownPage: page,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  await publishDraft(page, "How long ago", grace);
+
+  await page.clock.install();
+  await openScreen(page, "Sent");
+  const post = sentPost(page, "How long ago");
+  // The last that the server says of the post for now: what is drawn anew
+  // from here on is so because of the clock.
+  await expect(deliveryTo(post, grace)).toContainText("Counted just now");
+  await expect(post).toContainText("Published just now");
+  await page.clock.fastForward("02:00");
+  await expect(post).toContainText("Published 2m ago");
+  await expect(deliveryTo(post, grace)).toContainText("Counted 2m ago");
+});
+
 test("⌘↵ in a menu is the menu's: it does not publish the draft that is open behind it", async ({
   ownPage: page,
   isMobile,
