@@ -349,9 +349,12 @@ export function PublishPanel({
     // Schedule: with Shift and S, from wherever the publish key works.
     const toSchedule = event.shiftKey && event.key.toLowerCase() === "s";
     if (!toSchedule && event.key !== "Enter") return;
-    // Not a key that somebody else has taken, one that is held down, or
-    // one that ends the composition of a character.
-    if (event.defaultPrevented || event.repeat || event.isComposing) return;
+    // Not a key that somebody else has taken, or one that ends the
+    // composition of a character, for which Safari says 229 and nothing
+    // else, as in the fields of the parts.
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+      return;
+    }
     // With Shift, Enter adds a part to the text.
     if (event.shiftKey && !toSchedule) return;
     // From the text of the draft, where the person is when they are done
@@ -362,6 +365,29 @@ export function PublishPanel({
       event.target.dataset.part !== undefined &&
       !dialogIsOpen();
     if (!fromText && isBusy(event)) return;
+    // The keyboard can be on the row of another draft than the open one:
+    // Tab moves it there and opens nothing. Which of the two is meant,
+    // nobody can tell, and what is sent cannot be taken back: neither is.
+    // Also while the key is held, or the browser would open the row, which
+    // is a link, in a new tab.
+    const row = (event.target as HTMLElement).closest<HTMLElement>(
+      "[data-draft]",
+    );
+    if (row && row.dataset.draft !== draft.id) {
+      event.preventDefault();
+      toast(
+        `Nothing was ${toSchedule ? "scheduled" : event.altKey ? "queued" : "published"}`,
+        {
+          // One notice, however often the key is pressed.
+          id: "draft-not-open",
+          description:
+            "The keyboard is on a draft that is not open. Press Enter to open it first.",
+        },
+      );
+      return;
+    }
+    // Not one that is held down.
+    if (event.repeat) return;
     event.preventDefault();
     if (toSchedule) {
       if (!blocked) setScheduling(true);

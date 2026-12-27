@@ -188,9 +188,9 @@ test("a tablet leaves room to describe, move and remove each image", async ({
   await page.keyboard.press("ControlOrMeta+z");
   await expect(editor(page)).toHaveValue("The harbour");
   await expect(editor(page)).toBeFocused();
-  // Backspace deletes no draft that covers the list, wherever the
-  // keyboard has gone. Escape works from there, so the key press before
-  // it was heard.
+  // From the page, Backspace deletes no draft that covers the list
+  // either. Escape works from there, so the key press before it was
+  // heard.
   await editor(page).evaluate((field) => field.blur());
   await page.keyboard.press("Backspace");
   await expect(editor(page)).toHaveValue("The harbour");

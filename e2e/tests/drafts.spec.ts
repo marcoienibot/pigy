@@ -1,10 +1,14 @@
 import {
   backToList,
+  channelChoice,
   connectionOf,
+  connectSimulated,
   draftRow,
   draftRows,
   editor,
   expectSync,
+  grace,
+  openScreen,
   writeDraft,
 } from "../app.ts";
 import { expect, test } from "../fixtures.ts";
@@ -181,6 +185,122 @@ test("Enter and Backspace are about the row that has the focus", async ({
   await expect(draftRows(page)).toHaveCount(1);
   // The focus has not gone with the row: it is on the one that is left.
   await expect(draftRow(page, "Older")).toBeFocused();
+});
+
+test("the keys that send a draft send none while the keyboard is on the row of another", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "Shortcuts are for a keyboard next to the list");
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  await writeDraft(page, isMobile, "Approved");
+  await writeDraft(page, isMobile, "Private");
+  // The open draft could go out: otherwise the keys would do nothing
+  // whatever the keyboard is on.
+  await draftRow(page, "Private").click();
+  await channelChoice(page, grace).click();
+  await expect(page.getByRole("button", { name: "Publish now" })).toBeEnabled();
+
+  // A key that ends the composition of a character in the text, as Safari
+  // reports it, sends nothing either.
+  const taken = await editor(page).evaluate(
+    (field) =>
+      !field.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          ctrlKey: true,
+          metaKey: true,
+          keyCode: 229,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+  );
+  expect(taken).toBe(false);
+
+  await draftRow(page, "Private").focus();
+  await page.keyboard.press("Tab");
+  await expect(draftRow(page, "Approved")).toBeFocused();
+  const refused = page
+    .getByRole("listitem")
+    .filter({ hasText: "Press Enter to open it first." });
+  for (const [keys, said] of [
+    ["ControlOrMeta+Enter", "Nothing was published"],
+    ["ControlOrMeta+Alt+Enter", "Nothing was queued"],
+    ["ControlOrMeta+Shift+s", "Nothing was scheduled"],
+  ] as const) {
+    await page.keyboard.press(keys);
+    await expect(refused).toContainText(said);
+  }
+  await expect(refused).toHaveCount(1);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(draftRows(page)).toHaveCount(2);
+  // The row is a link, which the browser opens in a new tab with the
+  // modifier.
+  expect(page.context().pages()).toHaveLength(1);
+
+  // On the row of the open draft, the same keys are about that one.
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(draftRow(page, "Private")).toHaveCount(0);
+  await expect(draftRow(page, "Approved")).toBeVisible();
+});
+
+for (const from of ["a button of the editor", "the page"]) {
+  test(`Backspace on ${from} deletes no draft`, async ({
+    ownPage: page,
+    isMobile,
+  }) => {
+    test.skip(isMobile, "Shortcuts are for a keyboard next to the list");
+    await writeDraft(page, isMobile, "Below");
+    await writeDraft(page, isMobile, "Being written");
+    if (from === "the page") {
+      await editor(page).evaluate((field) => field.blur());
+      await expect(page.locator("body")).toBeFocused();
+    } else {
+      await page.getByRole("button", { name: "Delete draft" }).focus();
+    }
+    await page.keyboard.press("Backspace");
+    // The arrow is a shortcut from there, so the key before it was heard.
+    await page.keyboard.press("ArrowDown");
+    await expect(draftRow(page, "Below")).toBeFocused();
+    await expect(draftRows(page)).toHaveCount(2);
+  });
+}
+
+test("a key that is held down deletes one draft, and goes on moving through the list", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "Shortcuts are for a keyboard next to the list");
+  for (const text of ["Four", "Three", "Two", "One"]) {
+    await writeDraft(page, isMobile, text);
+  }
+  await draftRow(page, "One").click();
+  await draftRow(page, "One").focus();
+
+  // `down` again without an `up` is what a browser says of a held key.
+  await page.keyboard.down("Backspace");
+  await expect(draftRow(page, "Two")).toBeFocused();
+  await page.keyboard.down("Backspace");
+  await page.keyboard.down("Backspace");
+  await page.keyboard.up("Backspace");
+
+  // Down the list, which is what the repeats of an arrow are for. That
+  // it gets to the end also shows that no repeat above was still on its
+  // way.
+  await page.keyboard.down("ArrowDown");
+  await expect(draftRow(page, "Three")).toBeFocused();
+  await page.keyboard.down("ArrowDown");
+  await expect(draftRow(page, "Four")).toBeFocused();
+  await page.keyboard.up("ArrowDown");
+  await expect(draftRows(page)).toHaveCount(3);
+
+  // Pressed again, it is another press.
+  await page.keyboard.press("Backspace");
+  await expect(draftRows(page)).toHaveCount(2);
 });
 
 test("moving through the drafts does not ask the server who is signed in every time", async ({

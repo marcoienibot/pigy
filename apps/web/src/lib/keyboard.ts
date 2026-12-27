@@ -48,17 +48,26 @@ export function isBusy(event: KeyboardEvent): boolean {
   );
 }
 
+/** The shortcuts that go on for as long as their key is held: a list is moved through. */
+const heldKeys = new Set(["j", "k", "arrowdown", "arrowup"]);
+
 /**
  * Calls `handle` with the key presses that are shortcuts of the app:
  * those that reach the page while nobody is typing, no menu has the focus
  * and no dialog is open. Key presses with a modifier are not among them:
  * they belong to the browser, apart from the few that `useKeyDown` is used
  * for.
+ *
+ * A key that is held down is one press, apart from the keys that move
+ * through a list: the browser repeats it, and each repeat would do the
+ * same to what the one before has left the keyboard on, such as delete
+ * the next draft.
  */
 export function useShortcuts(handle: (event: KeyboardEvent) => void): void {
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.defaultPrevented || isBusy(event)) return;
+    if (event.repeat && !heldKeys.has(event.key.toLowerCase())) return;
     handle(event);
   });
   useEffect(() => {

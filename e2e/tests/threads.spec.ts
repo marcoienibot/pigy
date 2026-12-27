@@ -680,8 +680,7 @@ test("a part that is brought back is shown before it gets the keyboard, also whe
   // with the keyboard in the part.
   await expect(forGrace(2)).toBeFocused();
   await expect(forGrace(2)).toHaveValue("Second, for Grace");
-  // ⌫ takes a character of the part, and deletes no draft, as it would
-  // from the page.
+  // ⌫ takes a character of the part, and does not go to the page.
   await page.keyboard.press("Backspace");
   expect(await partTexts(page)).toEqual(["First", "Second, for Grac"]);
   await backToList(page, isMobile);
@@ -875,7 +874,7 @@ test("the keyboard stays in the draft when what was pressed leaves the page: a t
   await expect(forGrace(2)).toHaveValue("Second");
 
   // And so has the text of a draft that is brought back: ⌫ then deletes
-  // a character, and not the draft a second time.
+  // a character of it.
   await page.getByRole("button", { name: "Delete draft" }).click();
   await notice(page, "Draft deleted")
     .getByRole("button", { name: "Undo" })

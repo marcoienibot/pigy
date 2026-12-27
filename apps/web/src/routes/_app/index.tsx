@@ -284,8 +284,8 @@ function Drafts() {
     }
     // The notice that was pressed leaves the page, and the keyboard with
     // it: it goes into the text of the draft, and not to the page, where
-    // the next ⌫ would delete the draft again. So does the row that had
-    // the keyboard when the keys were pressed, where the editor takes the
+    // the next letter would be a shortcut. So does the row that had the
+    // keyboard when the keys were pressed, where the editor takes the
     // place of the list. Next to the list they leave it where it is.
     if (fromNotice || !wide) focusWhenOpened(id);
     show(id);
@@ -412,12 +412,11 @@ function Drafts() {
         break;
       case "backspace":
       case "delete": {
-        // The draft that the keyboard is on: the row with the focus, which
-        // Tab can take away from the open draft, and otherwise that one.
-        // Where the editor takes the place of the list there is no row to
-        // see that by: a key press that has slipped out of the text would
-        // delete what is being written.
-        const draft = focused(event) ?? (wide ? open : undefined);
+        // Only the draft whose row has the keyboard, which need not be the
+        // open one. A key press from the page or from a button of the
+        // editor has slipped out of the text, and would delete what is
+        // being written.
+        const draft = focused(event);
         if (!draft) return;
         remove(draft);
         break;
@@ -646,6 +645,9 @@ const DraftRow = memo(function DraftRow({
       to="/"
       search={{ draft: draft.id }}
       data-draft={draft.id}
+      // Safari gives the keyboard to a link that is clicked only with this,
+      // and Backspace deletes the draft of the row that has the keyboard.
+      tabIndex={0}
       // The router marks the link of the open draft as the current
       // page: its address is the one in the address bar. That row is
       // filled. The focus of the keyboard is a ring, which Tab moves to
@@ -1113,7 +1115,7 @@ function Editor({
     });
     // The text is there with the next render, and shown then. The button
     // that was pressed is gone by then, and the keyboard would be left on
-    // the page, where its keys open and delete drafts: it goes into the
+    // the page, where the next letter is a shortcut: it goes into the
     // first part of the new text.
     setShown(channel.id);
     const [first] = parts;
@@ -1155,7 +1157,7 @@ function Editor({
         <div className="md:hidden">
           <SyncIndicator placement="header" />
         </div>
-        <Hint label="Delete draft" keys={wide ? ["⌫"] : []}>
+        <Hint label="Delete draft" keys={[]}>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -1869,7 +1871,7 @@ function Shortcuts() {
           At the edge of a part: to the part next to it
         </Shortcut>
         <Shortcut keys={["Esc"]}>Leave the text, then close the draft</Shortcut>
-        <Shortcut keys={["⌫"]}>Delete the open draft</Shortcut>
+        <Shortcut keys={["⌫"]}>Delete the draft of the row</Shortcut>
         <Shortcut keys={[modKey, "↵"]}>Publish the open draft</Shortcut>
         <Shortcut keys={[modKey, "Z"]}>Bring a deleted draft back</Shortcut>
         <Shortcut keys={[modKey, "K"]}>All commands</Shortcut>
