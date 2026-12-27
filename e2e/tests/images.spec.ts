@@ -247,8 +247,21 @@ test("what an account would refuse of the images is said next to it, and the dra
   });
   await expect(publish).toBeEnabled();
 
+  // The upload alone loses its connection. It keeps the draft back
+  // once, without a refusal beside either account.
+  const chunk = /\/media\/[^/]+\/upload\/1$/;
+  await page.route(chunk, (route) => route.abort("connectionfailed"));
   await choose(page, [file("boats.png", png(320, 240))]);
+  await expect(publishPanel(page).getByRole("status")).toHaveText(
+    "The upload is waiting for a connection.",
+  );
+  await expect(publishPanel(page)).not.toContainText("would refuse");
+  await expect(publish).toBeDisabled();
+  await page.unroute(chunk);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await uploaded(page, 1);
+  await expect(publish).toBeEnabled();
+
   // A description that Mastodon takes and Threads does not: said next to
   // that account, and of no other.
   await description(image(page, 1)).fill(

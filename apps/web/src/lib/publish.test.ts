@@ -47,6 +47,7 @@ describe("compose", () => {
     expect(compose("Hello", [], new Set())).toEqual({
       choices: [],
       chosen: 0,
+      uploading: [],
       emptyParts: [],
       blocked: "no-channels",
     });
@@ -194,8 +195,26 @@ describe("compose before the instance has answered with its limits", () => {
       environment,
     );
 
+  it("waits for a video even before the limits are known", () => {
+    const composer = withVideo({ ...video, missing: "uploading" });
+    expect(composer.blocked).toBe("uploading");
+    expect(composer.choices[0]?.refuses).toEqual([]);
+    expect(blockedReason(composer, 1)).toContain("before you can publish");
+    expect(blockedReason(composer, 1, true)).toContain(
+      "waiting for a connection",
+    );
+
+    // The post's video goes nowhere once this account gets its own text.
+    const own = new Map([[account.id, [{ text: "Without the video" }]]]);
+    const images = new Map([
+      ["part", [{ ...video, missing: "uploading" as const }]],
+    ]);
+    expect(
+      composeParts(parts, [account], chosen, own, images).blocked,
+    ).toBeNull();
+  });
+
   it.each([
-    ["uploading", "is still being uploaded"],
     ["failed", "was not uploaded"],
     ["gone", "is no longer kept"],
   ] as const)("holds a video that is %s", (missing, reason) => {
@@ -257,13 +276,13 @@ describe("compose, for a thread and for the text of one account", () => {
     expect(blockedReason(composer, 4)).toBe(
       "Parts 2, 4 are empty: write something in them, or remove them.",
     );
-    expect(blockedReason({ blocked: "empty", emptyParts: [1] }, 2)).toBe(
-      "Part 2 is empty: write something in it, or remove it.",
-    );
+    expect(
+      blockedReason({ blocked: "empty", emptyParts: [1], uploading: [] }, 2),
+    ).toBe("Part 2 is empty: write something in it, or remove it.");
     // A post of one part has no part to name.
-    expect(blockedReason({ blocked: "empty", emptyParts: [0] }, 1)).toBe(
-      "Write something to publish.",
-    );
+    expect(
+      blockedReason({ blocked: "empty", emptyParts: [0], uploading: [] }, 1),
+    ).toBe("Write something to publish.");
   });
 
   it("checks an account on the text that was written for it, and the others on the post's", () => {

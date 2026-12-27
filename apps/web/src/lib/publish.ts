@@ -157,6 +157,8 @@ export type Blocked =
   | "empty"
   /** A chosen channel needs connecting again. */
   | "needs-reconnect"
+  /** A file that a chosen account gets is still on its way. */
+  | "uploading"
   /** A chosen channel would refuse the text. */
   | "refused";
 
@@ -171,6 +173,8 @@ export type Composer = {
    * goes nowhere keeps nothing back.
    */
   emptyParts: number[];
+  /** Attachments on their way that at least one chosen account gets. */
+  uploading: string[];
   /** Why "Publish now" is not offered, or null when it is. */
   blocked: Blocked | null;
 };
@@ -194,6 +198,7 @@ export function compose(
   // A part with an image or a video needs no text.
   const isEmpty = (part: Text) =>
     part.text.trim() === "" && imagesOf(part).length === 0;
+  const uploading = new Set<string>();
   const choices = channels.map((channel): Choice => {
     const isChosen = chosen.has(channel.id);
     const written = isChosen ? own.get(channel.id) : undefined;
@@ -215,6 +220,11 @@ export function compose(
     const content = {
       parts: gets.map((part) => {
         const attached = imagesOf(part);
+        if (isChosen) {
+          for (const file of attached) {
+            if (file.missing === "uploading") uploading.add(file.id);
+          }
+        }
         const media = attached.filter(
           (item): item is ContentImage => !("duration" in item),
         );
@@ -229,6 +239,9 @@ export function compose(
       }),
     };
     for (const issue of validateContent(channel, content, environment)) {
+      // An upload keeps the post back once, however many accounts
+      // get the file. A failed upload still needs attention.
+      if ("missing" in issue && issue.missing === "uploading") continue;
       if (issue.code !== "empty") refuses.push(issue.message);
     }
     const needsReconnect = channel.status === "needs_reconnect";
@@ -252,6 +265,7 @@ export function compose(
   return {
     choices,
     chosen: picked.length,
+    uploading: [...uploading],
     emptyParts,
     blocked:
       channels.length === 0
@@ -262,9 +276,11 @@ export function compose(
             ? "empty"
             : picked.some((choice) => choice.needsReconnect)
               ? "needs-reconnect"
-              : picked.some((choice) => choice.refuses.length > 0)
-                ? "refused"
-                : null,
+              : uploading.size > 0
+                ? "uploading"
+                : picked.some((choice) => choice.refuses.length > 0)
+                  ? "refused"
+                  : null,
   };
 }
 
@@ -273,10 +289,24 @@ export function compose(
  * parts that cannot be published, or null for one that can.
  */
 export function blockedReason(
+  composer: Pick<Composer, "blocked" | "emptyParts" | "uploading">,
+  partCount: number,
+  waiting = false,
+): string | null {
+  const reason = besidesUpload(composer, partCount);
+  if (composer.uploading.length === 0) return reason;
+  const upload = waiting
+    ? "The upload is waiting for a connection."
+    : "The upload needs to finish before you can publish.";
+  return reason ? `${reason} ${upload}` : upload;
+}
+
+function besidesUpload(
   { blocked, emptyParts }: Pick<Composer, "blocked" | "emptyParts">,
   partCount: number,
 ): string | null {
   switch (blocked) {
+    case "uploading":
     case null:
       return null;
     case "no-channels":

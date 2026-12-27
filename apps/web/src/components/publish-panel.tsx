@@ -10,9 +10,17 @@ import {
   Send,
   TriangleAlert,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 import { Avatar } from "@/components/avatar";
+import { useUploads } from "@/components/part-images";
 import { ScheduleDialog } from "@/components/schedule-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -103,7 +111,19 @@ export function PublishPanel({
   const navigate = useNavigate();
   const offline = useSyncState().connection === "offline";
   const { choices, blocked } = composer;
-  const reason = blockedReason(composer, draft.parts.length);
+  // An upload can lose its connection while sync still has one.
+  const uploads = useUploads();
+  const waiting = useSyncExternalStore(uploads.subscribe, () =>
+    composer.uploading.some((id) => {
+      const file = tablesNow().part_media.get(id);
+      return file && uploads.progress(file.mediaId)?.waiting === "connection";
+    }),
+  );
+  const reason = blockedReason(
+    composer,
+    draft.parts.length,
+    offline || waiting,
+  );
   const id = useId();
   const noteId = (channelId: string) => `${id}-${channelId}`;
   const [network] = connectableNetworks;

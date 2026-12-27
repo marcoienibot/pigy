@@ -29,7 +29,7 @@ import {
   selectPartImages,
   selectUploading,
 } from "@/lib/media";
-import { compose } from "@/lib/publish";
+import { blockedReason, compose } from "@/lib/publish";
 import {
   blueskyLimits,
   channel,
@@ -140,8 +140,51 @@ describe("what keeps a draft with images from being published", () => {
     expect(composed(media()).blocked).toBeNull();
   });
 
+  it("waits for an upload without blaming an account, and still says which account refuses the text", () => {
+    const uploading = media({ status: "uploading" });
+    expect(composed(uploading)).toMatchObject({
+      blocked: "uploading",
+      choices: [{ refuses: [], troubled: false }],
+    });
+    const bluesky = channel({ network: "bluesky", limits: blueskyLimits });
+    const composer = compose(
+      [{ ...text, text: "a".repeat(400) }],
+      [mastodon, bluesky],
+      new Set([mastodon.id, bluesky.id]),
+      undefined,
+      new Map([
+        [text.id, [contentImage({ id: "x", alt: "", media: uploading })]],
+      ]),
+    );
+    expect(composer.choices).toMatchObject([
+      { refuses: [], troubled: false },
+      {
+        refuses: ["The post is 400 characters long. The limit is 300."],
+        troubled: true,
+      },
+    ]);
+  });
+
+  it("says that an account's own image is on its way even when the shared text is empty", () => {
+    const other = channel();
+    const file = contentImage({
+      id: "x",
+      alt: "",
+      media: media({ status: "uploading" }),
+    });
+    const composer = compose(
+      [{ text: "" }],
+      [mastodon, other],
+      new Set([mastodon.id, other.id]),
+      new Map([[mastodon.id, [text]]]),
+      new Map([[text.id, [file]]]),
+    );
+    expect(blockedReason(composer, 1, true)).toBe(
+      "Write something to publish. The upload is waiting for a connection.",
+    );
+  });
+
   it.each([
-    [media({ status: "uploading" }), "is still being uploaded"],
     [media({ status: "failed", error: "No" }), "was not uploaded"],
     [media({ originalGoneAt: 5 }), "is no longer kept"],
     [undefined, "is no longer kept"],
@@ -650,9 +693,12 @@ describe("videos", () => {
       "The video of the post is 74,999 bytes, and LinkedIn takes 75,000 bytes at least.",
     ]);
     const uploading = composed(aVideo({ status: "uploading" }));
-    expect(uploading.choices[0]?.refuses.join(" ")).toContain(
-      "is still being uploaded",
-    );
+    expect(uploading.blocked).toBe("uploading");
+    expect(uploading.choices.map(({ refuses }) => refuses)).toEqual([
+      [],
+      [],
+      [],
+    ]);
     // A part that is a video needs no text.
     const alone = compose(
       [{ ...text, text: "" }],
