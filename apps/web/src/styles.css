@@ -148,6 +148,23 @@
 }
 
 /*
+ * For somebody who asks for less motion, nothing moves: dialogs, menus and
+ * tooltips are there at once. A spinner says that something is under way,
+ * sometimes alone, so it goes on in its place, fading out and in. In no
+ * layer, so that it goes before the classes of the elements.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none;
+  }
+  .animate-spin {
+    animation: var(--animate-pulse);
+  }
+}
+
+/*
  * The edges of the screen that a phone keeps for itself: the status bar,
  * the rounded corners, the bar for gestures at the bottom. The page covers
  * them, because of `viewport-fit=cover` in index.html, so whatever reaches

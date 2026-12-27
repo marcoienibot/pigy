@@ -245,7 +245,7 @@ function Shell({ children }: { children: ReactNode }) {
                 <Icon className="size-4 shrink-0" aria-hidden="true" />
                 {label}
                 {link.to === "/inbox" && unread > 0 && (
-                  <span className="ml-auto rounded-full bg-destructive px-1.5 text-[11px] leading-4 font-medium text-white">
+                  <span className="ml-auto rounded-full bg-destructive px-1.5 text-[11px] leading-4 font-medium text-background">
                     <span aria-hidden="true">{unreadLabel(unread)}</span>
                     <span className="sr-only">{unread} unread</span>
                   </span>

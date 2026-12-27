@@ -11,7 +11,7 @@ import {
   publishDraft,
   sentPost,
 } from "../app.ts";
-import { expect, test } from "../fixtures.ts";
+import { expect, type Page, test } from "../fixtures.ts";
 
 // The inbox: what the server tells a person of, where push messages are
 // read by whoever gets none. The Worker tests cover when a notification
@@ -36,6 +36,40 @@ async function failedDelivery(page: Parameters<typeof openScreen>[0]) {
   await publishDraft(page, "Locked out", grace);
 }
 
+/**
+ * The contrast of the count of the unread against what it stands on, as
+ * WCAG computes it: 4.5 at least for letters of this size.
+ */
+function contrastOfCount(page: Page): Promise<number> {
+  return inboxLink(page)
+    .getByText("2", { exact: true })
+    .evaluate((count) => {
+      const badge = count.closest(".bg-destructive");
+      if (!badge) throw new Error("The count stands on no badge");
+      const context = document.createElement("canvas").getContext("2d");
+      if (!context) throw new Error("There is no canvas");
+      // Painted, since the colours are not written in red, green and blue.
+      const luminance = (color: string) => {
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
+        const [red = 0, green = 0, blue = 0] = [
+          ...context.getImageData(0, 0, 1, 1).data,
+        ].map((value) => {
+          const part = value / 255;
+          return part <= 0.04045
+            ? part / 12.92
+            : ((part + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+      };
+      const [dark = 0, light = 0] = [
+        luminance(getComputedStyle(count).color),
+        luminance(getComputedStyle(badge).backgroundColor),
+      ].sort((one, other) => one - other);
+      return (light + 0.05) / (dark + 0.05);
+    });
+}
+
 test("an empty inbox says what it is for, and has nothing to count", async ({
   ownPage: page,
 }) => {
@@ -58,6 +92,16 @@ test("a failed delivery shows in the inbox, is counted while unread, leads to th
 
   // On whatever screen the person is: the way to the inbox counts both.
   await expect(inboxLink(page)).toHaveAccessibleName(/^Inbox,? 2 unread$/);
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    // The theme follows a moment after the system.
+    await expect(page.locator("html.dark")).toHaveCount(
+      colorScheme === "dark" ? 1 : 0,
+    );
+    await expect
+      .poll(() => contrastOfCount(page), `in the ${colorScheme} theme`)
+      .toBeGreaterThanOrEqual(4.5);
+  }
   await openInbox(page);
   await expect(inboxItem(page, postFailed)).toHaveAttribute(
     "data-unread",

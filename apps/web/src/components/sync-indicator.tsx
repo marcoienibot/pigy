@@ -109,7 +109,7 @@ export function describeSync({
 /** The colour of the dot, also where the switch has one. */
 export const syncTones: Record<Description["tone"], string> = {
   good: "bg-emerald-500",
-  busy: "bg-sky-500 motion-safe:animate-pulse",
+  busy: "bg-sky-500 animate-pulse",
   waiting: "bg-amber-500",
   stuck: "bg-destructive",
 };

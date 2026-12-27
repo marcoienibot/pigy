@@ -1,3 +1,4 @@
+import { openScreen } from "../app.ts";
 import { expect, test } from "../fixtures.ts";
 
 test("settings show the health reported by the Worker", async ({
@@ -114,6 +115,26 @@ test("a path under /assets/ that has no file is not found, and nothing keeps the
   const screen = await request.get("/no-such-screen");
   expect(screen.status()).toBe(200);
   expect(screen.headers()["content-type"]).toContain("text/html");
+});
+
+test("somebody who asks for less motion gets none, and a spinner goes on without turning", async ({
+  signedInPage: page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openScreen(page, "Simulator");
+  const refresh = page.getByRole("button", { name: "Refresh" });
+  await expect(refresh).toBeEnabled();
+  // An answer that never comes, so that the button goes on loading.
+  await page.route("**/api/sandbox/feed*", () => {});
+  await refresh.click();
+  await expect(refresh).toBeDisabled();
+  await expect(refresh.locator("svg")).toHaveCSS("animation-name", "pulse");
+
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByRole("dialog", { name: "Commands" })).toHaveCSS(
+    "animation-name",
+    "none",
+  );
 });
 
 test("theme follows the system until it is set by hand", async ({
