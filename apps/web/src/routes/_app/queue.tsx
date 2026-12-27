@@ -57,8 +57,9 @@ function Queue() {
           <Link
             to="/queue"
             // Without this it would also be current on the calendar, whose
-            // path starts with its own.
-            activeOptions={{ exact: true }}
+            // path starts with its own. It is current whichever post the
+            // address names.
+            activeOptions={{ exact: true, includeSearch: false }}
             className={sectionLink}
           >
             List

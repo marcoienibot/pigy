@@ -12,7 +12,7 @@ import {
   TriangleAlert,
   Undo2,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Avatar } from "@/components/avatar";
 import { EmptyState } from "@/components/page";
@@ -33,6 +33,7 @@ import { undoMs } from "@/lib/notices";
 import {
   claimTimeZone,
   deleteForGood,
+  elsewhere,
   type Moves,
   movesIn,
   putAside,
@@ -48,7 +49,14 @@ import { useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { useMutate, useSynced, useSyncedNow, useSyncState } from "@/sync/react";
 
+type QueueSearch = {
+  /** The ID of a post to bring into view, such as one of the calendar. */
+  post?: string;
+};
+
 export const Route = createFileRoute("/_app/queue/")({
+  validateSearch: (search): QueueSearch =>
+    typeof search.post === "string" ? { post: search.post } : {},
   component: QueueList,
 });
 
@@ -62,6 +70,7 @@ const titleOf = ({ title }: Pick<QueueItem, "title">) => title || "Empty post";
  * made on this device at once: nothing here waits for the server.
  */
 function QueueList() {
+  const { post: wanted } = Route.useSearch();
   const items = useSynced(selectQueue);
   const schedule = useSynced(selectSchedule);
   const now = useNow();
@@ -75,6 +84,32 @@ function QueueList() {
   const [rescheduling, setRescheduling] = useState<QueueItem | null>(null);
   // Where each post of the queue can move, worked out once for the list.
   const moves = useMemo(() => movesIn(items), [items]);
+
+  // The post that the address names is brought into view and given the
+  // focus, once, as on the Sent screen: the person came here for it. And
+  // again when the address has named another post since, or none.
+  const found = items.some(({ id }) => id === wanted);
+  const [shown, setShown] = useState<string>();
+  const [handled, setHandled] = useState(false);
+  useEffect(() => {
+    if (found || shown !== wanted) setHandled(false);
+    if (shown === wanted) return;
+    setShown(found ? wanted : undefined);
+    if (!found) return;
+    const row = list.current?.querySelector<HTMLElement>(
+      `[data-post="${wanted}"]`,
+    );
+    row?.scrollIntoView({ block: "nearest" });
+    row?.focus({ preventScroll: true });
+  }, [wanted, found, shown]);
+  // One that is not here, or not any more: this device can have been
+  // behind when the address was opened. What the person does with it on
+  // this screen needs no word about it, until it is there again or the
+  // address is opened anew.
+  const away = wanted && !found && !handled && <Away id={wanted} />;
+  const handle = (id: string) => {
+    if (id === wanted) setHandled(true);
+  };
 
   const rows = () => [
     ...(list.current?.querySelectorAll<HTMLElement>("[data-post]") ?? []),
@@ -90,12 +125,14 @@ function QueueList() {
   const edit = (item: QueueItem) => {
     // Only a draft is edited: the post leaves the queue for the drafts,
     // and is scheduled again from its editor.
+    handle(item.id);
     mutate("post.unschedule", { id: item.id });
     focusWhenOpened(item.id);
     void navigate({ to: "/", search: { draft: item.id } });
   };
 
   const backToDrafts = (item: QueueItem) => {
+    handle(item.id);
     mutate("post.unschedule", { id: item.id });
     toast("Back in the drafts", {
       action: {
@@ -109,6 +146,7 @@ function QueueList() {
   };
 
   const sendNow = (item: QueueItem) => {
+    handle(item.id);
     mutate("post.publish", { id: item.id });
     toast(
       offline ? "Publishing when this device is back online" : "Publishing now",
@@ -128,6 +166,7 @@ function QueueList() {
     // nowhere, and the Undo takes that back. It is deleted when the Undo
     // is no longer offered, and by the server a day later if this
     // window is gone before then.
+    handle(id);
     putAside(mutate, id);
     let undone = false;
     const forGood = () => {
@@ -202,7 +241,7 @@ function QueueList() {
   const waiting = items.some((item) => item.mode === "queue");
 
   if (items.length === 0) {
-    return noSlots ? (
+    const empty = noSlots ? (
       <EmptyState
         title="Nothing scheduled"
         description="Set the times at which the queue posts, then add drafts to it. Or schedule a draft for a time of its own, from its editor."
@@ -227,10 +266,17 @@ function QueueList() {
         <Button onClick={() => newDraft()}>Write a draft</Button>
       </EmptyState>
     );
+    return (
+      <>
+        {away}
+        {empty}
+      </>
+    );
   }
 
   return (
     <>
+      {away}
       {noSlots && waiting && (
         <div
           role="status"
@@ -260,6 +306,7 @@ function QueueList() {
             schedule={schedule}
             now={now}
             moves={moves.get(item.id) ?? {}}
+            wanted={item.id === wanted}
             onEdit={() => edit(item)}
             onReschedule={() => setRescheduling(item)}
             onSendNow={() => sendNow(item)}
@@ -298,6 +345,28 @@ function QueueList() {
   );
 }
 
+/** Says where the post `id` is, which the address names, and leads there. */
+function Away({ id }: { id: string }) {
+  const post = useSynced(useCallback((tables) => tables.post.get(id), [id]));
+  const { words, leadsTo } = elsewhere(post);
+  const link = "font-medium underline underline-offset-4";
+  return (
+    <p role="status" className="mb-4 rounded-lg border px-3 py-2">
+      {words}{" "}
+      {leadsTo === "drafts" && (
+        <Link to="/" search={{ draft: id }} className={link}>
+          Open the draft
+        </Link>
+      )}
+      {leadsTo === "sent" && (
+        <Link to="/sent" search={{ post: id }} className={link}>
+          See it on the Sent screen
+        </Link>
+      )}
+    </p>
+  );
+}
+
 /** When a post goes out, in words. */
 function timeWords(item: QueueItem, schedule: Schedule, now: number): string {
   if (item.dueAt !== null) return whenDue(item.dueAt, now, schedule.timeZone);
@@ -309,6 +378,7 @@ function QueueRow({
   schedule,
   now,
   moves,
+  wanted,
   onEdit,
   onReschedule,
   onSendNow,
@@ -321,6 +391,8 @@ function QueueRow({
   schedule: Schedule;
   now: number;
   moves: Moves;
+  /** The address names this post. */
+  wanted: boolean;
   onEdit: () => void;
   onReschedule: () => void;
   onSendNow: () => void;
@@ -339,7 +411,10 @@ function QueueRow({
     <li
       data-post={item.id}
       tabIndex={-1}
-      className="rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(
+        "rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        wanted && "border-primary/50",
+      )}
     >
       <article aria-label={title} className="flex flex-col gap-2 px-3 py-2.5">
         <header className="flex flex-wrap items-center gap-x-2 gap-y-1">

@@ -4,12 +4,15 @@ import {
   addMonths,
   claimTimeZone,
   deleteForGood,
+  elsewhere,
   entriesByDay,
   fieldZone,
   lastTimeInput,
   minuteFromInput,
   minuteLabel,
+  monthFromSearch,
   monthName,
+  monthToSearch,
   movesIn,
   putAside,
   restore,
@@ -654,6 +657,29 @@ it("turns the year when it moves through the months", () => {
     year: 2025,
     month: 12,
   });
+});
+
+it("reads the month that an address says, and none from anything else", () => {
+  const march = { year: 2027, month: 3 };
+  expect(monthToSearch(march)).toBe("2027-03");
+  expect(monthFromSearch("2027-03")).toEqual(march);
+  for (const other of [undefined, "", "2027-13", "2027-3", "0027-03", 2027]) {
+    expect(monthFromSearch(other)).toBeUndefined();
+  }
+});
+
+it("says where a post is that an address names and the queue does not have", () => {
+  expect(elsewhere(post()).leadsTo).toBe("drafts");
+  for (const status of ["sending", "sent", "error"] as const) {
+    expect(elsewhere(post({ status })).leadsTo).toBe("sent");
+  }
+  // Deleted, and deleted but for its Undo: there is nowhere to go.
+  const aside = post({ status: "scheduled", trashedAt: 1 });
+  for (const gone of [undefined, aside]) {
+    expect(elsewhere(gone)).toEqual({
+      words: expect.stringContaining("is gone"),
+    });
+  }
 });
 
 it("gives a post of the calendar its day and what it is: scheduled, queued, held, or what became of it", () => {

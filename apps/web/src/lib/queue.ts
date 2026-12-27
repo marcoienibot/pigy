@@ -305,6 +305,39 @@ export function selectQueue(tables: Tables): QueueItem[] {
   );
 }
 
+/**
+ * Where the post `post` is, which an address names and the Queue screen
+ * does not have: it went out or was taken back since the address was
+ * made. `undefined` is a post that this device does not have.
+ */
+export function elsewhere(post: Row<"post"> | undefined): {
+  words: string;
+  leadsTo?: "drafts" | "sent";
+} {
+  switch (post?.status) {
+    case "draft":
+      return {
+        words: "The post you opened is a draft again. It is not scheduled.",
+        leadsTo: "drafts",
+      };
+    case "sending":
+      return { words: "The post you opened is being sent.", leadsTo: "sent" };
+    case "sent":
+      return { words: "The post you opened has gone out.", leadsTo: "sent" };
+    case "error":
+      return {
+        words: "Something went wrong when the post you opened was sent.",
+        leadsTo: "sent",
+      };
+    default:
+      // Also one that was put aside, which is deleted but for its Undo.
+      return {
+        words:
+          "The post you opened is gone: it was deleted, or it has not reached this device yet.",
+      };
+  }
+}
+
 const linesOf = (parts: readonly { text: string }[]) =>
   parts
     .flatMap((part) => part.text.split("\n"))
@@ -615,6 +648,19 @@ export function monthOf(time: number, zone: string): Month {
 export function addMonths({ year, month }: Month, months: number): Month {
   const index = year * 12 + (month - 1) + months;
   return { year: Math.floor(index / 12), month: (index % 12) + 1 };
+}
+
+/** `month` as an address says it: "2026-11". */
+export function monthToSearch({ year, month }: Month): string {
+  return `${year}-${String(month).padStart(2, "0")}`;
+}
+
+/** The month that an address says, or undefined where it says none. */
+export function monthFromSearch(value: unknown): Month | undefined {
+  const match = /^([1-9]\d{3})-(0[1-9]|1[0-2])$/.exec(String(value));
+  return match
+    ? { year: Number(match[1]), month: Number(match[2]) }
+    : undefined;
 }
 
 /** "November 2026". */

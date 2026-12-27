@@ -750,7 +750,7 @@ Phase 8a adds videos to the same `media` step. Its name and the `images` result 
 
 - **Exact time**: the WorkspaceDO keeps one alarm set to the earliest due item. No polling.
 - **Queue**: weekly slots (weekday and time) in the user's timezone. "Add to queue" takes the next free slot, "share next" takes the first slot and shifts the rest. Posts can be reordered, and the queue can be paused.
-- **Views**: a queue list and a calendar, both reading local data.
+- **Views**: a queue list and a calendar, both reading local data. An entry of the calendar leads to its post, in the list or on the Sent screen, and the address of the calendar has the month, for the way back. A day of the grid shows three posts, and the count of the rest is a button that lists the whole day. An address of the list that names a post which is not scheduled any more says where it is.
 - The same alarm also drives token refresh, reconnect reminders and stats refresh.
 
 Phase 5 built this. `SYNC.md` section 4, "Scheduling", is the contract. What was decided, and why:

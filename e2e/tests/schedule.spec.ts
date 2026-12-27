@@ -757,6 +757,134 @@ test("the calendar shows what is scheduled and what went out on their days, a mo
   await expect(sentPost(page, "Out today")).toBeVisible();
 });
 
+test("every post of a day can be reached from the calendar, which brings it into view in the queue and gives it the focus", async ({
+  ownPage: page,
+  otherDevice,
+  isMobile,
+}) => {
+  const { sandbox } = await workspacesOf(page);
+  const channel = await connectInSandbox(page, sandbox, grace);
+  // Seven posts on the fifteenth of last month, which the server holds
+  // because they missed their time: the way to several posts on one day
+  // that needs no dialog for each. In the queue they are more than fit
+  // into a window.
+  const now = new Date();
+  const day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 15, 10);
+  for (let post = 1; post <= 7; post += 1) {
+    const time = day + post * 60_000;
+    await publishNow(page, sandbox, channel, `Post ${post}`, time - Date.now());
+  }
+  const { day: name } = await dayNames(page, new Date(day));
+
+  await page.goto("/queue/calendar");
+  const calendar = page.getByRole("region", { name: "Calendar" });
+  await calendar.getByRole("button", { name: "Previous month" }).click();
+  const wide = page.viewportSize();
+  if (!isMobile && wide) {
+    // Three are in the grid, and the count of the others shows the day.
+    const cell = calendar.getByRole("cell", { name });
+    await expect(cell.getByRole("link")).toHaveCount(3);
+    const more = cell.getByRole("button", { name: `4 more on ${name}` });
+    await more.press("Enter");
+    const posts = page.getByRole("dialog", { name });
+    await expect(posts.getByRole("link")).toHaveCount(7);
+    // By the keyboard alone: into the posts, and back out of them.
+    await expect(posts.getByRole("link").first()).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(posts).toHaveCount(0);
+    await expect(more).toBeFocused();
+
+    // On a tablet a column has no room for a title: the days are a list.
+    await page.setViewportSize({ width: 820, height: 1000 });
+    await expect(calendar.getByRole("table")).toHaveCount(0);
+    await expect(calendar.getByRole("link", { name: "Post 7" })).toBeVisible();
+    await page.setViewportSize(wide);
+
+    await more.click();
+    await posts.getByRole("link", { name: "Post 7" }).click();
+  } else {
+    await calendar.getByRole("link", { name: "Post 7" }).click();
+  }
+
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Queue");
+  // The row, which is the item around the article that names the post.
+  const rowOf = (text: string) =>
+    page
+      .getByRole("list", { name: "Scheduled posts" })
+      .locator("[data-post]")
+      .filter({ has: page.getByRole("article", { name: text }) });
+  await expect(rowOf("Post 7")).toBeFocused();
+  await expect(rowOf("Post 7")).toBeInViewport({ ratio: 1 });
+  // The list is the section that is shown, also with a post in the address.
+  await expect(
+    page
+      .getByRole("navigation", { name: "Queue" })
+      .getByRole("link", { name: "List" }),
+  ).toHaveAttribute("aria-current", "page");
+  expect(await overflowOf(page)).toBe(0);
+
+  // Once: the person moves on, and a change of the list, which draws it
+  // again, does not take the keyboard back to the post.
+  await page.keyboard.press("k");
+  await expect(rowOf("Post 6")).toBeFocused();
+  await rowOf("Post 1").getByRole("button", { name: "Actions for" }).click();
+  await page.getByRole("menuitem", { name: "Back to drafts" }).click();
+  await expect(queueRows(page)).toHaveCount(6);
+  await expect(rowOf("Post 7")).not.toBeFocused();
+
+  // Again when the address comes back to it, from one without a post.
+  await page
+    .getByRole("navigation", { name: "Queue" })
+    .getByRole("link", { name: "List" })
+    .click();
+  await expect(page).toHaveURL(/\/queue$/);
+  await page.goBack();
+  await expect(rowOf("Post 7")).toBeFocused();
+
+  // A post that leaves the queue elsewhere while it is on screen, as for
+  // a device that was behind when the address was opened: the screen says
+  // where it is, also when the address is opened after that, and leads
+  // there.
+  const other = await otherDevice();
+  await openScreen(other, "Queue");
+  await act(other, "Post 7", "Back to drafts");
+  const away = page.getByText(/^The post you opened/);
+  await expect(away).toContainText("is a draft again.");
+  await expect(queueRows(page)).toHaveCount(5);
+  await page.reload();
+  await expect(away).toContainText("is a draft again.");
+  await page.getByRole("link", { name: "Open the draft" }).click();
+  await expect(editor(page)).toHaveValue("Post 7");
+
+  // The way back from a post is to the month that it was opened in.
+  await page.goto("/queue/calendar");
+  await calendar.getByRole("button", { name: "Previous month" }).click();
+  const month = calendar.getByRole("heading", { level: 2 });
+  const shown = await month.textContent();
+  await calendar.getByRole("link", { name: "Post 2" }).click();
+  await expect(rowOf("Post 2")).toBeFocused();
+  // What is done with the post here needs no word about where it is, also
+  // once something is done with another post.
+  await act(page, "Post 2", "Back to drafts");
+  await expect(queueRows(page)).toHaveCount(4);
+  await act(page, "Post 3", "Back to drafts");
+  await expect(queueRows(page)).toHaveCount(3);
+  await expect(away).toHaveCount(0);
+  // Whoever comes back to its address later is told.
+  await page
+    .getByRole("navigation", { name: "Queue" })
+    .getByRole("link", { name: "List" })
+    .click();
+  await expect(page).toHaveURL(/\/queue$/);
+  await page.goBack();
+  await expect(away).toContainText("is a draft again.");
+  await page.goBack();
+  await expect(month).toHaveText(shown ?? "");
+  // The month of today needs no address, and has none.
+  await calendar.getByRole("button", { name: "Today" }).click();
+  await expect(page).toHaveURL(/\/queue\/calendar$/);
+});
+
 test("the word inbox in the command palette leads to the Inbox screen", async ({
   ownPage: page,
 }) => {

@@ -616,8 +616,8 @@ test("a scheduled post with a link, a mention and a tag reads as its text on the
   const entry = calendar.getByRole("link", { name: /Thanks @ada/ });
   await expect(entry).toContainText(text);
   // The one link of the entry is the entry itself, which leads to the
-  // queue and not to the page that the text names.
-  await expect(entry).toHaveAttribute("href", "/queue");
+  // post in the queue and not to the page that the text names.
+  await expect(entry).toHaveAttribute("href", /^\/queue\?post=[\w-]+$/);
   await expect(calendar.locator(made)).toHaveCount(0);
   expect(await overflowOf(page)).toBeLessThanOrEqual(0);
 

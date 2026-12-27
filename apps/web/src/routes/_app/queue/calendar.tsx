@@ -1,7 +1,13 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   addMonths,
   type CalendarEntry,
@@ -10,8 +16,10 @@ import {
   dayOfTime,
   entriesByDay,
   type Month,
+  monthFromSearch,
   monthName,
   monthOf,
+  monthToSearch,
   selectCalendar,
   selectSchedule,
   weekdayName,
@@ -22,7 +30,14 @@ import { useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { useSynced } from "@/sync/react";
 
+type CalendarSearch = {
+  /** The month that is shown, "2026-11", where it is not this one. */
+  month?: string;
+};
+
 export const Route = createFileRoute("/_app/queue/calendar")({
+  validateSearch: ({ month }): CalendarSearch =>
+    typeof month === "string" && monthFromSearch(month) ? { month } : {},
   component: Calendar,
 });
 
@@ -44,14 +59,18 @@ const kindStyles: Record<CalendarEntry["kind"], string> = {
   failed: "border-destructive/50 bg-destructive/10",
 };
 
-/** How many posts a day of the grid lists before it counts the rest. */
+/**
+ * How many posts a day of the grid lists before it counts the rest, which
+ * a press on the count shows.
+ */
 const shownPerDay = 3;
 
 /**
  * A month of posts: those that are scheduled, at their times, those of
  * the queue, at their slots, and those that went out. On a wide screen
- * it is a grid of weeks. On a phone, where seven columns leave no room
- * for a word, it is the days of the month that have a post, as a list.
+ * it is a grid of weeks. On a phone and a tablet, where seven columns
+ * leave no room for a word next to a time, it is the days of the month
+ * that have a post, as a list.
  * Read from the local copy, on the clocks of the time zone of the
  * workspace.
  */
@@ -60,9 +79,20 @@ function Calendar() {
   const { timeZone } = useSynced(selectSchedule);
   const now = useNow();
   const today = dayOfTime(now, timeZone);
-  // Null follows the month of today, also over midnight at its end.
-  const [chosen, setChosen] = useState<Month | null>(null);
-  const month = chosen ?? monthOf(now, timeZone);
+  // In the address, for the way back from a post. An address without one
+  // follows the month of today, also over midnight at its end.
+  const chosen = monthFromSearch(Route.useSearch().month);
+  const thisMonth = monthOf(now, timeZone);
+  const month = chosen ?? thisMonth;
+  const navigate = Route.useNavigate();
+  const show = (next: Month) => {
+    const search = monthToSearch(next);
+    void navigate({
+      search: search === monthToSearch(thisMonth) ? {} : { month: search },
+      // One step back leaves the calendar, however many months were seen.
+      replace: true,
+    });
+  };
   const days = useMemo(
     () => entriesByDay(entries, timeZone),
     [entries, timeZone],
@@ -81,8 +111,8 @@ function Calendar() {
         <Button
           variant="outline"
           size="sm"
-          disabled={chosen === null}
-          onClick={() => setChosen(null)}
+          disabled={chosen === undefined}
+          onClick={() => show(thisMonth)}
         >
           Today
         </Button>
@@ -90,7 +120,7 @@ function Calendar() {
           variant="outline"
           size="icon-sm"
           aria-label="Previous month"
-          onClick={() => setChosen(addMonths(month, -1))}
+          onClick={() => show(addMonths(month, -1))}
         >
           <ChevronLeft aria-hidden="true" />
         </Button>
@@ -98,14 +128,14 @@ function Calendar() {
           variant="outline"
           size="icon-sm"
           aria-label="Next month"
-          onClick={() => setChosen(addMonths(month, 1))}
+          onClick={() => show(addMonths(month, 1))}
         >
           <ChevronRight aria-hidden="true" />
         </Button>
       </div>
 
       {/* The grid, where there is room for it. */}
-      <table className="hidden w-full table-fixed border-collapse md:table">
+      <table className="hidden w-full table-fixed border-collapse lg:table">
         <caption className="sr-only">{monthName(month)}</caption>
         <thead>
           <tr>
@@ -156,8 +186,26 @@ function Calendar() {
                         </li>
                       ))}
                       {posts.length > shownPerDay && (
-                        <li className="px-1 text-xs text-muted-foreground">
-                          {posts.length - shownPerDay} more
+                        <li>
+                          <Popover>
+                            <PopoverTrigger
+                              aria-label={`${posts.length - shownPerDay} more on ${dayName(day)}`}
+                              className="block w-full rounded-md px-1 py-0.5 text-left text-xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              {posts.length - shownPerDay} more
+                            </PopoverTrigger>
+                            <PopoverContent align="start">
+                              <PopoverTitle>{dayName(day)}</PopoverTitle>
+                              {/* All of the day, also what the grid shows.
+                                  The padding is room for the ring of the
+                                  focus, which scrolling would cut off. */}
+                              <DayPosts
+                                posts={posts}
+                                timeZone={timeZone}
+                                className="-m-1 max-h-72 overflow-y-auto p-1"
+                              />
+                            </PopoverContent>
+                          </Popover>
                         </li>
                       )}
                     </ul>
@@ -169,8 +217,8 @@ function Calendar() {
         </tbody>
       </table>
 
-      {/* The days that have a post, on a phone. */}
-      <div className="md:hidden">
+      {/* The days that have a post, where the grid has no room. */}
+      <div className="lg:hidden">
         {inMonth.length === 0 ? (
           <p className="rounded-lg border border-dashed px-3 py-8 text-center text-muted-foreground">
             Nothing in {monthName(month)}.
@@ -188,13 +236,7 @@ function Calendar() {
                   {dayName(day)}
                   {day.key === today && " · Today"}
                 </h3>
-                <ul className="flex flex-col gap-1">
-                  {(days.get(day.key) ?? []).map((entry) => (
-                    <li key={entry.id}>
-                      <EntryLink entry={entry} timeZone={timeZone} />
-                    </li>
-                  ))}
-                </ul>
+                <DayPosts posts={days.get(day.key) ?? []} timeZone={timeZone} />
               </li>
             ))}
           </ul>
@@ -221,10 +263,33 @@ function Calendar() {
   );
 }
 
+/** The posts of one day, each on lines of its own. */
+function DayPosts({
+  posts,
+  timeZone,
+  className,
+}: {
+  posts: readonly CalendarEntry[];
+  timeZone: string;
+  className?: string;
+}) {
+  return (
+    <ul className={cn("flex flex-col gap-1", className)}>
+      {posts.map((entry) => (
+        <li key={entry.id}>
+          <EntryLink entry={entry} timeZone={timeZone} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
- * A post of the calendar: its time, what it is and how it begins. It
- * leads to where the post is: the list of the queue for one that is to
- * go out, the Sent screen for one that has.
+ * A post of the calendar: its time, what it is, and on a line of its own
+ * how it begins, which a column of the grid has no room for next to a
+ * time of a 12-hour clock. It
+ * leads to the post where it is: in the list of the queue for one that is
+ * to go out, on the Sent screen for one that has.
  */
 function EntryLink({
   entry,
@@ -241,7 +306,7 @@ function EntryLink({
     entry.kind === "held";
   const className = cn(
     "block rounded-md border outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
-    compact ? "truncate px-1 py-px text-xs" : "px-2.5 py-1.5",
+    compact ? "px-1 py-px text-xs" : "px-2.5 py-1.5",
     kindStyles[entry.kind],
   );
   const content = (
@@ -251,17 +316,15 @@ function EntryLink({
         {kindWords[entry.kind]}
         {compact ? ": " : ""}
       </span>
-      <span className={compact ? undefined : "block truncate"}>
-        {entry.title || "Empty post"}
-      </span>
+      <span className="block truncate">{entry.title || "Empty post"}</span>
     </>
   );
-  return waits ? (
-    <Link to="/queue" className={className}>
-      {content}
-    </Link>
-  ) : (
-    <Link to="/sent" search={{ post: entry.id }} className={className}>
+  return (
+    <Link
+      to={waits ? "/queue" : "/sent"}
+      search={{ post: entry.id }}
+      className={className}
+    >
       {content}
     </Link>
   );
