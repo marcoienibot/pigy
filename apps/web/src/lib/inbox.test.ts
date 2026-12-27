@@ -153,7 +153,7 @@ describe("the inbox", () => {
     expect(
       selectInbox(tables).map((item) =>
         item.kind === "post_failed"
-          ? [item.text, item.deliveries.length]
+          ? [item.title, item.deliveries.length]
           : null,
       ),
     ).toEqual([
@@ -198,7 +198,7 @@ describe("a scheduled post that was held", () => {
         id: late.id,
         kind: "post_held",
         postId: late.id,
-        text: "Out on Monday",
+        title: "Out on Monday",
         createdAt: 1000,
         unread: true,
       },

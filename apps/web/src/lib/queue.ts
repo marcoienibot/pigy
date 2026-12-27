@@ -17,6 +17,8 @@ import {
   timeOf,
 } from "@pigy/core";
 import { type Channel, selectChannels } from "@/lib/channels";
+import { selectPartImages } from "@/lib/media";
+import { namingLines, textsOf } from "@/lib/post-name";
 
 /**
  * What the Queue screen, the calendar and the posting schedule show: the
@@ -264,7 +266,10 @@ export type QueueItem = {
    * order and can leave numbers out.
    */
   position: number | null;
-  /** The first line that has something in it. */
+  /**
+   * The first line that has something in it, or for a post without words
+   * what it has attached. Empty for a post with nothing in it.
+   */
   title: string;
   /** What follows the title, on one line. */
   snippet: string;
@@ -295,6 +300,7 @@ export function selectQueue(tables: Tables): QueueItem[] {
     if (of) of.push(part);
     else parts.set(part.postId, [part]);
   }
+  const images = selectPartImages(tables);
   const channels = selectChannels(tables);
   const goesTo = new Map<string, Set<string>>();
   for (const target of tables.post_target.values()) {
@@ -318,10 +324,9 @@ export function selectQueue(tables: Tables): QueueItem[] {
 
   const items = [...scheduled.values()].map((post): QueueItem => {
     const all = parts.get(post.id) ?? [];
-    let lines = linesOf(ownParts(all));
     // A post whose every account has a text of its own can have none
     // itself: it is called by what one of them gets.
-    if (lines.length === 0) lines = linesOf(all);
+    const lines = namingLines(textsOf(all, images));
     return {
       id: post.id,
       mode: post.mode === "queue" ? "queue" : "custom",
@@ -376,12 +381,6 @@ export function elsewhere(post: Row<"post"> | undefined): {
       };
   }
 }
-
-const linesOf = (parts: readonly { text: string }[]) =>
-  parts
-    .flatMap((part) => part.text.split("\n"))
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
 
 /** The posts of the queue among `items`, in the order of the queue. */
 export function inQueueOrder(items: readonly QueueItem[]): QueueItem[] {
@@ -704,6 +703,7 @@ export function selectCalendar(tables: Tables): CalendarEntry[] {
     const time = sentAt ?? queuedAt;
     if (time !== null && time > (went.get(postId) ?? 0)) went.set(postId, time);
   }
+  const images = selectPartImages(tables);
   const entries: CalendarEntry[] = [];
   for (const post of tables.post.values()) {
     if (post.status === "draft" || post.trashedAt !== null) continue;
@@ -711,7 +711,7 @@ export function selectCalendar(tables: Tables): CalendarEntry[] {
     // A post of a queue that is paused or has no slots has no day.
     if (time === null || time === undefined) continue;
     const all = texts.get(post.id) ?? [];
-    const [title = ""] = [...linesOf(ownParts(all)), ...linesOf(all)];
+    const [title = ""] = namingLines(textsOf(all, images));
     entries.push({
       id: post.id,
       time,

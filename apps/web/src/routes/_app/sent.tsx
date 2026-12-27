@@ -47,6 +47,7 @@ import { useShortcuts } from "@/lib/keyboard";
 import { useLongList } from "@/lib/long-list";
 import { marksOf } from "@/lib/markup";
 import { networkInfo } from "@/lib/networks";
+import { emptyPost } from "@/lib/post-name";
 import {
   canDelete,
   compactCount,
@@ -319,7 +320,12 @@ const SentItem = memo(function SentItem({
           dir="auto"
           className="line-clamp-6 min-w-0 flex-1 break-words whitespace-pre-wrap"
         >
-          {post.title ? (
+          {!post.inWords ? (
+            // The name of its images, or of a post with nothing in it.
+            post.title || (
+              <span className="text-muted-foreground">{emptyPost}</span>
+            )
+          ) : (
             // Its links, mentions and hashtags, as the networks that
             // got this text take them.
             <MarkedText
@@ -331,8 +337,6 @@ const SentItem = memo(function SentItem({
                 ),
               )}
             />
-          ) : (
-            <span className="text-muted-foreground">Empty post</span>
           )}
         </p>
         {canDelete(post) && (

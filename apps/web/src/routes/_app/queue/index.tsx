@@ -32,6 +32,7 @@ import { useShortcuts } from "@/lib/keyboard";
 import { useLongList } from "@/lib/long-list";
 import { networkInfo } from "@/lib/networks";
 import { undoMs } from "@/lib/notices";
+import { emptyPost } from "@/lib/post-name";
 import {
   claimTimeZone,
   deleteForGood,
@@ -63,8 +64,7 @@ export const Route = createFileRoute("/_app/queue/")({
   component: QueueList,
 });
 
-/** What a post without words is called. */
-const titleOf = ({ title }: Pick<QueueItem, "title">) => title || "Empty post";
+const titleOf = ({ title }: Pick<QueueItem, "title">) => title || emptyPost;
 
 /**
  * The scheduled posts, soonest first: those with a time that somebody

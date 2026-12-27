@@ -1,6 +1,8 @@
 import type { MutatorArgs, Row, Tables } from "@pigy/core";
 import type { Channel } from "@/lib/channels";
+import { selectPartImages } from "@/lib/media";
 import { networkInfo } from "@/lib/networks";
+import { emptyPost, nameOf, textsOf } from "@/lib/post-name";
 import { dayOf } from "@/lib/time";
 
 /**
@@ -19,8 +21,8 @@ export type InboxItem = {
 } & (
   | {
       kind: "post_failed";
-      /** The first words of the post, as it was written. */
-      text: string;
+      /** What the post is called, by its first words: `nameOf`. */
+      title: string;
       /** Where the post was to go, with how each delivery ended. */
       deliveries: { account: string; arrived: boolean; unknown: boolean }[];
       postId: string;
@@ -31,8 +33,8 @@ export type InboxItem = {
        * more than an hour late: the Queue screen has what can be done.
        */
       kind: "post_held";
-      /** The first words of the post, as it was written. */
-      text: string;
+      /** What the post is called, by its first words: `nameOf`. */
+      title: string;
       postId: string;
     }
   | {
@@ -77,14 +79,13 @@ export function selectInbox(tables: Tables): InboxItem[] {
   }
   if (parts.size > 0) {
     for (const part of tables.post_part.values()) {
-      // The text of the post itself, not what is written for one account
-      // in its place.
-      if (part.targetId === null) parts.get(part.postId)?.push(part);
+      parts.get(part.postId)?.push(part);
     }
     for (const target of tables.post_target.values()) {
       targets.get(target.postId)?.push(target);
     }
   }
+  const images = selectPartImages(tables);
   const items: InboxItem[] = [];
   for (const notification of shown) {
     const { id, createdAt, readAt } = notification;
@@ -95,23 +96,16 @@ export function selectInbox(tables: Tables): InboxItem[] {
     ) {
       const postId = notification.postId;
       if (postId === null) continue;
-      const [first] = (parts.get(postId) ?? []).sort(
-        (a, b) => a.position - b.position || (a.id < b.id ? -1 : 1),
-      );
+      const { title } = nameOf(textsOf(parts.get(postId) ?? [], images));
       if (notification.kind === "post_held") {
-        items.push({
-          ...about,
-          kind: "post_held",
-          postId,
-          text: first?.text ?? "",
-        });
+        items.push({ ...about, kind: "post_held", postId, title });
         continue;
       }
       items.push({
         ...about,
         kind: "post_failed",
         postId,
-        text: first?.text ?? "",
+        title,
         deliveries: (targets.get(postId) ?? []).map((target) => ({
           account: accountOf(tables.channel.get(target.channelId)),
           arrived: target.status === "sent",
@@ -203,7 +197,7 @@ export function inboxWords(
         : failed
           ? `${notSent}, and pigy cannot tell whether it reached ${unknown}`
           : `pigy cannot tell whether a post reached ${unknown}`,
-      detail: item.text || "Empty post",
+      detail: item.title || emptyPost,
       action: "See the post",
     };
   }
@@ -211,7 +205,7 @@ export function inboxWords(
     return {
       // As the Queue screen says it, where the post is marked "Missed".
       title: "A scheduled post missed its time and was not sent",
-      detail: item.text || "Empty post",
+      detail: item.title || emptyPost,
       action: "Decide in the queue",
     };
   }

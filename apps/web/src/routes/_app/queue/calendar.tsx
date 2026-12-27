@@ -8,6 +8,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { emptyPost } from "@/lib/post-name";
 import {
   addMonths,
   type CalendarEntry,
@@ -317,7 +318,7 @@ function EntryLink({
         {compact ? ": " : ""}
       </span>
       <span dir="auto" className="block truncate text-left">
-        {entry.title || "Empty post"}
+        {entry.title || emptyPost}
       </span>
     </>
   );

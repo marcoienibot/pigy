@@ -9,7 +9,14 @@ import {
 } from "@pigy/core";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback } from "react";
-import { attachAgain, type PartImages } from "@/lib/media";
+import {
+  attachAgain,
+  imagesOf,
+  type PartImage,
+  type PartImages,
+  selectPartImages,
+} from "@/lib/media";
+import { namingLines, textsOf } from "@/lib/post-name";
 import { useMutate, useSyncedNow } from "@/sync/react";
 
 /** One part of a text, as the editor shows it: its row. */
@@ -36,8 +43,9 @@ export type Draft = {
   untouched: boolean;
   /**
    * The first line that has something in it: of the post's own text, or
-   * of a text for one account where the post's own has nothing. Empty for
-   * an empty draft.
+   * of a text for one account where the post's own has nothing. A draft
+   * without words is called by what it has attached. Empty for an empty
+   * draft.
    */
   title: string;
   /** What follows the title, on one line. */
@@ -55,9 +63,8 @@ type Made = {
   forAccounts: readonly Part[];
   /** How many accounts the draft goes to. */
   targets: number;
-  /** Attachments across all the parts, including texts for single accounts. */
-  images: number;
-  videos: number;
+  /** What each part has attached: of its own text, then of the others. */
+  attached: readonly (readonly PartImage[])[];
 };
 
 /**
@@ -73,64 +80,40 @@ type Made = {
  *
  * The row of the post does not say all of it: an account that is
  * disconnected takes its target and its text with it and leaves the post
- * as it was. So the parts for accounts and the number of targets are
- * compared too.
+ * as it was, and so does an image whose upload has ended. So the parts for
+ * accounts, the number of targets and what is attached are compared too.
  */
 const made = new WeakMap<Row<"post">, Made>();
 
-const same = (a: readonly Part[], b: readonly Part[]) =>
-  a.length === b.length && a.every((part, index) => part === b[index]);
-
-/** The lines of `parts` that have something in them. */
-const linesOf = (parts: readonly Part[]) =>
-  parts
-    .flatMap((part) => part.text.split("\n"))
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
+const same = (a: readonly unknown[], b: readonly unknown[]) =>
+  a.length === b.length && a.every((one, index) => one === b[index]);
 
 function draftOf(
   post: Row<"post">,
   parts: readonly Part[],
   forAccounts: readonly Part[],
   targets: number,
-  images: number,
-  videos: number,
+  images: PartImages,
 ): Draft {
+  const attached = [...parts, ...forAccounts].map(({ id }) =>
+    imagesOf(images, id),
+  );
   const before = made.get(post);
   if (
     before &&
     before.targets === targets &&
-    before.images === images &&
-    before.videos === videos &&
+    same(before.attached, attached) &&
     same(before.draft.parts, parts) &&
     same(before.forAccounts, forAccounts)
   ) {
     return before.draft;
   }
-  let lines = linesOf(parts);
-  if (lines.length === 0) {
-    // A draft whose every account has a text of its own can leave the
-    // post's empty. It is called by the first of those texts that has
-    // something in it, and not "Empty draft".
-    // They are sorted by account, so the parts of one follow each other.
-    const first = forAccounts.find((part) => part.text.trim() !== "");
-    lines = linesOf(
-      forAccounts.filter((part) => part.targetId === first?.targetId),
-    );
-  }
-  // A draft with only attachments is named by what it has.
-  const empty = lines.length === 0 && images === 0 && videos === 0;
-  if (lines.length === 0 && !empty) {
-    if (images && videos) {
-      lines = [
-        `${images} image${images === 1 ? "" : "s"} and ${videos} video${videos === 1 ? "" : "s"}`,
-      ];
-    } else if (videos) {
-      lines = [videos === 1 ? "A video" : `${videos} videos`];
-    } else {
-      lines = [images === 1 ? "An image" : `${images} images`];
-    }
-  }
+  // A draft whose every account has a text of its own can leave the
+  // post's empty. It is called by the first of those texts that has
+  // something in it, and not "Empty draft".
+  const lines = namingLines(textsOf([...parts, ...forAccounts], images));
+  // Something is attached to a draft that is called something.
+  const empty = lines.length === 0;
   const draft = {
     id: post.id,
     parts,
@@ -140,7 +123,7 @@ function draftOf(
     snippet: lines.slice(1).join(" ").slice(0, snippetLength),
     updatedAt: post.updatedAt,
   };
-  made.set(post, { draft, forAccounts, targets, images, videos });
+  made.set(post, { draft, forAccounts, targets, attached });
   return draft;
 }
 
@@ -162,17 +145,7 @@ export function selectDrafts(tables: Tables): Draft[] {
     targets.set(postId, (targets.get(postId) ?? 0) + 1);
   }
 
-  // The images and videos of each post: of the parts of all its texts.
-  const images = new Map<string, number>();
-  const videos = new Map<string, number>();
-  for (const { partId, mediaId } of tables.part_media.values()) {
-    const postId = tables.post_part.get(partId)?.postId;
-    if (!postId) continue;
-    const counts =
-      tables.media.get(mediaId)?.kind === "video" ? videos : images;
-    counts.set(postId, (counts.get(postId) ?? 0) + 1);
-  }
-
+  const images = selectPartImages(tables);
   const drafts: Draft[] = [];
   for (const post of tables.post.values()) {
     const text = texts.get(post.id);
@@ -189,8 +162,7 @@ export function selectDrafts(tables: Tables): Draft[] {
             (a.id < b.id ? -1 : 1),
         ),
         targets.get(post.id) ?? 0,
-        images.get(post.id) ?? 0,
-        videos.get(post.id) ?? 0,
+        images,
       ),
     );
   }

@@ -11,6 +11,7 @@ import {
 import { type Channel, selectChannels } from "@/lib/channels";
 import { imagesOf, type PartImage, selectPartImages } from "@/lib/media";
 import { networkInfo } from "@/lib/networks";
+import { nameOf, textsOf } from "@/lib/post-name";
 
 /**
  * What the Sent screen shows: the posts that were published, or are on
@@ -193,12 +194,14 @@ export type SentPost = {
   /** The images and the videos of these parts, in their order. */
   images: readonly PartImage[];
   /**
-   * What the post is called: the first part of its own text, or, where
-   * that has nothing in it because every account got a text of its own,
-   * the first part with something in it of the first such text. Empty
-   * only for a post without any text.
+   * What the post is called: the first part with something in it of its
+   * own text, or, where that has none because every account got a text of
+   * its own, of the first such text. A post without words is called by
+   * what it has attached. Empty only for one with nothing in it.
    */
   title: string;
+  /** Whether `title` is words of the post, and not pigy's for its images. */
+  inWords: boolean;
   /**
    * When the post was published: when the first of its targets was asked
    * for. A target that is tried again is asked for anew, so a post whose
@@ -335,17 +338,12 @@ export function selectSent(tables: Tables, locale?: string): SentPost[] {
             (order.get(b.channel?.id ?? "") ?? Number.POSITIVE_INFINITY) ||
           (a.id < b.id ? -1 : 1),
       );
-    const hasText = ({ text }: { text: string }) => text.trim() !== "";
     const sent: SentPost = {
       id: post.id,
       status: post.status,
       parts: ordered.map(({ id, text }) => ({ id, text })),
       images: ordered.flatMap(({ id }) => imagesOf(images, id)),
-      title:
-        (ordered[0] && hasText(ordered[0])
-          ? ordered[0]
-          : sentTo.flatMap(({ ownText }) => ownText ?? []).find(hasText)
-        )?.text ?? "",
+      ...nameOf(textsOf(all, images)),
       publishedAt: publishedAt(post, ofPost),
       targets: sentTo,
     };
