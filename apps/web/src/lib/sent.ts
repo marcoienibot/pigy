@@ -210,6 +210,17 @@ function isSent(status: PostStatus): status is SentStatus {
   return status === "sending" || status === "sent" || status === "error";
 }
 
+/** When the first delivery was asked for, also after a retry of another. */
+export function publishedAt(
+  post: Row<"post">,
+  targets: Row<"post_target">[],
+): number {
+  const asked = targets.flatMap(({ queuedAt }) =>
+    queuedAt === null ? [] : [queuedAt],
+  );
+  return asked.length > 0 ? Math.min(...asked) : post.updatedAt;
+}
+
 /**
  * The posts of the Sent screen, the one published last first, with their
  * numbers written in `locale`, or in the language of the browser.
@@ -244,9 +255,6 @@ export function selectSent(tables: Tables, locale?: string): SentPost[] {
     const all = parts.get(post.id) ?? [];
     const ordered = ownParts(all);
     const ofPost = targets.get(post.id) ?? [];
-    const asked = ofPost.flatMap(({ queuedAt }) =>
-      queuedAt === null ? [] : [queuedAt],
-    );
     const sentTo = ofPost
       .map((target): SentTarget => {
         const channel = tables.channel.get(target.channelId) ?? null;
@@ -299,7 +307,7 @@ export function selectSent(tables: Tables, locale?: string): SentPost[] {
           ? ordered[0]
           : sentTo.flatMap(({ ownText }) => ownText ?? []).find(hasText)
         )?.text ?? "",
-      publishedAt: asked.length > 0 ? Math.min(...asked) : post.updatedAt,
+      publishedAt: publishedAt(post, ofPost),
       targets: sentTo,
     });
   }
@@ -415,7 +423,10 @@ export function targetExplanation(
 }
 
 /** What a post is called on the screen, by its status and its targets. */
-export function postStatusWords(post: SentPost): StatusWords {
+export function postStatusWords(post: {
+  status: SentStatus;
+  targets: Pick<SentTarget, "status">[];
+}): StatusWords {
   switch (post.status) {
     case "sending":
       return { label: "Sending", tone: "busy" };

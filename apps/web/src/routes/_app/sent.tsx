@@ -102,7 +102,11 @@ function Sent() {
   const found = posts.some(({ id }) => id === wanted);
   const shown = useRef<string>(undefined);
   useEffect(() => {
-    if (!wanted || !found || shown.current === wanted) return;
+    if (!wanted || !found) {
+      shown.current = undefined;
+      return;
+    }
+    if (shown.current === wanted) return;
     shown.current = wanted;
     const item = list.current?.querySelector<HTMLElement>(
       `[data-post="${wanted}"]`,

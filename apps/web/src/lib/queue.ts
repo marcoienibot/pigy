@@ -75,6 +75,11 @@ export function deviceTimeZone(): string {
   }
 }
 
+/** For the command that pauses the queue, without looking through the posts. */
+export function selectQueuePaused(tables: Tables): boolean {
+  return (tables.settings.get(settingsId) ?? defaultSettings).queuePaused;
+}
+
 export function selectSchedule(
   tables: Tables,
   device = deviceTimeZone(),

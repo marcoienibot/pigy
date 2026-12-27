@@ -1,9 +1,10 @@
-import { environments } from "@pigy/core";
+import { environments, type Row } from "@pigy/core";
 import {
   useNavigate,
   useRouteContext,
   useRouter,
 } from "@tanstack/react-router";
+import { defaultFilter } from "cmdk";
 import {
   Bell,
   CalendarClock,
@@ -30,9 +31,12 @@ import {
   type ReactNode,
   use,
   useCallback,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { type Theme, useTheme } from "@/components/theme-provider";
 import {
   Command,
@@ -47,19 +51,22 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 import { environmentIcons } from "@/components/workspace-switch";
 import { overChannels } from "@/lib/channels";
-import { useNewDraft } from "@/lib/drafts";
+import { focusWhenOpened, useNewDraft } from "@/lib/drafts";
 import { useEditorCommands } from "@/lib/editor-commands";
+import { findPosts, postLabel, selectPostTexts } from "@/lib/find-posts";
 import { useInstall } from "@/lib/install";
 import {
   dialogIsOpen,
   modKey,
+  takeFocus,
   useKeyDown,
   useShortcuts,
   withMod,
 } from "@/lib/keyboard";
 import { namedScreen } from "@/lib/palette";
-import { selectSchedule } from "@/lib/queue";
+import { selectQueuePaused, selectSchedule } from "@/lib/queue";
 import { useReloadToUpdate, useUpdateOffer } from "@/lib/reload-to-update";
+import { useNow } from "@/lib/time";
 import {
   environmentLabels,
   hasScreen,
@@ -85,6 +92,14 @@ const themes: { theme: Theme; label: string; icon: typeof Sun }[] = [
 
 const PaletteContext = createContext<(() => void) | null>(null);
 
+// Posts have matched already. Give them all the same, last score so
+// cmdk keeps their order and counts them for "Nothing found." too.
+// forceMount would show them without counting them.
+const filter: typeof defaultFilter = (value, search, keywords) =>
+  value.startsWith("post:")
+    ? Number.MIN_VALUE
+    : defaultFilter(value, search.trim(), keywords);
+
 /** Returns the function that opens the command palette. */
 export function useOpenCommandPalette(): () => void {
   const open = use(PaletteContext);
@@ -109,9 +124,13 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   const [open, setOpenState] = useState(false);
   // What is typed into the palette, which begins empty every time.
   const [search, setSearch] = useState("");
+  const [selected, setSelected] = useState("");
   const setOpen = useCallback((open: boolean) => {
     setOpenState(open);
-    if (!open) setSearch("");
+    if (!open) {
+      setSearch("");
+      setSelected("");
+    }
   }, []);
   const navigate = useNavigate();
   const router = useRouter();
@@ -127,7 +146,7 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   // What the editor offers for the draft that is open, if one is and it
   // can go out.
   const editor = useEditorCommands();
-  const { paused } = useSynced(selectSchedule);
+  const paused = useSynced(selectQueuePaused);
   const mutate = useMutate();
   /** The screens that the workspace has. */
   const shown = screens.filter(({ to }) =>
@@ -156,6 +175,28 @@ export function CommandPalette({ children }: { children: ReactNode }) {
     command();
   };
   const show = useMemo(() => () => setOpen(true), [setOpen]);
+  const openPost = ({ id, status }: Row<"post">) => {
+    setOpen(false);
+    const { pathname, search } = router.state.location;
+    const draft = status === "draft";
+    const to = draft ? "/" : status === "scheduled" ? "/queue" : "/sent";
+    // The screens give the post the keyboard when the address changes.
+    // For the same post again, do it here once the dialog has let go.
+    if (pathname === to && (draft ? search.draft : search.post) === id) {
+      requestAnimationFrame(() =>
+        takeFocus(
+          document.querySelector<HTMLElement>(
+            draft ? "textarea[data-part]" : `[data-post="${id}"]`,
+          ),
+        ),
+      );
+    } else if (draft) {
+      focusWhenOpened(id);
+      void navigate({ to: "/", search: { draft: id } });
+    } else {
+      void navigate({ to, search: { post: id } });
+    }
+  };
 
   return (
     <PaletteContext value={show}>
@@ -164,11 +205,16 @@ export function CommandPalette({ children }: { children: ReactNode }) {
         open={open}
         onOpenChange={setOpen}
         title="Commands"
-        description="Search for something to do or a screen to go to."
+        description="Find a command, a screen or a post in this workspace."
       >
-        <Command>
+        <Command
+          label="Search commands, screens and posts"
+          filter={filter}
+          value={selected}
+          onValueChange={setSelected}
+        >
           <CommandInput
-            placeholder="Type a command or search…"
+            placeholder="Search commands, screens and posts…"
             value={search}
             onValueChange={setSearch}
           />
@@ -379,6 +425,14 @@ export function CommandPalette({ children }: { children: ReactNode }) {
                 )}
               </CommandGroup>
             )}
+            {open && search.trim() !== "" && (
+              <MatchingPosts
+                search={search}
+                openPost={openPost}
+                selected={selected}
+                select={setSelected}
+              />
+            )}
           </CommandList>
           <div className="flex items-center justify-end gap-3 border-t px-3 py-2 text-xs text-muted-foreground">
             <span className="flex items-center gap-1">
@@ -396,5 +450,97 @@ export function CommandPalette({ children }: { children: ReactNode }) {
         </Command>
       </CommandDialog>
     </PaletteContext>
+  );
+}
+
+/** Only while the palette is open and there is something to look for. */
+function MatchingPosts({
+  search,
+  openPost,
+  selected,
+  select,
+}: {
+  search: string;
+  openPost: (post: Row<"post">) => void;
+  selected: string;
+  select: (value: string) => void;
+}) {
+  const texts = useSynced(selectPostTexts);
+  const schedule = useSynced(selectSchedule);
+  const now = useNow();
+  const { posts, more } = useMemo(
+    () => findPosts(texts, search),
+    [texts, search],
+  );
+  // Typing picks the first match as usual. If a change on another
+  // device takes away the selected post, Enter must not run a command
+  // in its place. Let cmdk finish removing the items and choosing its
+  // default before giving the choice to another post, or to nothing.
+  const previous = useRef(search);
+  useLayoutEffect(() => {
+    const same = previous.current === search;
+    previous.current = search;
+    if (
+      same &&
+      selected.startsWith("post:") &&
+      !posts.some(({ post }) => `post:${post.id}` === selected)
+    ) {
+      // With an empty value cmdk picks a command when a post comes
+      // back. "post:" names no item but keeps the choice here.
+      const next = `post:${posts[0]?.post.id ?? ""}`;
+      if (next === selected) return;
+      queueMicrotask(() => {
+        // The next key can be Enter, before another render.
+        flushSync(() => select(next));
+        document
+          .querySelector('[cmdk-item][aria-selected="true"]')
+          ?.scrollIntoView({ block: "nearest" });
+      });
+    }
+  }, [posts, search, selected, select]);
+  if (!posts.length) return null;
+  return (
+    <CommandGroup
+      heading={more ? `Posts · More than ${posts.length} matches` : "Posts"}
+    >
+      {posts.map((entry) => {
+        const { post, snippet } = entry;
+        const { id, status } = post;
+        const Icon =
+          status === "draft"
+            ? PenLine
+            : status === "scheduled"
+              ? CalendarClock
+              : Send;
+        return (
+          <CommandItem
+            key={id}
+            value={`post:${id}`}
+            onSelect={() => openPost(post)}
+          >
+            <Icon aria-hidden="true" />
+            <span className="min-w-0">
+              <span className="block text-xs text-muted-foreground">
+                {postLabel(entry, schedule, now)}
+              </span>
+              <span className="line-clamp-3 wrap-anywhere">
+                {snippet.map(({ start, text, match }) =>
+                  match ? (
+                    <mark
+                      key={start}
+                      className="rounded-xs bg-amber-200/70 font-medium text-inherit dark:bg-amber-400/25"
+                    >
+                      {text}
+                    </mark>
+                  ) : (
+                    text
+                  ),
+                )}
+              </span>
+            </span>
+          </CommandItem>
+        );
+      })}
+    </CommandGroup>
   );
 }

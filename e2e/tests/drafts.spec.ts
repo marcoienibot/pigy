@@ -1,5 +1,6 @@
 import {
   backToList,
+  connectionOf,
   draftRow,
   draftRows,
   editor,
@@ -342,6 +343,66 @@ test("on a phone the editor takes the screen and leads back to the list", async 
   await expect(
     page.getByRole("heading", { name: "No drafts yet" }),
   ).toBeVisible();
+});
+
+test("the command palette never picks a command in place of a post that disappears", async ({
+  ownPage: page,
+  otherDevice,
+  isMobile,
+}) => {
+  await writeDraft(page, isMobile, "Afternoon pause");
+  await writeDraft(page, isMobile, "Morning pause");
+  await writeDraft(page, isMobile, "Lunch pause");
+  await expectSync(page, "Synced");
+  const connection = await connectionOf(page);
+  // Only sockets opened from here on go through the connection.
+  await page.reload();
+  await expectSync(page, "Synced");
+  const other = await otherDevice();
+  const remove = async (text: string) => {
+    await draftRow(other, text).click();
+    await other.getByRole("button", { name: "Delete draft" }).click();
+    await expect(draftRow(other, text)).toHaveCount(0);
+  };
+
+  // The first device gets both deletions in the same patch when it
+  // connects again. The search stays as it was.
+  await connection.cut();
+  await expectSync(page, "Offline");
+  await page.keyboard.press("ControlOrMeta+k");
+  const palette = page.getByRole("dialog", { name: "Commands" });
+  const selected = palette.getByRole("option", { selected: true });
+  await palette.getByRole("combobox").fill("pause");
+  await expect(selected).toHaveText("Pause the queue");
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await expect(selected).toContainText("Lunch pause");
+  await remove("Lunch pause");
+  await remove("Morning pause");
+  await expectSync(other, "Synced");
+  await connection.restore();
+  await expect(selected).toContainText("Afternoon pause");
+  await page.keyboard.press("Enter");
+  await expect(editor(page)).toHaveValue("Afternoon pause");
+
+  // When the last one goes, Enter must not pause the queue, even
+  // after another match arrives.
+  await page.keyboard.press("ControlOrMeta+k");
+  await palette.getByRole("combobox").fill("pause");
+  await page.keyboard.press("End");
+  await expect(selected).toContainText("Afternoon pause");
+  await remove("Afternoon pause");
+  await expect(
+    palette.getByRole("option").filter({ hasText: "Afternoon pause" }),
+  ).toHaveCount(0);
+  await expect(selected).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(palette).toBeVisible();
+  await writeDraft(other, isMobile, "Another pause");
+  await expect(selected).toContainText("Another pause");
+  await page.keyboard.press("Enter");
+  await expect(editor(page)).toHaveValue("Another pause");
 });
 
 test("the command palette creates a draft, changes the theme and goes to a screen", async ({

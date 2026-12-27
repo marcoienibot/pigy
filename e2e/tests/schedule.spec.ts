@@ -16,6 +16,8 @@ import {
   publishDraft,
   publishPanel,
   sentPost,
+  serviceWorkerAnswersFor,
+  writeDraft,
 } from "../app.ts";
 import { expect, type Page, signIn, test } from "../fixtures.ts";
 import {
@@ -407,6 +409,81 @@ test("the word queue in the command palette leads to the Queue screen, and does 
   await palette.getByRole("combobox").fill("pause");
   await page.keyboard.press("Enter");
   await expect(page.getByText("The queue is paused.")).toBeVisible();
+});
+
+test("the command palette finds posts offline and takes the keyboard to each one", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  const { sandbox } = await workspacesOf(page);
+  const channel = await connectInSandbox(page, sandbox, grace);
+  const sent = await publishNow(page, sandbox, channel, "On the ferry");
+  await openScreen(page, "Drafts");
+  await addToQueue(page, "In the ferry queue");
+  await expectSync(page, "Synced");
+  await serviceWorkerAnswersFor(page);
+  await page.context().setOffline(true);
+  // This one exists only on the device.
+  const draft = "Field notes\nThe Café by the ferry";
+  await writeDraft(page, isMobile, draft);
+
+  const palette = page.getByRole("dialog", { name: "Commands" });
+  const options = palette.getByRole("option");
+  const find = async (words: string) => {
+    await page.keyboard.press("ControlOrMeta+k");
+    await expect(palette.getByRole("combobox")).toBeFocused();
+    await page.keyboard.type(words);
+  };
+  await find("queue ");
+  await expect(options.first()).toHaveText("Queue");
+  await expect(options.last()).toContainText("In the ferry queue");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/queue$/);
+
+  // In the other order and without the accent. The palette's own
+  // matching of commands would find nothing by these words.
+  await find("ferry cafe");
+  await expect(options).toContainText([/Draft.*Café by the ferry/]);
+  await page.keyboard.press("Enter");
+  await expect(editor(page)).toBeFocused();
+  await expect(editor(page)).toHaveValue(draft);
+
+  await find("ferry");
+  await expect(options).toHaveText([/Draft/, /Queued/, /Sent/]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/queue\?post=/);
+  const queued = page
+    .locator("[data-post]")
+    .filter({ hasText: "In the ferry queue" });
+  await expect(queued).toBeFocused();
+
+  // The keyboard has left the row. Asking for it again takes it back,
+  // even though the address is already that of the post.
+  await page.keyboard.press("Tab");
+  await find("ferry queue");
+  await page.keyboard.press("Enter");
+  await expect(queued).toBeFocused();
+
+  // The navigation clears the choice in the address, on both screens.
+  // The next search can bring the very same row back into view.
+  await openScreen(page, "Queue");
+  await expect(page).toHaveURL("/queue");
+  await find("ferry queue");
+  await page.keyboard.press("Enter");
+  await expect(queued).toBeFocused();
+
+  await find("ferry");
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(`/sent?post=${sent.post.id}`);
+  await expect(sentPost(page, "On the ferry")).toBeFocused();
+  await openScreen(page, "Sent");
+  await expect(page).toHaveURL("/sent");
+  await find("ferry");
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(sentPost(page, "On the ferry")).toBeFocused();
 });
 
 test("the keys and the command palette schedule the open draft, and a draft that cannot go out is not offered", async ({
