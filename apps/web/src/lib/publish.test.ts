@@ -16,6 +16,7 @@ import {
   readersOf,
   selectDraftTargets,
   selectOwnTexts,
+  unreadNote,
   wholeMetersOf,
 } from "@/lib/publish";
 import {
@@ -383,6 +384,27 @@ describe("the counters of a part", () => {
     expect(readersOf(choices, null)).toEqual([mastodon]);
     // The text of one account: that account.
     expect(readersOf(choices, bluesky.id)).toEqual([bluesky]);
+  });
+
+  it("says that nobody gets the post's text only while every chosen account has its own", () => {
+    const note = (chosen: string[], own: string[]) =>
+      unreadNote(
+        composeParts(
+          [{ text: "Hello" }],
+          [mastodon, bluesky, twin],
+          new Set(chosen),
+          new Map(own.map((id) => [id, [{ text: "Hi" }]])),
+        ).choices,
+      );
+    expect(note([mastodon.id], [mastodon.id])).toBe(
+      "No account gets this text: @ada@mastodon.example has its own.",
+    );
+    expect(note([mastodon.id, bluesky.id], [mastodon.id, bluesky.id])).toBe(
+      "No account gets this text: @ada@mastodon.example and @ada.bsky.test have their own.",
+    );
+    // One account gets it, and with none chosen nothing is missed.
+    expect(note([mastodon.id, bluesky.id], [bluesky.id])).toBeNull();
+    expect(note([], [])).toBeNull();
   });
 
   it("has one counter for the accounts that take the same, named by their network", () => {

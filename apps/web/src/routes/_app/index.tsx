@@ -97,6 +97,7 @@ import {
   selectDraftTargets,
   selectOwnTexts,
   targetsOf,
+  unreadNote,
   wholeMetersOf,
 } from "@/lib/publish";
 import { timeAgo, useNow } from "@/lib/time";
@@ -1240,6 +1241,7 @@ function Editor({
     (choice) => choice.chosen && !choice.own,
   );
   const alone = parts.length === 1;
+  const unread = reader ? null : unreadNote(composer.choices);
   const wholeMeters = wholeMetersOf(gauges, parts);
 
   return (
@@ -1345,6 +1347,11 @@ function Editor({
                 </button>
               ))}
             </div>
+            {unread && (
+              <p role="status" className="break-words text-muted-foreground">
+                {unread}
+              </p>
+            )}
             {reader && (
               <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
                 <span>

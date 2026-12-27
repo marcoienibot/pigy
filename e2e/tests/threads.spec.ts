@@ -517,6 +517,42 @@ test("a draft with nothing of its own and a text for an account is no empty draf
   await expect(draftRows(page)).toHaveCount(2);
 });
 
+test("the editor says so while no chosen account gets the post's text, and publishes all the same", async ({
+  ownPage: page,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await connectSimulatedBluesky(page, graceOnBluesky);
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("At four");
+  await channelChoice(page, grace).click();
+  await draftEditor(page)
+    .getByRole("button", { name: `Customize for ${grace}` })
+    .click();
+  const texts = draftEditor(page).getByRole("group", { name: "Text to edit" });
+  const unread = draftEditor(page)
+    .getByRole("status")
+    .filter({ hasText: "No account gets this text" });
+  // Not next to the text of the account, which the account gets.
+  await expect(draftEditor(page)).toContainText(
+    `Only ${grace} gets this text.`,
+  );
+  await expect(unread).toHaveCount(0);
+
+  await texts.getByRole("button", { name: "Post text" }).click();
+  await expect(unread).toContainText(`${grace} has its own`);
+  expect(await overflowOf(page)).toBe(0);
+  // Another account gets it: then it is not true any more.
+  await channelChoice(page, graceOnBluesky).click();
+  await expect(unread).toHaveCount(0);
+  await channelChoice(page, graceOnBluesky).click();
+  await expect(unread).toBeVisible();
+  await expect(
+    publishPanel(page).getByRole("button", { name: "Publish now" }),
+  ).toBeEnabled();
+});
+
 test("a text for an account that has grown longer than one step carries comes back whole, with the account that was left out and with the draft that was deleted", async ({
   ownPage: page,
 }) => {

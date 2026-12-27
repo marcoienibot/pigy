@@ -504,6 +504,20 @@ export function readersOf(
 }
 
 /**
+ * What the editor says next to the post's text when no account gets it,
+ * because each that is chosen has a text of its own: whose texts go out
+ * in its place. Null while an account gets it, or none is chosen.
+ */
+export function unreadNote(choices: readonly Choice[]): string | null {
+  const own = choices.filter((choice) => choice.own);
+  if (own.length === 0 || readersOf(choices, null).length > 0) return null;
+  const handles = new Intl.ListFormat("en").format(
+    own.map(({ channel }) => channel.handle),
+  );
+  return `No account gets this text: ${handles} ${own.length === 1 ? "has its" : "have their"} own.`;
+}
+
+/**
  * Who a post goes to, in a few words: the handle of the one channel, or how
  * many there are.
  */
