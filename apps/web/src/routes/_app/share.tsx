@@ -18,7 +18,7 @@ import {
   showingFiles,
 } from "@/lib/share";
 import { environmentLabels } from "@/lib/workspace";
-import { useMutate, useSyncState } from "@/sync/react";
+import { useMutate, useSyncState, useTogether } from "@/sync/react";
 
 /**
  * Where what another app shares to pigy arrives: the share target of the
@@ -54,6 +54,7 @@ function Share() {
   const { workspace, me, store } = Route.useRouteContext();
   const navigate = useNavigate();
   const mutate = useMutate();
+  const together = useTogether();
   const { unsaved } = useSyncState();
   // From the address as the browser has it: see `sharedFrom`. Read once,
   // when the screen is made, which it is anew in the other workspace when
@@ -140,10 +141,12 @@ function Share() {
     }
     const id = uuidv7(new Date());
     const partId = uuidv7(new Date());
-    mutate("post.create", { id, partId, text });
-    for (const file of pending) {
-      attachCheckedFile(file, partId, file.mediaId, mutate);
-    }
+    together(() => {
+      mutate("post.create", { id, partId, text });
+      for (const file of pending) {
+        attachCheckedFile(file, partId, file.mediaId, mutate);
+      }
+    });
     // Files and draft live in separate databases. Keep the original
     // share while the workspace retries a failed write, even offline.
     // Leaving the screen must not redirect a different workspace.

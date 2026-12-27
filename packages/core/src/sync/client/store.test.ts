@@ -104,6 +104,46 @@ it("shows a mutation before it is stored", async () => {
   expect(store.getView()).toBe(view);
 });
 
+it("shows what is made together at once, and stores each mutation", async () => {
+  const { store } = await browser().tab();
+  const shown: string[][] = [];
+  store.subscribe(() => {
+    shown.push(texts(store));
+  });
+
+  const before = store.getView();
+  const made = store.together(() => {
+    const first = createDraft(store, "First");
+    // As one: a caller cannot know whether what it calls gathers too.
+    store.together(() => createDraft(store, "Second"));
+    store.mutate("part.setText", { id: first.partId, text: "Rewritten" });
+    // Not computed yet, which is what takes the time.
+    expect(store.getView()).toBe(before);
+    return first;
+  });
+
+  expect(shown).toEqual([["Rewritten", "Second"]]);
+  expect(store.getView().post.has(made.id)).toBe(true);
+  await settle();
+  expect(store.head.outbox.map(({ name }) => name)).toEqual([
+    "post.create",
+    "post.create",
+    "part.setText",
+  ]);
+  expect(store.getState()).toMatchObject({ pending: 3, unsaved: 0 });
+
+  // What was made before something went wrong is stored, so it shows.
+  expect(() =>
+    store.together(() => {
+      createDraft(store, "Third");
+      throw new Error("A bug");
+    }),
+  ).toThrow("A bug");
+  expect(texts(store)).toEqual(["Rewritten", "Second", "Third"]);
+  createDraft(store, "Fourth");
+  expect(texts(store)).toEqual(["Fourth", "Rewritten", "Second", "Third"]);
+});
+
 it("has the unconfirmed mutations again after a restart, and goes on counting", async () => {
   const device = browser();
   const first = await device.tab();

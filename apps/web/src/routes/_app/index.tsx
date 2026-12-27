@@ -110,6 +110,7 @@ import {
   useSynced,
   useSyncedNow,
   useSyncState,
+  useTogether,
 } from "@/sync/react";
 
 type DraftsSearch = {
@@ -166,6 +167,7 @@ function Drafts() {
   const navigate = Route.useNavigate();
   const drafts = useSynced(selectDrafts);
   const mutate = useMutate();
+  const together = useTogether();
   const newDraft = useNewDraft();
   const open = drafts.find((draft) => draft.id === openId);
   const [wide, setWide] = useState(isWide);
@@ -259,11 +261,8 @@ function Drafts() {
     // which is to go where the deleted one was. With the images that each
     // part had, which were not deleted with the draft: the server keeps
     // one that is in no part for a day.
-    const id = makeDraft(
-      mutate,
-      { parts: draft.parts, accounts: went, images },
-      tablesNow().channel,
-    );
+    const content = { parts: draft.parts, accounts: went, images };
+    const id = together(() => makeDraft(mutate, content, tablesNow().channel));
     moveWasScheduled(workspace.id, draft.id, id);
     // The notice that was pressed leaves the page, and the keyboard with
     // it: it goes into the text of the draft, and not to the page, where
@@ -812,6 +811,7 @@ function Editor({
   onPublished: () => void;
 }) {
   const mutate = useMutate();
+  const together = useTogether();
   const navigate = Route.useNavigate();
   const tablesNow = useSyncedNow();
   const channels = useSynced(selectChannels);
@@ -1043,14 +1043,16 @@ function Editor({
             const text = textOf(part);
             if (!text || text.length >= maxParts) return;
             const id = uuidv7(new Date());
-            mutate("part.add", {
-              id,
-              postId: draft.id,
-              channelId,
-              afterId: before?.id ?? null,
-              text: part.text,
+            together(() => {
+              mutate("part.add", {
+                id,
+                postId: draft.id,
+                channelId,
+                afterId: before?.id ?? null,
+                text: part.text,
+              });
+              attachAgain(mutate, id, images);
             });
-            attachAgain(mutate, id, images);
             returnTo(channelId, id);
           },
         },
@@ -1144,16 +1146,18 @@ function Editor({
       id: uuidv7(new Date()),
       text,
     }));
-    mutate("target.customize", {
-      postId: draft.id,
-      channelId: channel.id,
-      parts,
-    });
-    // The text of an account begins as the post's, with its images: they
-    // are the account's own from here on, to take out or to add to.
-    parts.forEach(({ id }, index) => {
-      const from = draft.parts[index];
-      if (from) attachAgain(mutate, id, imagesOf(partImages, from.id));
+    together(() => {
+      mutate("target.customize", {
+        postId: draft.id,
+        channelId: channel.id,
+        parts,
+      });
+      // The text of an account begins as the post's, with its images: they
+      // are the account's own from here on, to take out or to add to.
+      parts.forEach(({ id }, index) => {
+        const from = draft.parts[index];
+        if (from) attachAgain(mutate, id, imagesOf(partImages, from.id));
+      });
     });
     // The text is there with the next render, and shown then. The button
     // that was pressed is gone by then, and the keyboard would be left on
@@ -1184,12 +1188,8 @@ function Editor({
           const tables = tablesNow();
           const refused = ownTextRefused(tables, draft.id, channel.id);
           if (!refused) {
-            const [first] = restoreOwnText(
-              mutate,
-              draft.id,
-              channel.id,
-              written,
-              partImages,
+            const [first] = together(() =>
+              restoreOwnText(mutate, draft.id, channel.id, written, partImages),
             );
             if (first) returnTo(channel.id, first);
             return;

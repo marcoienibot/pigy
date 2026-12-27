@@ -67,7 +67,13 @@ import {
   wasScheduled,
   wasWords,
 } from "@/lib/was-scheduled";
-import { useMutate, useSynced, useSyncedNow, useSyncState } from "@/sync/react";
+import {
+  useMutate,
+  useSynced,
+  useSyncedNow,
+  useSyncState,
+  useTogether,
+} from "@/sync/react";
 
 /**
  * Where a draft goes, and when: "Publish now", "Schedule…" and "Add to
@@ -107,6 +113,7 @@ export function PublishPanel({
   const { workspace } = useRouteContext({ from: "/_app" });
   const sandbox = workspace.environment === "sandbox";
   const mutate = useMutate();
+  const together = useTogether();
   const tablesNow = useSyncedNow();
   const navigate = useNavigate();
   const offline = useSyncState().connection === "offline";
@@ -183,14 +190,16 @@ export function PublishPanel({
             takeFocus(chip);
             return;
           }
-          mutate("target.add", {
-            id: uuidv7(new Date()),
-            postId: draft.id,
-            channelId: channel.id,
+          together(() => {
+            mutate("target.add", {
+              id: uuidv7(new Date()),
+              postId: draft.id,
+              channelId: channel.id,
+            });
+            // All of the text, also where it has grown longer than one
+            // step carries.
+            restoreOwnText(mutate, draft.id, channel.id, own, images);
           });
-          // All of the text, also where it has grown longer than one
-          // step carries.
-          restoreOwnText(mutate, draft.id, channel.id, own, images);
           // The notice leaves the page with the press, and the keyboard
           // would be left on the page, where its keys are shortcuts: it
           // goes back to the choice that was taken back, if the draft is

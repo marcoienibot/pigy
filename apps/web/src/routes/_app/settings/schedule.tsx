@@ -31,7 +31,7 @@ import {
   weekdays,
 } from "@/lib/queue";
 import { cn } from "@/lib/utils";
-import { useMutate, useSynced, useSyncedNow } from "@/sync/react";
+import { useMutate, useSynced, useSyncedNow, useTogether } from "@/sync/react";
 
 export const Route = createFileRoute("/_app/settings/schedule")({
   component: PostingSchedule,
@@ -63,6 +63,7 @@ const zoneLabel = (zone: string) => zone.replaceAll("_", " ");
 function PostingSchedule() {
   const schedule = useSynced(selectSchedule);
   const mutate = useMutate();
+  const together = useTogether();
   const tablesNow = useSyncedNow();
   const id = useId();
   const device = deviceTimeZone();
@@ -258,16 +259,18 @@ function PostingSchedule() {
         )}
         <AddSlots
           onAdd={(chosen, minute) => {
-            // The times are on the clocks of the zone that this screen
-            // shows: the workspace gets it now, if it has none.
-            claimTimeZone(mutate, tablesNow());
-            for (const weekday of chosen) {
-              mutate("slot.add", {
-                id: uuidv7(new Date()),
-                weekday,
-                minute,
-              });
-            }
+            together(() => {
+              // The times are on the clocks of the zone that this screen
+              // shows: the workspace gets it now, if it has none.
+              claimTimeZone(mutate, tablesNow());
+              for (const weekday of chosen) {
+                mutate("slot.add", {
+                  id: uuidv7(new Date()),
+                  weekday,
+                  minute,
+                });
+              }
+            });
           }}
         />
       </section>

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { type InboxItem, inboxWords, readAll, selectInbox } from "@/lib/inbox";
 import { timeAgo, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { useMutate, useSynced } from "@/sync/react";
+import { useMutate, useSynced, useTogether } from "@/sync/react";
 
 export const Route = createFileRoute("/_app/inbox")({
   component: Inbox,
@@ -32,6 +32,7 @@ const icons = {
 function Inbox() {
   const items = useSynced(selectInbox);
   const mutate = useMutate();
+  const together = useTogether();
   const now = useNow();
   const anyUnread = items.some((item) => item.unread);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -46,11 +47,13 @@ function Inbox() {
             variant="outline"
             size="sm"
             // All of them, in as many mutations as that takes.
-            onClick={() => {
-              for (const args of readAll(items)) {
-                mutate("notification.read", args);
-              }
-            }}
+            onClick={() =>
+              together(() => {
+                for (const args of readAll(items)) {
+                  mutate("notification.read", args);
+                }
+              })
+            }
           >
             Mark all read
           </Button>

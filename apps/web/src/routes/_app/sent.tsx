@@ -83,6 +83,7 @@ import {
   useSynced,
   useSyncedNow,
   useSyncState,
+  useTogether,
 } from "@/sync/react";
 
 type SentSearch = {
@@ -136,6 +137,7 @@ function Sent() {
     [tablesNow],
   );
   const mutate = useMutate();
+  const together = useTogether();
   const navigate = Route.useNavigate();
   // The screen goes with the first press, and a second one that comes
   // before that would make another draft.
@@ -146,7 +148,7 @@ function Sent() {
       reused.current = true;
       const tables = tablesNow();
       const { content, missing } = contentToReuse(tables, id);
-      const draft = makeDraft(mutate, content, tables.channel);
+      const draft = together(() => makeDraft(mutate, content, tables.channel));
       if (missing) {
         toast("Not everything could be copied", {
           description: missing,
@@ -158,7 +160,7 @@ function Sent() {
       focusWhenOpened(draft);
       void navigate({ to: "/", search: { draft } });
     },
-    [mutate, tablesNow, navigate],
+    [mutate, together, tablesNow, navigate],
   );
   const list = useRef<HTMLOListElement>(null);
   const now = useNow();

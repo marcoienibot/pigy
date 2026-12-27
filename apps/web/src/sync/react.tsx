@@ -77,6 +77,19 @@ export function useMutate() {
   );
 }
 
+/**
+ * Returns `SyncStore.together`: what is changed in the function that it is
+ * given shows at once and not change by change, which a long thread would
+ * take seconds for.
+ */
+export function useTogether() {
+  const store = useStore();
+  return useCallback(
+    <Result,>(make: () => Result) => store.together(make),
+    [store],
+  );
+}
+
 /** How sync is getting on. */
 export function useSyncState(): SyncState {
   const store = useStore();

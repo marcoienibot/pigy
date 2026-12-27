@@ -154,6 +154,8 @@ export class SyncStore {
    * a while after the mutations have been stored: see `refresh`.
    */
   private toldUnstored = false;
+  /** Whether `together` runs, which shows its mutations when it is over. */
+  private gathering = false;
   /**
    * Mutations of this tab that are in the stored outbox and not in the one
    * in memory, by ID and in the order of their IDs. Another tab had written
@@ -272,9 +274,9 @@ export class SyncStore {
   }
 
   /**
-   * Makes a mutation. The view has it when this returns. The server gets
-   * it when it can, and if it rejects it, the view goes back and the
-   * rejection is added to `getRejections()`.
+   * Makes a mutation. The view has it when this returns, or when
+   * `together` does. The server gets it when it can, and if it rejects it,
+   * the view goes back and the rejection is added to `getRejections()`.
    */
   mutate<Name extends MutatorName>(name: Name, args: MutatorArgs<Name>): void {
     const call = { name, args, at: this.options.now().getTime() };
@@ -288,8 +290,25 @@ export class SyncStore {
     } else {
       this.unsaved.push(call);
     }
-    this.refresh(true);
+    if (!this.gathering) this.refresh(true);
     this.save();
+  }
+
+  /**
+   * Runs `make`, which makes several mutations, and shows them all at once
+   * when it returns. The view is computed from every mutation that is not
+   * confirmed, so to compute it after each of hundreds takes seconds.
+   * `make` does not see its own mutations in `getView()`.
+   */
+  together<Result>(make: () => Result): Result {
+    if (this.gathering) return make();
+    this.gathering = true;
+    try {
+      return make();
+    } finally {
+      this.gathering = false;
+      this.refresh(true);
+    }
   }
 
   /**

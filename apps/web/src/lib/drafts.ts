@@ -17,7 +17,7 @@ import {
   selectPartImages,
 } from "@/lib/media";
 import { namingLines, textsOf } from "@/lib/post-name";
-import { useMutate, useSyncedNow } from "@/sync/react";
+import { useMutate, useSyncedNow, useTogether } from "@/sync/react";
 
 /** One part of a text, as the editor shows it: its row. */
 export type Part = Row<"post_part">;
@@ -210,18 +210,19 @@ export function takeFocusOnOpen(id: string): boolean {
  */
 export function useNewDraft() {
   const mutate = useMutate();
+  const together = useTogether();
   const read = useSyncedNow();
   const navigate = useNavigate();
 
   return useCallback(
     (text: string | readonly string[] = "") => {
       const [first = "", ...more] = typeof text === "string" ? [text] : text;
-      let id =
+      const untouched =
         first === "" && more.length === 0
           ? selectDrafts(read()).find((draft) => draft.untouched)?.id
           : undefined;
-      if (!id) {
-        id = uuidv7(new Date());
+      const id = untouched ?? uuidv7(new Date());
+      const make = () => {
         let last = uuidv7(new Date());
         mutate("post.create", { id, partId: last, text: first });
         for (const part of more) {
@@ -235,11 +236,12 @@ export function useNewDraft() {
           });
           last = partId;
         }
-      }
+      };
+      if (!untouched) together(make);
       focusOnOpen = id;
       void navigate({ to: "/", search: { draft: id } });
     },
-    [mutate, read, navigate],
+    [mutate, together, read, navigate],
   );
 }
 
