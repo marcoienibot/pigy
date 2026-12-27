@@ -503,5 +503,13 @@ export async function uploadRequest(
  * but the page.
  */
 export async function fetchImage(path: string): Promise<Blob> {
-  return (await request(path)).blob();
+  const response = await request(path);
+  try {
+    return await response.blob();
+  } catch (error) {
+    // The connection was lost on the way: the rest never came.
+    throw error instanceof TypeError
+      ? new Unanswered(error.message, error)
+      : error;
+  }
 }

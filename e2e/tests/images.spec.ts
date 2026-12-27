@@ -218,6 +218,107 @@ test("a post goes out with its image, which the Sent screen and the feed of the 
   expect(await overflowOf(page)).toBe(0);
 });
 
+test("a picture missed offline comes back in the open draft and on Sent", async ({
+  ownPage: page,
+  context,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("The harbour");
+  await choose(page, [file("boats.png", png(80, 60))]);
+  await uploaded(page, 1);
+  await channelChoice(page, grace).click();
+  await expectSync(page, "Synced");
+  await serviceWorkerAnswersFor(page);
+
+  const picture = images(page).locator("img");
+  // A reload leaves the page without the picture it kept in memory.
+  const reloadOffline = async () => {
+    await context.setOffline(true);
+    const missed = page.waitForEvent("requestfailed", (request) =>
+      request.url().endsWith("/thumbnail"),
+    );
+    await page.reload();
+    await missed;
+    await expectSync(page, "Offline");
+    await expect(picture).toHaveCount(0);
+  };
+  await reloadOffline();
+  // On the first return the picture still cannot be fetched. Editing
+  // the draft must not start another request.
+  let tries = 0;
+  await page.route("**/thumbnail", (route) => {
+    tries += 1;
+    return tries === 1 ? route.abort("connectionfailed") : route.continue();
+  });
+  await context.setOffline(false);
+  await expectSync(page, "Synced");
+  await expect.poll(() => tries).toBe(1);
+  await description(image(page, 1)).fill("Boats");
+  await expectSync(page, "Synced");
+  await expect(picture).toHaveCount(0);
+  expect(tries).toBe(1);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(picture).toBeVisible();
+  expect(tries).toBe(2);
+  await page.unroute("**/thumbnail");
+
+  await publishPanel(page).getByRole("button", { name: "Publish now" }).click();
+  await expect(editor(page)).toHaveCount(0);
+  await openScreen(page, "Sent");
+  await expect(sentPost(page, "The harbour")).toContainText("Sent");
+  await reloadOffline();
+  await context.setOffline(false);
+  await expectSync(page, "Synced");
+  await expect(picture).toBeVisible();
+});
+
+test("sync recovers before a picture fails, and only the request without an answer is repeated", async ({
+  ownPage: page,
+}) => {
+  await page.getByRole("button", { name: "New draft" }).click();
+  await choose(page, [
+    file("boats.png", png(80, 60)),
+    file("pier.png", png(60, 80)),
+  ]);
+  await uploaded(page, 2);
+  await expectSync(page, "Synced");
+
+  const connection = await connectionOf(page);
+  await connection.cut({ api: true });
+  // One picture gets a 404. The other request is still on its way
+  // when the server comes back, and fails only then.
+  let pending: string | undefined;
+  let missed = 0;
+  let gone = 0;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/thumbnail", async (route) => {
+    const path = route.request().url();
+    pending ??= path;
+    if (pending !== path) {
+      gone++;
+      return route.fulfill({ status: 404 });
+    }
+    missed++;
+    if (missed > 1) return route.continue();
+    await held;
+    await route.abort("connectionfailed");
+  });
+  await page.reload();
+  await expectSync(page, "Offline");
+  await expect.poll(() => [missed, gone]).toEqual([1, 1]);
+  await connection.restore({ notify: false });
+  await expectSync(page, "Synced");
+  release();
+  await expect(images(page).locator("img")).toHaveCount(1);
+  expect([missed, gone]).toEqual([2, 1]);
+});
+
 test("an upload asks nothing until the server has the row of its image", async ({
   ownPage: page,
 }) => {

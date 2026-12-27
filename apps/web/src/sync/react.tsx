@@ -95,6 +95,35 @@ export function useConfirmed(holds: (tables: Tables) => boolean): boolean {
 }
 
 /**
+ * Subscribe to the return of the connection without rendering for
+ * every change to the copy. A server can come back without a browser
+ * event. A short break can leave the socket up throughout: only then
+ * do we go by the browser, so the two tell of one return just once.
+ */
+export function useOnReconnect() {
+  const store = useStore();
+  return useCallback(
+    (back: () => void) => {
+      let online = store.getState().connection === "online";
+      const stop = store.subscribe(() => {
+        const was = online;
+        online = store.getState().connection === "online";
+        if (!was && online) back();
+      });
+      const wake = () => {
+        if (online) back();
+      };
+      window.addEventListener("online", wake);
+      return () => {
+        stop();
+        window.removeEventListener("online", wake);
+      };
+    },
+    [store],
+  );
+}
+
+/**
  * Whether the copy has ever been given what the server has. It has not on
  * a device that has not reached the server since the person signed in on
  * it, or since a new version of the app emptied the copy to fill it again

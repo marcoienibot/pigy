@@ -547,13 +547,14 @@ export async function connectionOf(page: Page) {
 
     /**
      * Brings the connection back, and tells the page so, as a browser
-     * does. Without that the app would find out by itself, after a pause
-     * that the test would have to wait for.
+     * does. Where the server alone was away, pass notify: false and
+     * wait for sync to find out for itself.
      */
-    async restore(): Promise<void> {
+    async restore({ notify = true } = {}): Promise<void> {
       online = true;
       api = true;
-      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      if (notify)
+        await page.evaluate(() => window.dispatchEvent(new Event("online")));
     },
   };
 }

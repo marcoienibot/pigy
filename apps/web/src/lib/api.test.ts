@@ -1,5 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { answeredInTime, answerWithinMs, fetchMe, unanswered } from "./api.ts";
+import {
+  answeredInTime,
+  answerWithinMs,
+  fetchImage,
+  fetchMe,
+  unanswered,
+} from "./api.ts";
 
 // What decides whether the app says "pigy cannot reach its server", and
 // waits for the connection, or says that something went wrong: the error
@@ -25,6 +31,18 @@ it("takes a request that got no answer for a server that cannot be reached", asy
   const failure = await failureOf(() =>
     Promise.reject(new TypeError("Failed to fetch")),
   );
+
+  expect(unanswered(failure)).toBe(true);
+});
+
+it("takes a picture that stops on its way for a server that cannot be reached", async () => {
+  // The headers have arrived, so `fetch` itself has not failed.
+  const cut = new ReadableStream({
+    pull: (body) => body.error(new TypeError("Failed to fetch")),
+  });
+  vi.stubGlobal("fetch", async () => new Response(cut));
+
+  const failure = await fetchImage("/picture").catch((error) => error);
 
   expect(unanswered(failure)).toBe(true);
 });

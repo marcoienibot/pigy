@@ -13,7 +13,6 @@ import {
   useEffectEvent,
   useMemo,
   useRef,
-  useState,
   useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
@@ -26,8 +25,9 @@ import {
   type PartImage,
   selectMediaIds,
   selectUploading,
-  thumbnailUrl,
+  thumbnailPath,
   uploadsFor,
+  usePicture,
 } from "@/lib/media";
 import { useOnline } from "@/lib/online";
 import type { Uploads } from "@/lib/uploads";
@@ -152,31 +152,22 @@ export function filesOf(transfer: DataTransfer | null): File[] {
  * tile for longer than it has to be, and its address goes with its
  * upload.
  */
-function usePicture(image: PartImage, uploads: Uploads): string | undefined {
+function useTilePicture(
+  image: PartImage,
+  uploads: Uploads,
+): string | undefined {
   const { workspace } = useRouteContext({ from: "/_app" });
   // A video has no picture: its tile says how long it plays.
   const video = isVideo(image);
   const local = useSyncExternalStore(uploads.subscribe, () =>
     image.media && !video ? uploads.url(image.media.id) : undefined,
   );
-  const [fetched, setFetched] = useState<string>();
-  const ready = image.media?.status === "ready" && !video;
-  const mediaId = image.media?.id;
-  useEffect(() => {
-    if (!ready || !mediaId) return;
-    let shown = true;
-    thumbnailUrl(workspace.id, mediaId).then(
-      (url) => {
-        if (shown) setFetched(url);
-      },
-      // Without a connection: the tile says what the image is.
-      () => {},
-    );
-    return () => {
-      shown = false;
-    };
-  }, [ready, mediaId, workspace.id]);
-  return (ready && fetched) || local || fetched;
+  const fetched = usePicture(
+    image.media?.status === "ready" && !video
+      ? thumbnailPath(workspace.id, image.media.id)
+      : undefined,
+  );
+  return fetched ?? local;
 }
 
 /** What the tile of an image says of where the image is, or null. */
@@ -226,7 +217,7 @@ function Tile({
 }) {
   const uploads = useUploads();
   const mutate = useMutate();
-  const picture = usePicture(image, uploads);
+  const picture = useTilePicture(image, uploads);
   const status = useStatus(image, uploads);
   const failed = image.media?.status === "failed" || !image.media;
   const video = isVideo(image);

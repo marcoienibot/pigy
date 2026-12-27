@@ -33,10 +33,12 @@ import {
   videoLimitsOf,
   videoTypes,
 } from "@pigy/core";
-import { fetchImage, uploadRequest } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { fetchImage, unanswered, uploadRequest } from "@/lib/api";
 import { networkInfo } from "@/lib/networks";
 import { indexedDbFiles } from "@/lib/upload-files";
 import { type RowState, Uploads } from "@/lib/uploads";
+import { useOnReconnect } from "@/sync/react";
 import { openStore } from "@/sync/workspace-sync";
 
 /**
@@ -556,7 +558,7 @@ function forgetFetched(keep: string): void {
 }
 
 /** An address of the picture at `path`, fetched once and kept while used. */
-function fetchedAt(path: string): Promise<string> {
+export function fetchedUrl(path: string): Promise<string> {
   const found = fetched.get(path);
   if (found) {
     // Asked for again: the last to go.
@@ -579,18 +581,51 @@ function fetchedAt(path: string): Promise<string> {
   return entry.url;
 }
 
-/**
- * An address of the small picture of an image of `workspaceId`, for a
- * picture on the page: fetched once in a tab.
- */
-export function thumbnailUrl(
-  workspaceId: string,
-  mediaId: string,
-): Promise<string> {
-  return fetchedAt(mediaFilePath(workspaceId, mediaId, "thumbnail"));
+/** The address to ask for when the workspace has a small picture. */
+export function thumbnailPath(workspaceId: string, mediaId: string): string {
+  return mediaFilePath(workspaceId, mediaId, "thumbnail");
 }
 
-/** The same for an image of a post of the sandbox, by its address. */
-export function fetchedUrl(path: string): Promise<string> {
-  return fetchedAt(path);
+/**
+ * The address in memory of a picture on the page. A request that got
+ * no answer is made once more when the connection comes back. An answer,
+ * even a 404, ends the wait, as does leaving the page.
+ */
+export function usePicture(path: string | undefined): string | undefined {
+  const [picture, setPicture] = useState<{ path: string; src: string }>();
+  const onReconnect = useOnReconnect();
+  useEffect(() => {
+    if (!path) return;
+    let shown = true;
+    let pending = false;
+    let again = false;
+    const ask = () => {
+      // The old request can still be on its way when sync recovers.
+      // Remember the return in case it fails, without asking in parallel.
+      if (pending) {
+        again = true;
+        return;
+      }
+      pending = true;
+      again = false;
+      fetchedUrl(path).then(
+        (src) => {
+          stop();
+          if (shown) setPicture({ path, src });
+        },
+        (error) => {
+          pending = false;
+          if (!shown || !unanswered(error)) stop();
+          else if (again) ask();
+        },
+      );
+    };
+    const stop = onReconnect(ask);
+    ask();
+    return () => {
+      shown = false;
+      stop();
+    };
+  }, [path, onReconnect]);
+  return picture?.path === path ? picture?.src : undefined;
 }

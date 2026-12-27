@@ -7,14 +7,14 @@ import {
   sandboxVideoPath,
 } from "@pigy/core";
 import { useRouteContext } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
-  fetchedUrl,
   imagesOf,
   isVideo,
   type PartImage,
   selectPartImages,
-  thumbnailUrl,
+  thumbnailPath,
+  usePicture,
 } from "@/lib/media";
 import { useSynced } from "@/sync/react";
 
@@ -31,30 +31,9 @@ import { useSynced } from "@/sync/react";
  * alone. Nothing is fetched before somebody plays it.
  */
 
-/** The address in memory of one picture, once the page has fetched it. */
-function usePicture(url: () => Promise<string>) {
-  const [src, setSrc] = useState<string>();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `url` is made anew with every render, and fetches the same picture.
-  useEffect(() => {
-    let shown = true;
-    url().then(
-      (found) => {
-        if (shown) setSrc(found);
-      },
-      // Not there, or no connection: the frame stays, with what the
-      // picture is said to show.
-      () => {},
-    );
-    return () => {
-      shown = false;
-    };
-  }, []);
-  return src;
-}
-
 /** A link card in the simulator can only show a file of its own world. */
 export function SandboxCardPicture({ id }: { id: string }) {
-  const src = usePicture(() => fetchedUrl(sandboxImagePath(id)));
+  const src = usePicture(sandboxImagePath(id));
   return src ? (
     <img
       src={src}
@@ -65,15 +44,8 @@ export function SandboxCardPicture({ id }: { id: string }) {
 }
 
 /** One picture, once its address is there, and its description until then. */
-function Picture({
-  url,
-  alt,
-}: {
-  /** Fetches the picture and returns an address for it. */
-  url: () => Promise<string>;
-  alt: string;
-}) {
-  const src = usePicture(url);
+function Picture({ path, alt }: { path: string | undefined; alt: string }) {
+  const src = usePicture(path);
   return (
     <li className="size-20 shrink-0 overflow-hidden rounded border bg-muted">
       {src ? (
@@ -195,11 +167,7 @@ function PostPictures({ images }: { images: readonly PartImage[] }) {
         <Picture
           key={id}
           alt={alt}
-          url={() =>
-            media
-              ? thumbnailUrl(workspace.id, media.id)
-              : Promise.reject(new Error("The image is gone"))
-          }
+          path={media && thumbnailPath(workspace.id, media.id)}
         />
       ))}
     </Strip>
@@ -232,11 +200,7 @@ export function SandboxImages({ images }: { images: readonly SandboxImage[] }) {
   return (
     <Strip label="Images of the post">
       {images.map(({ id, alt }) => (
-        <Picture
-          key={id}
-          alt={alt}
-          url={() => fetchedUrl(sandboxImagePath(id))}
-        />
+        <Picture key={id} alt={alt} path={sandboxImagePath(id)} />
       ))}
     </Strip>
   );
