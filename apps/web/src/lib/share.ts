@@ -33,11 +33,8 @@ export type Shared = {
 /** Whether `text` is an address and nothing else. */
 const isAddress = (text: string) => /^https?:\/\/\S+$/i.test(text);
 
-/**
- * The text of the draft that `shared` becomes: what was said, then where
- * it is, each once. Empty if nothing was shared.
- */
-export function sharedText(shared: Shared): string {
+/** What was said, then where it is, each once, at any length. */
+function wholeText(shared: Shared): string {
   const title = shared.title?.trim() ?? "";
   const text = shared.text?.trim() ?? "";
   const url = shared.url?.trim() ?? "";
@@ -50,8 +47,26 @@ export function sharedText(shared: Shared): string {
   }
   if (text) parts.push(text);
   if (url && !text.includes(url) && !title.includes(url)) parts.push(url);
-  // No longer than a part of a post may be: the mutator would refuse it.
-  return limitSharedText(parts.join("\n\n"), maxPartTextLength);
+  return parts.join("\n\n");
+}
+
+/**
+ * The text of the draft that `shared` becomes. Empty if nothing was
+ * shared. No longer than a part of a post may be: the mutator would refuse
+ * it. `textLeftOut` says whether that left something out.
+ */
+export function sharedText(shared: Shared): string {
+  return limitSharedText(wholeText(shared), maxPartTextLength);
+}
+
+/**
+ * What the share screen says when a draft does not hold all of the text
+ * that was shared, or null when it does.
+ */
+export function textLeftOut(shared: Shared): string | null {
+  return wholeText(shared).length > maxPartTextLength
+    ? `The text is too long for a draft. This is its beginning, ${maxPartTextLength.toLocaleString("en")} characters: the rest is left out.`
+    : null;
 }
 
 /**

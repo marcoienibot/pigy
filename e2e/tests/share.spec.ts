@@ -4,6 +4,7 @@ import {
   editor,
   expectSync,
   expectWorkspace,
+  overflowOf,
   serviceWorkerAnswersFor,
   switchTo,
 } from "../app.ts";
@@ -202,6 +203,31 @@ test("what is shared is shown with the text and the link put together, and becom
   );
   await backToList(page, isMobile);
   await expect(draftRows(page)).toHaveCount(1);
+});
+
+test("a shared text that is longer than a draft holds says before it is saved that its end is left out", async ({
+  ownPage,
+  context,
+}) => {
+  await serviceWorkerAnswersFor(ownPage);
+  const text = `Begins. ${"word ".repeat(2_400)}The end.`;
+  // Through the service worker, which cuts what it puts into the address.
+  const origin = new URL(ownPage.url()).origin;
+  const page = await postShare(context, origin, { text }, []);
+
+  await expect(shared(page)).toContainText("Begins.");
+  await expect(shared(page)).not.toContainText("The end.");
+  // Next to the text and with the button, which has the keyboard.
+  await expect(
+    page.getByText("The text is too long for a draft."),
+  ).toBeVisible();
+  await expect(save(page)).toBeFocused();
+  await expect(save(page)).toHaveAccessibleDescription(
+    /10,000 characters: the rest is left out/,
+  );
+  expect(await overflowOf(page)).toBe(0);
+  await save(page).click();
+  await expect(editor(page)).toHaveValue(text.slice(0, 10_000));
 });
 
 test("opening the address of a share stores nothing: the person can discard what came", async ({

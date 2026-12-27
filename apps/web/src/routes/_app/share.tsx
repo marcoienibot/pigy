@@ -1,5 +1,6 @@
 import { formatDuration, uuidv7 } from "@pigy/core";
 import { createFileRoute, Navigate, useNavigate } from "@tanstack/react-router";
+import { TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import {
   sharedText,
   sharesSomething,
   showingFiles,
+  textLeftOut,
 } from "@/lib/share";
 import { environmentLabels } from "@/lib/workspace";
 import {
@@ -82,6 +84,7 @@ function Share() {
     return fromAddress;
   });
   const text = sharedText(shared);
+  const leftOut = textLeftOut(shared);
   // The attachments, once the files that the service worker kept have been
   // read. None to wait for in a share without files.
   const [loaded] = useState(() =>
@@ -192,6 +195,18 @@ function Share() {
             {text}
           </blockquote>
         )}
+        {leftOut && (
+          <p
+            id="share-left-out"
+            className="flex items-start gap-1.5 text-sm text-amber-700 dark:text-amber-400"
+          >
+            <TriangleAlert
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0"
+            />
+            <span className="min-w-0">{leftOut}</span>
+          </p>
+        )}
         {shared.files === undefined ? null : (
           <SharedAttachments media={media} />
         )}
@@ -209,7 +224,14 @@ function Share() {
         )}
         <div className="flex flex-wrap items-center gap-2">
           {/* Enter saves a text share immediately. */}
-          <Button autoFocus disabled={!canSave} onClick={() => void save()}>
+          <Button
+            autoFocus
+            // The button has the keyboard first: what it does not save is
+            // said with it.
+            aria-describedby={leftOut ? "share-left-out" : undefined}
+            disabled={!canSave}
+            onClick={() => void save()}
+          >
             Save as draft
           </Button>
           <Button

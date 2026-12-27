@@ -7,6 +7,7 @@ import {
   sharedMedia,
   sharedText,
   sharesSomething,
+  textLeftOut,
 } from "./share.ts";
 
 it.each([
@@ -60,6 +61,17 @@ it("cuts what is longer than a part of a post may be", () => {
   const text = sharedText({ text: "a".repeat(maxPartTextLength + 5) });
 
   expect(text).toHaveLength(maxPartTextLength);
+});
+
+it("says that the end of a text was left out, and only when it was", () => {
+  const most = "a".repeat(maxPartTextLength);
+
+  expect(textLeftOut({ text: most })).toBeNull();
+  expect(textLeftOut({ text: `${most}b` })).toContain("the rest is left out");
+  // The text fits and the address after it does not.
+  expect(textLeftOut({ text: most, url: "https://a.test/" })).not.toBeNull();
+  // The white space around a text is no part of it.
+  expect(textLeftOut({ text: `${most}\n\n` })).toBeNull();
 });
 
 /** The query of the address that a share of `shared` opens. */

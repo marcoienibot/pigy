@@ -77,7 +77,7 @@ describe("receiveShare", () => {
 
   it("keeps a bounded text fallback when the shared video exceeds the file limit", async () => {
     const { store, shareTools } = tools();
-    const text = "t".repeat(maxPartTextLength + 1);
+    const text = "t".repeat(maxSharedText + 1);
     const video = new File(
       [new Uint8Array(maxSharedFileBytes + 1)],
       "clip.mp4",
@@ -88,9 +88,10 @@ describe("receiveShare", () => {
       origin,
       shareTools,
     );
-    expect(maxSharedText).toBe(maxPartTextLength);
+    // Enough for the screen to see that a draft does not hold all of it.
+    expect(maxSharedText).toBeGreaterThan(maxPartTextLength);
     expect(await whereTo(response)).toBe(
-      `/share?text=${text.slice(0, maxPartTextLength)}&files=share-1`,
+      `/share?text=${text.slice(0, maxSharedText)}&files=share-1`,
     );
     expect(store.all()).toMatchObject([{ files: [], left: 1 }]);
   });

@@ -72,8 +72,11 @@ export type SharedFile = { name: string; type: string; file: Blob };
 export const maxShareBody = maxSharedFiles * maxSharedFileBytes + 1024 * 1024;
 
 // Keep even a form of only text from making a redirect many MiB long.
-// The draft itself is limited to maxPartTextLength of @pigy/core.
-export const maxSharedText = 10_000;
+// The draft itself is limited to maxPartTextLength of @pigy/core, which
+// is less: the screen, which cuts the text for the draft, can then see
+// that there was more, and says so. By more than one character, because
+// it leaves out the white space at the end.
+export const maxSharedText = 11_000;
 
 /** URLs and drafts count UTF-16 code units. Keep the last pair together. */
 export function limitSharedText(text: string, limit: number): string {
