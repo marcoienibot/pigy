@@ -175,6 +175,12 @@ it("takes in a video of several chunks, keeps it without where the phone says it
   expect(new Uint8Array(await last.arrayBuffer())).toEqual(
     original.subarray(-16),
   );
+  // The unit of a range is written in any case.
+  const cased = await browser.fetch(path, { headers: { Range: "Bytes=0-31" } });
+  expect(cased.status).toBe(206);
+  expect(new Uint8Array(await cased.arrayBuffer())).toEqual(
+    original.subarray(0, 32),
+  );
   const beyond = await browser.fetch(path, {
     headers: { Range: `bytes=${file.length}-` },
   });
@@ -297,6 +303,13 @@ it("publishes a post with a video to a simulated Mastodon account and a simulate
     );
     expect(part.status).toBe(206);
     expect(new Uint8Array(await part.arrayBuffer())).toEqual(
+      bytes.subarray(4, 12),
+    );
+    const cased = await browser.fetch(path, {
+      headers: { Range: "BYTES=4-11" },
+    });
+    expect(cased.status).toBe(206);
+    expect(new Uint8Array(await cased.arrayBuffer())).toEqual(
       bytes.subarray(4, 12),
     );
     const beyond = await browser.fetch(path, {

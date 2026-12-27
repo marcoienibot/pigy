@@ -28,13 +28,14 @@ export function imageHeaders(file: R2Object, name: string): Headers {
  * `Range` header: one range of bytes, as a `<video>` asks, or null for
  * the whole file, which is also the answer to a header that this does not
  * read, as one of several ranges. "unsatisfiable" for a range that begins
- * beyond the end. RFC 9110, section 14.
+ * beyond the end. The unit, `bytes`, is written in any case. RFC 9110,
+ * section 14.
  */
 export function rangeOf(
   header: string | undefined,
   size: number,
 ): { offset: number; length: number } | "unsatisfiable" | null {
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? "");
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header?.trim() ?? "");
   if (!match) return null;
   const [, first = "", last = ""] = match;
   if (first === "" && last === "") return null;
