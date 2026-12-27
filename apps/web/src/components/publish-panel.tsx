@@ -518,7 +518,8 @@ function ChannelChip({
       <Avatar
         name={channel.name}
         src={channel.avatarUrl}
-        className="size-6 text-[0.625rem]"
+        network={channel.network}
+        className="mr-1.5 size-6 text-[0.5625rem]"
       />
       <span className="truncate">{channel.handle}</span>
       <span className="sr-only"> on {networkInfo[channel.network].label}</span>

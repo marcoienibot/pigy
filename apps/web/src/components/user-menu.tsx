@@ -90,7 +90,7 @@ export function UserMenu({ placement }: { placement: "sidebar" | "header" }) {
               : "size-8 justify-center",
           )}
         >
-          <Avatar name={user.name} />
+          <Avatar name={user.name} network={null} />
           {inSidebar && (
             <>
               <span className="min-w-0 flex-1 truncate">{user.name}</span>

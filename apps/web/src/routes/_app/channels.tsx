@@ -19,6 +19,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { Avatar } from "@/components/avatar";
+import { NetworkMark } from "@/components/network-mark";
 import { EmptyState, Page } from "@/components/page";
 import {
   AlertDialog,
@@ -253,8 +254,11 @@ function Channels() {
                 <Button
                   key={network}
                   disabled={offline}
+                  // Enlarged text needs a second line on a phone.
+                  className="h-auto min-h-8 max-w-full py-1 whitespace-normal"
                   onClick={() => open({ add: network })}
                 >
+                  <NetworkMark network={network} />
                   Connect a {sandbox ? "simulated " : ""}
                   {networkInfo[network].label} account
                 </Button>
@@ -384,6 +388,7 @@ function ChannelRow({
       <Avatar
         name={channel.name}
         src={channel.avatarUrl}
+        network={channel.network}
         className="size-8 text-xs"
       />
       <div className="min-w-0 flex-1">
@@ -550,13 +555,14 @@ function NetworkChoice({ onChoose }: { onChoose: (network: Network) => void }) {
             <li key={network}>
               <button
                 type="button"
-                className="flex h-8 w-full items-center justify-between rounded-md px-1.5 font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex h-8 w-full items-center gap-2 rounded-md px-1.5 font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => onChoose(network)}
               >
+                <NetworkMark network={network} />
                 {networkInfo[network].label}
                 <ChevronRight
                   aria-hidden="true"
-                  className="size-4 text-muted-foreground"
+                  className="ml-auto size-4 text-muted-foreground"
                 />
               </button>
             </li>
@@ -564,10 +570,11 @@ function NetworkChoice({ onChoose }: { onChoose: (network: Network) => void }) {
             // Not a button: there is nothing to do with it yet.
             <li
               key={network}
-              className="flex h-8 items-center justify-between px-1.5 text-muted-foreground"
+              className="flex h-8 items-center gap-2 px-1.5 text-muted-foreground"
             >
+              <NetworkMark network={network} />
               {networkInfo[network].label}
-              <span className="text-xs">Coming soon</span>
+              <span className="ml-auto text-xs">Coming soon</span>
             </li>
           ),
         )}

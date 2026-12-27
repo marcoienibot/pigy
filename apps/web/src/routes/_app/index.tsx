@@ -22,6 +22,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { MarkLayer } from "@/components/marked-text";
+import { NetworkMark } from "@/components/network-mark";
 import { EmptyState, Page } from "@/components/page";
 import { filesOf, PartImagesField, useAttach } from "@/components/part-images";
 import { PublishPanel } from "@/components/publish-panel";
@@ -69,7 +70,7 @@ import {
   type PartImage,
   selectPartImages,
 } from "@/lib/media";
-import { connectableNetworks, networkInfo } from "@/lib/networks";
+import { accountOn, connectableNetworks, networkInfo } from "@/lib/networks";
 import { undoMs } from "@/lib/notices";
 import {
   Answers,
@@ -1106,7 +1107,15 @@ function Editor({
                       onClick={() => show(channel.id)}
                     >
                       <span className="sr-only">Text for </span>
+                      <NetworkMark
+                        network={channel.network}
+                        className="mr-1 inline size-3 align-[-0.125em]"
+                      />
                       {channel.handle}
+                      <span className="sr-only">
+                        {" "}
+                        on {networkInfo[channel.network].label}
+                      </span>
                     </TextChoice>
                   ))}
                 </div>
@@ -1124,8 +1133,19 @@ function Editor({
                   className="inline-flex h-7 max-w-full items-center rounded-full border border-dashed px-2.5 text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                   onClick={() => customize(channel)}
                 >
-                  <span className="truncate">
-                    Customize for {channel.handle}
+                  {/* Holds what is for screen readers alone, which would
+                      stand beyond the cut of a long handle otherwise. */}
+                  <span className="relative truncate">
+                    Customize for{" "}
+                    <NetworkMark
+                      network={channel.network}
+                      className="mr-1 inline size-3 align-[-0.125em]"
+                    />
+                    {channel.handle}
+                    <span className="sr-only">
+                      {" "}
+                      on {networkInfo[channel.network].label}
+                    </span>
                   </span>
                 </button>
               ))}
@@ -1150,7 +1170,9 @@ function Editor({
 
         <ol
           aria-label={
-            reader ? `Text for ${reader.channel.handle}` : "Text of the post"
+            reader
+              ? `Text for ${accountOn(reader.channel)}`
+              : "Text of the post"
           }
           className="flex flex-1 flex-col"
         >
@@ -1160,7 +1182,7 @@ function Editor({
               part={part}
               index={index}
               count={parts.length}
-              handle={reader?.channel.handle ?? null}
+              account={reader ? accountOn(reader.channel) : null}
               gauges={gauges}
               networks={networks}
               previews={previews[index] ?? "[]"}
@@ -1231,7 +1253,7 @@ function TextChoice({
           : "text-muted-foreground",
       )}
     >
-      <span className="truncate">{children}</span>
+      <span className="relative truncate">{children}</span>
     </button>
   );
 }
@@ -1246,7 +1268,7 @@ const PartField = memo(function PartField({
   part,
   index,
   count,
-  handle,
+  account,
   gauges,
   networks,
   previews,
@@ -1261,7 +1283,7 @@ const PartField = memo(function PartField({
   /** How many parts the text has. */
   count: number;
   /** The account that the text is written for, or null for the post's. */
-  handle: string | null;
+  account: string | null;
   /** The limits of the accounts that get the text. */
   gauges: readonly Gauge[];
   /** The networks of the accounts that get the text, each once. */
@@ -1290,11 +1312,11 @@ const PartField = memo(function PartField({
   const alone = count === 1;
   const number = index + 1;
   const label = alone
-    ? handle
-      ? `Text for ${handle}`
+    ? account
+      ? `Text for ${account}`
       : "Draft text"
-    : handle
-      ? `Part ${number} for ${handle}`
+    : account
+      ? `Part ${number} for ${account}`
       : `Part ${number}`;
 
   useLayoutEffect(() => {

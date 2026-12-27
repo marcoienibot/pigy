@@ -475,7 +475,8 @@ function QueueRow({
               <Avatar
                 name={channel.name}
                 src={channel.avatarUrl}
-                className="size-5 text-[0.5625rem]"
+                network={channel.network}
+                className="mr-1.5 size-6 text-[0.5625rem]"
               />
               <span className="truncate">{channel.handle}</span>
               <span className="sr-only">

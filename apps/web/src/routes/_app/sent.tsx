@@ -362,6 +362,7 @@ function TargetRow({
       <Avatar
         name={channel?.name ?? "?"}
         src={channel?.avatarUrl ?? null}
+        network={channel?.network ?? null}
         className="mt-0.5 size-7 text-[0.625rem]"
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1">

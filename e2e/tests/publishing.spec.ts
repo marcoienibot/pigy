@@ -5,6 +5,7 @@ import {
   channelRows,
   connectionOf,
   connectSimulated,
+  connectSimulatedBluesky,
   connectSimulatedLinkedIn,
   connectSimulatedThreads,
   counterOf,
@@ -15,6 +16,7 @@ import {
   expectWorkspace,
   feedOf,
   grace,
+  graceOnBluesky,
   graceOnLinkedIn,
   graceOnThreads,
   openScreen,
@@ -26,7 +28,8 @@ import {
   workspaceSwitch,
   writeDraft,
 } from "../app.ts";
-import { expect, type Page, signIn, test } from "../fixtures.ts";
+import { expect, type Locator, type Page, signIn, test } from "../fixtures.ts";
+import { connectInSandbox, workspacesOf } from "../sandbox.ts";
 
 // Publishing from the app: the editor of a draft chooses where it goes and
 // publishes it, the Sent screen follows each delivery, and the simulator of
@@ -152,6 +155,104 @@ test("the editor leads to connecting an account, and does not publish what a cho
   await expect(deliveryTo(sentPost(page, "Long Long"), grace)).toContainText(
     "Sent",
   );
+});
+
+test("in the editor, accounts of one person are told apart by the mark of their network, the one that the Channels screen shows next to its name", async ({
+  ownPage: page,
+  isMobile,
+}) => {
+  // Four accounts go through their consent pages.
+  test.slow();
+  // The narrowest phone that the app is made for.
+  if (isMobile) await page.setViewportSize({ width: 360, height: 740 });
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await connectSimulatedBluesky(page, graceOnBluesky);
+  await connectSimulatedLinkedIn(page, graceOnLinkedIn);
+  await connectSimulatedThreads(page, graceOnThreads);
+
+  // The shape of the one mark in `place`. Nothing else says to the eye
+  // which network an account is on where its name is for screen readers.
+  const markIn = async (place: Locator) => {
+    const mark = place.locator("[data-network-mark] path");
+    await expect(mark).toBeVisible();
+    return mark.getAttribute("d");
+  };
+  await page.getByRole("button", { name: "Connect account" }).click();
+  const networks = page.getByRole("list", { name: "Networks" });
+  const accounts = [
+    { network: "Mastodon", handle: grace },
+    { network: "Bluesky", handle: graceOnBluesky },
+    { network: "LinkedIn", handle: graceOnLinkedIn },
+    { network: "Threads", handle: graceOnThreads },
+  ];
+  const marks = new Map<string, string | null>();
+  for (const { network, handle } of accounts) {
+    marks.set(
+      handle,
+      await markIn(networks.getByRole("button", { name: network })),
+    );
+  }
+  expect(new Set(marks.values()).size).toBe(accounts.length);
+  await page.keyboard.press("Escape");
+
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("To all of them");
+  for (const { network, handle } of accounts) {
+    const choice = channelChoice(page, handle);
+    await choice.click();
+    await expect(choice).toHaveAttribute("aria-pressed", "true");
+    expect(await markIn(choice)).toBe(marks.get(handle));
+    // Offered once the account is chosen.
+    const customize = page.getByRole("button", {
+      name: `Customize for ${handle} on ${network}`,
+      exact: true,
+    });
+    await expect(customize).toBeVisible();
+    expect(await markIn(customize)).toBe(marks.get(handle));
+  }
+  expect(await overflowOf(page)).toBe(0);
+});
+
+test("a long handle in the buttons that customize a text does not widen the page of a phone", async ({
+  page,
+  ownEmail,
+  isMobile,
+}) => {
+  test.skip(!isMobile, "On a desktop there is room for it");
+  // The accounts of a sandbox have short handles, so the test gives one a
+  // longer one on its way to the page.
+  const long = "@grace.brewster.murray.hopper@social.mastodon.example";
+  await page.routeWebSocket(/\/sync\//, (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => server.send(message));
+    server.onMessage((message) =>
+      socket.send(
+        typeof message === "string"
+          ? message.replaceAll(`"${grace}"`, `"${long}"`)
+          : message,
+      ),
+    );
+  });
+  await page.setViewportSize({ width: 360, height: 740 });
+  await signIn(page, ownEmail);
+  await connectInSandbox(page, (await workspacesOf(page)).sandbox, grace);
+
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("To a long handle");
+  await channelChoice(page, long).click();
+  const customize = page.getByRole("button", {
+    name: `Customize for ${long} on Mastodon`,
+  });
+  await expect(customize).toBeVisible();
+  expect(await overflowOf(page)).toBe(0);
+  await customize.click();
+  await expect(
+    page.getByRole("button", { name: `Text for ${long} on Mastodon` }),
+  ).toHaveAttribute("aria-pressed", "true");
+  expect(await overflowOf(page)).toBe(0);
 });
 
 test("⌘↵ in a menu is the menu's: it does not publish the draft that is open behind it", async ({

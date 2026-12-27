@@ -148,3 +148,11 @@ export const connectableNetworks = listedNetworks.filter(
 export const comingNetworks = listedNetworks
   .filter((network) => !networkInfo[network].connect)
   .map((network) => networkInfo[network].label);
+
+/**
+ * An account by its handle and its network: for a name that is heard and
+ * not seen, where the mark of the network says nothing.
+ */
+export function accountOn(channel: { handle: string; network: Network }) {
+  return `${channel.handle} on ${networkInfo[channel.network].label}`;
+}
