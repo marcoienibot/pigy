@@ -38,7 +38,8 @@
  * - The movie keeps its first track of pictures and its first track of
  *   sound, of those that are not off, `isOff`, if there are any. Sound
  *   that is off stays, because some files have that wrong: the scan says
- *   so, `soundOff`, and the person decides. Any other track, as the timed
+ *   so, `soundOff`, and the person decides. A track of sound without a
+ *   sample is none, `isEmptySound`. Any other track, as the timed
  *   metadata in which a phone can write where it was frame by frame, is
  *   left out the same way.
  * - Of the media data, the bytes that the two tracks refer to are kept,
@@ -494,7 +495,7 @@ type Track = {
   duration: number;
   /** The format of the first sample description, and how many there are. */
   format: string;
-  descriptions: number;
+  descriptions?: number;
   /** The version of the box that the sample descriptions are in. */
   descriptionVersion: number;
   entry?: Box;
@@ -516,6 +517,18 @@ type Track = {
  */
 const isOff = ({ enabled, handler, volume }: Track) =>
   !enabled || (handler === "soun" && volume === 0);
+
+/**
+ * Whether a track is sound without a sample, by all the tables that it
+ * has: a video without sound has one where a recorder made the track and
+ * got nothing for it.
+ */
+const isEmptySound = (track: Track) =>
+  track.handler === "soun" &&
+  track.sampleCount === 0 &&
+  !track.times?.length &&
+  !track.runs?.length &&
+  !track.offsets?.rows.length;
 
 /**
  * Notes the version of a box with times, and the edit that makes its two
@@ -549,7 +562,6 @@ function readTrack(
     timescale: 0,
     duration: 0,
     format: "",
-    descriptions: 0,
     descriptionVersion: 0,
     codedWidth: 0,
     codedHeight: 0,
@@ -756,11 +768,12 @@ function readTable(
     const at = box.body - base;
     switch (box.type) {
       case "stsd": {
-        if (track.entry) throw duplicateTable();
-        if (length < 16) throw damaged("a sample description is too short");
+        if (track.descriptions !== undefined) throw duplicateTable();
+        if (length < 8) throw damaged("a sample description is too short");
         track.descriptionVersion = bytes[at] ?? 0;
         track.descriptions = u32(bytes, at + 4);
-        if (!track.descriptions) throw damaged("a track describes no samples");
+        // An empty track can have none. A track that is kept has one.
+        if (!track.descriptions) break;
         const entry = boxAt(bytes, at + 8, box.body + 8, box.end, false);
         if (track.descriptions === 1 && entry.end !== box.end) {
           throw damaged("a sample description has the wrong length");
@@ -1313,7 +1326,9 @@ export async function scanVideo(file: VideoBytes): Promise<VideoScan> {
 
   // Where all are off, one that is enabled at the volume 0 goes first.
   const first = (handler: string) => {
-    const those = tracks.filter((track) => track.handler === handler);
+    const those = tracks.filter(
+      (track) => track.handler === handler && !isEmptySound(track),
+    );
     return (
       those.find((track) => !isOff(track)) ??
       those.find((track) => track.enabled) ??

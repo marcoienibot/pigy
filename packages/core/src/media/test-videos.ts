@@ -87,6 +87,8 @@ export type SoundOptions = {
   enabled?: boolean;
   /** In the header of the track: 1 is the full volume. */
   volume?: number;
+  /** A track without a sample, whose tables have no rows. */
+  empty?: boolean;
 };
 
 export type VideoFileOptions = {
@@ -256,8 +258,12 @@ function trackBox({
   const stbl = box(
     "stbl",
     fullBox("stsd", entryTable, 0, be(1, 4), entry),
-    fullBox("stts", 0, 0, be(1, 4), be(count, 4), be(delta, 4)),
-    fullBox("stsc", 0, 0, be(1, 4), be(1, 4), be(1, 4), be(1, 4)),
+    ...(count > 0
+      ? [
+          fullBox("stts", 0, 0, be(1, 4), be(count, 4), be(delta, 4)),
+          fullBox("stsc", 0, 0, be(1, 4), be(1, 4), be(1, 4), be(1, 4)),
+        ]
+      : [fullBox("stts", 0, 0, be(0, 4)), fullBox("stsc", 0, 0, be(0, 4))]),
     fullBox(
       "stsz",
       0,
@@ -423,7 +429,7 @@ export function videoFile(options: VideoFileOptions = {}): Uint8Array {
     frame(index, frameFill, frameBytes),
   );
   const audioSamples =
-    audioFormat === null
+    audioFormat === null || sound.empty
       ? []
       : Array.from(
           { length: Math.max(1, Math.round(frames / 2)) },
@@ -514,7 +520,9 @@ export function videoFile(options: VideoFileOptions = {}): Uint8Array {
           volume: sound.volume ?? 1,
           samples: placedAudio,
           timescale: 48000,
-          delta: Math.round((48000 * frames) / frameRate / audioSamples.length),
+          delta: Math.round(
+            (48000 * frames) / frameRate / Math.max(1, audioSamples.length),
+          ),
           created,
           wide: largeSizes,
           extra: editList === "audio" ? [edits] : [],

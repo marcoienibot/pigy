@@ -615,6 +615,59 @@ describe("sound that is switched off", () => {
   });
 });
 
+describe("a track of sound without a sample", () => {
+  // Of a codec that pigy does not know: nothing of a track that is no
+  // sound counts.
+  const empty = (sound: SoundOptions = {}) =>
+    videoFile({ audioFormat: "samr", sound: { ...sound, empty: true } });
+
+  test("is no sound, and is left out of the copy", async () => {
+    const { copy, found } = await copyOf(empty({ enabled: false }));
+    expect(found.facts.audioCodec).toBeNull();
+    expect(found.soundOff).toBe(false);
+    expect(contains(copy, utf8("samr"))).toBe(false);
+    expect((await scan(copy)).facts).toEqual(found.facts);
+  });
+
+  test("does not stand in for the one with samples behind it", async () => {
+    const file = withSoundBefore(videoFile(), soundTrackOf(empty()));
+    expect((await scan(file)).facts.audioCodec).toBe("aac");
+  });
+
+  const noEntries = fullBox("stsd", 0, 0, be(0, 4));
+
+  test.each([
+    ["no tables", table, box("stbl")],
+    ["no description", `${table}/stsd`, noEntries],
+  ])("is no sound with %s either", async (_, path, changed) => {
+    const file = replaceInTrack(empty(), path, () => changed, 2);
+    expect((await scan(file)).facts.audioCodec).toBeNull();
+  });
+
+  test("is refused as before where its tables do not agree", async () => {
+    const file = replaceInTrack(
+      videoFile(),
+      `${table}/stsz`,
+      () => fullBox("stsz", 0, 0, be(0, 4), be(0, 4)),
+      2,
+    );
+    expect((await refusal(file)).message).toContain("a track has no samples");
+  });
+
+  test("a track with samples needs a description, and one table of them", async () => {
+    // Of the picture and of the sound.
+    for (const track of [1, 2]) {
+      const without = (change: (own: Uint8Array) => Uint8Array) =>
+        replaceInTrack(videoFile(), `${table}/stsd`, change, track);
+      expect((await refusal(without(() => noEntries))).code).toBe(
+        "unsupported",
+      );
+      const two = without((own) => concat(noEntries, own));
+      expect((await refusal(two)).code).toBe("damaged");
+    }
+  });
+});
+
 describe("what is not taken", () => {
   test("a file that is no video", async () => {
     expect((await refusal(utf8("<html><body>hello</body></html>"))).code).toBe(
