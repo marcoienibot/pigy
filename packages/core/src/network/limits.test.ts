@@ -718,6 +718,27 @@ describe("validateContent with a video", () => {
     ]);
   });
 
+  it("takes a frame rate that rounds to the limit, as phones record a little unevenly", () => {
+    const refused = (limits: Limits, frameRate: number) =>
+      said(limits, with_({ frameRate })).map(({ message }) => message);
+    const network = "The video of the post has";
+    expect(refused(threads, 60.02)).toEqual([]);
+    expect(refused(threads, 60.5)).toEqual([
+      `${network} 60.5 frames a second, and Threads takes 60 at most.`,
+    ]);
+    expect(refused(threads, 22.98)).toEqual([]);
+    expect(refused(threads, 22.4)).toEqual([
+      `${network} 22.4 frames a second, and Threads takes 23 at least.`,
+    ]);
+    expect(refused(mastodon, 120.3)).toEqual([]);
+    // An instance can name a limit that is no whole number, and what is at
+    // it is taken, though it rounds to more.
+    const video = { ...defaultVideoLimits.mastodon, maxFrameRate: 59.94 };
+    const media = { ...defaultMediaLimits.mastodon, video };
+    expect(refused({ ...mastodon, media }, 59.94)).toEqual([]);
+    expect(refused({ ...mastodon, media }, 59.95)).toHaveLength(1);
+  });
+
   it("names the part of a thread whose video it is", () => {
     const thread = {
       parts: [

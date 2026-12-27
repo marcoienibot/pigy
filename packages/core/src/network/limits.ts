@@ -458,13 +458,22 @@ export function videoRefusals(
   }
   if (video.frameRate !== null) {
     const rate = Math.round(video.frameRate * 100) / 100;
-    if (limits.maxFrameRate !== null && video.frameRate > limits.maxFrameRate) {
+    // A phone records 60 frames a second a little unevenly, and the
+    // average is then 60.02. What rounds to the limit is within it.
+    const nearest = Math.round(video.frameRate);
+    if (
+      limits.maxFrameRate !== null &&
+      Math.min(video.frameRate, nearest) > limits.maxFrameRate
+    ) {
       refusals.push({
         rule: "frame_rate",
         message: `has ${rate} frames a second, and ${network} takes ${limits.maxFrameRate} at most`,
       });
     }
-    if (limits.minFrameRate !== null && video.frameRate < limits.minFrameRate) {
+    if (
+      limits.minFrameRate !== null &&
+      Math.max(video.frameRate, nearest) < limits.minFrameRate
+    ) {
       refusals.push({
         rule: "frame_rate",
         message: `has ${rate} frames a second, and ${network} takes ${limits.minFrameRate} at least`,

@@ -963,6 +963,26 @@ describe("images and videos", () => {
   );
 
   it.each([
+    [60.02, "FINISHED"],
+    // To the hundredth it is 60.5, which would round up.
+    [60.498, "FINISHED"],
+    [60.6, "ERROR"],
+    [22.98, "FINISHED"],
+    [22.498, "ERROR"],
+  ] as const)(
+    "checks the average frame rate of a video to the nearest number: %f",
+    async (frameRate, status) => {
+      const url = "https://pigy.example/movie";
+      const sim = withWeb({ [url]: videoFile({ moovFirst: true, frameRate }) });
+      const token = await tokenFor(sim);
+      const id = String(
+        await container(sim, token, { media_type: "VIDEO", video_url: url }),
+      );
+      expect(await statusOf(sim, token, id)).toMatchObject({ status });
+    },
+  );
+
+  it.each([
     ["a trailing movie header", videoFile()],
     ["a picture edit list", videoFile({ moovFirst: true, editList: "video" })],
     ["a sound edit list", videoFile({ moovFirst: true, editList: "audio" })],

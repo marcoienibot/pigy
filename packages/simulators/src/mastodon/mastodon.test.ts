@@ -1889,6 +1889,13 @@ describe("video", () => {
     expect(feed(sim.world)[0]?.post.video?.type).toBe("video/mp4");
   });
 
+  it("takes a video a fraction of a frame above its frame rate", async () => {
+    const sim = setup();
+    const { token } = await connect(sim);
+    const file = videoFile({ frameRate: 120.3, frames: 120 });
+    expect((await upload(sim, token, file)).response.status).toBe(202);
+  });
+
   it("works on a video after it has answered, and posts it once it is done", async () => {
     const sim = setup();
     const { token } = await connect(sim);

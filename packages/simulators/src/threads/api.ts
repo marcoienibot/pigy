@@ -276,7 +276,9 @@ function imageOf(
 }
 
 /**
- * GUESS: Threads accepts silent video and checks the average frame rate.
+ * GUESS: Threads accepts silent video and checks the average frame rate,
+ * to the nearest whole number: phones record 60 frames a second a little
+ * unevenly, and Threads takes what they record.
  * Its documentation gives 48 kHz and two channels as the most for the
  * sound. GUESS: it refuses more and does not convert it, it goes by the
  * rate that HE-AAC is coded at, and it takes sound whose description it
@@ -303,7 +305,8 @@ function videoOf(
     width > 1920 ||
     width * 100 < height ||
     width > maxAspectRatio * height ||
-    (frameRate !== null && (frameRate < 23 || frameRate > 60)) ||
+    (frameRate !== null &&
+      (Math.round(frameRate) < 23 || Math.round(frameRate) > 60)) ||
     (info.audioRate ?? 0) > 48_000 ||
     (info.audioChannels ?? 0) > 2
   ) {

@@ -252,7 +252,8 @@ function uploadVideo(
       `Validation failed: File ${info.width}x${info.height} videos are not supported`,
     );
   }
-  if ((info.frameRate ?? 0) > mediaLimits.videoFrameRateLimit) {
+  // Rounded down, as `check_video_dimensions` of Mastodon does.
+  if (Math.floor(info.frameRate ?? 0) > mediaLimits.videoFrameRateLimit) {
     return apiError(
       422,
       `Validation failed: File videos with more than ${mediaLimits.videoFrameRateLimit} frames per second are not supported`,

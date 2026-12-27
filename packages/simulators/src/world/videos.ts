@@ -290,7 +290,7 @@ function readVideo(bytes: Uint8Array): SimVideoInfo | null {
       height,
       frameRate:
         scale > 0 && span > 0 && frames > 0
-          ? Math.round((frames * scale * 100) / span) / 100
+          ? Math.round((frames / (span / scale)) * 1000) / 1000
           : null,
       videoFormat: format,
     };
