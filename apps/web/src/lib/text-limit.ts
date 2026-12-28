@@ -108,7 +108,7 @@ export function useTextLimit(
   const [composed, setComposed] = useState<string | null>(null);
   /** The field before the insert, or the composition, that is under way. */
   const before = useRef<Field | null>(null);
-  /** What this field has kept last. */
+  /** What this field has kept of the composition that is under way. */
   const kept = useRef<string | null>(null);
 
   /** One notice, however often it is tried. */
@@ -171,7 +171,14 @@ export function useTextLimit(
       },
       { signal },
     );
-    field.addEventListener("compositionstart", remember, { signal });
+    field.addEventListener(
+      "compositionstart",
+      () => {
+        remember();
+        kept.current = null;
+      },
+      { signal },
+    );
     field.addEventListener("compositionend", () => composedAll(field), {
       signal,
     });

@@ -111,11 +111,14 @@ test("a composition that does not fit leaves the text that another device has wr
 }) => {
   test.skip(isMobile, "Only the list says that the other text has arrived");
   await page.getByRole("button", { name: "New draft" }).click();
-  await editor(page).fill("y".repeat(10_000));
+  // What the other device goes back to is also what was typed here last.
+  await editor(page).fill("Shorter");
   await expectSync(page, "Synced");
   const other = await otherDevice();
   await other.goto(new URL(page.url()).pathname + new URL(page.url()).search);
-  await expect(editor(other)).toHaveValue("y".repeat(10_000));
+  await expect(editor(other)).toHaveValue("Shorter");
+  await editor(other).fill("y".repeat(10_000));
+  await expect(editor(page)).toHaveValue("y".repeat(10_000));
 
   await editor(page).press("End");
   const input = await page.context().newCDPSession(page);
