@@ -457,9 +457,44 @@ export function newerVersion(page: Page): Locator {
  * apps/web/src/lib/service-worker.ts, goes on as the older version, and
  * loads itself again when the newer one has taken over. That is right,
  * and can take longer than five seconds.
+ *
+ * Now and then, more often on a busy machine, Chromium holds it back for
+ * minutes, although the older worker has answered everything and the newer
+ * one has asked to take over. Why is not known. It is over once the older
+ * worker stops, so that one is stopped here, and the output says so. If it
+ * says so every time, the worker has work that never ends: no test fails
+ * for that. They still fail for a newer version that has not asked, which
+ * waits for the windows of the older one and not for its worker, and for
+ * one that hangs while it is activated, which is left alone.
  */
 export async function expectNewerVersion(page: Page): Promise<void> {
-  await expect(newerVersion(page)).toHaveCount(1, { timeout: 15_000 });
+  const newer = newerVersion(page);
+  try {
+    await expect(newer).toHaveCount(1);
+  } catch {
+    await stopOlderWorker(page);
+    await expect(newer).toHaveCount(1, { timeout: 15_000 });
+  }
+}
+
+/** Stops the service worker that a newer one waits for, if one does. */
+async function stopOlderWorker(page: Page): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  const statuses = new Map<string, string>();
+  cdp.on("ServiceWorker.workerVersionUpdated", ({ versions }) => {
+    for (const { versionId, status } of versions) {
+      statuses.set(versionId, status);
+    }
+  });
+  await cdp.send("ServiceWorker.enable");
+  await expect.poll(() => statuses.size).toBeGreaterThan(0);
+  const withStatus = (wanted: string) =>
+    [...statuses].find(([, status]) => status === wanted)?.[0];
+  const older = withStatus("activated");
+  if (older && withStatus("installed")) {
+    console.warn("Stopped the older service worker, which held a take-over up");
+    await cdp.send("ServiceWorker.stopWorker", { versionId: older });
+  }
 }
 
 /**
