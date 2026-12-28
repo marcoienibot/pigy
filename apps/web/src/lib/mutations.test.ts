@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { lostTexts } from "./mutations.ts";
+import { lostTexts, unsentPost } from "./mutations.ts";
 
 const id = "01932c07-0000-7000-8000-000000000001";
 
@@ -83,4 +83,11 @@ it.each([
   ["target.customize", { parts: "One" }],
 ])("has nothing to keep of a refused %s with %j", (name, args) => {
   expect(lostTexts({ name, args })).toEqual([]);
+});
+
+it("names the post that was not sent, and none for a change of something else", () => {
+  for (const name of ["post.publish", "post.schedule", "post.enqueue"]) {
+    expect(unsentPost({ name, args: { id: "post", dueAt: 1 } })).toBe("post");
+  }
+  expect(unsentPost({ name: "post.move", args: { id: "post" } })).toBeNull();
 });

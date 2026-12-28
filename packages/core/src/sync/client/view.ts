@@ -1,4 +1,5 @@
 import { applyMutation } from "../mutators.ts";
+import { isAsSeen, type Seen, seenOf } from "../seen.ts";
 import type { Row, TableName } from "../tables.ts";
 import type { Transaction } from "../transaction.ts";
 import type { MutationCall, Tables } from "./copy.ts";
@@ -181,4 +182,21 @@ export function viewOf(
     view[table] = merged;
   }
   return { ...rows, ...view } as Tables;
+}
+
+/**
+ * What `tables` show of the post `postId`, for the `seen` of the mutation
+ * that is about to send it.
+ */
+export function seenIn(tables: Tables, postId: string): Seen {
+  return seenOf(new ViewTransaction(tables, new Map(), 0), postId);
+}
+
+/** Whether `tables` still show of the post `postId` what was `seen`. */
+export function isAsSeenIn(
+  tables: Tables,
+  postId: string,
+  seen: Seen,
+): boolean {
+  return isAsSeen(new ViewTransaction(tables, new Map(), 0), postId, seen);
 }

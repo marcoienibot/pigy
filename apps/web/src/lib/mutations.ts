@@ -102,3 +102,18 @@ export function lostTexts({
   }
   return texts.some((text) => text.trim() !== "") ? texts : [];
 }
+
+/**
+ * The post that a refused change was to send, now or later, by its ID, or
+ * null for every other change.
+ */
+export function unsentPost({
+  name,
+  args,
+}: Pick<StoredRejection, "name" | "args">): string | null {
+  return name === "post.publish" ||
+    name === "post.schedule" ||
+    name === "post.enqueue"
+    ? textOf(args, "id")
+    : null;
+}

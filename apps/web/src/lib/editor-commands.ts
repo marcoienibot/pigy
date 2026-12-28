@@ -1,17 +1,21 @@
+import type { Seen } from "@pigy/core";
 import { useSyncExternalStore } from "react";
 
 /**
  * What can be done with the draft that is open, for the command palette,
  * which is not part of the editor: the editor says what it offers while
- * it does, and the palette lists that.
+ * it does, and the palette lists that. The palette lies over the draft, so
+ * it says what was `seen` when it opened, and nothing else goes out.
  */
 export type EditorCommands = {
+  /** What the draft is now. */
+  seen: () => Seen;
   /** Opens the dialog that asks for a time. */
-  schedule: () => void;
+  schedule: (seen: Seen) => void;
   /** Adds the draft to the queue. */
-  enqueue: () => void;
+  enqueue: (seen: Seen) => void;
   /** Puts the draft at the front of the queue. */
-  shareNext: () => void;
+  shareNext: (seen: Seen) => void;
 };
 
 let offered: EditorCommands | null = null;

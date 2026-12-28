@@ -2,10 +2,12 @@ import {
   defaultMediaLimits,
   defaultVideoLimits,
   sandboxMastodonDomain,
+  seenIn,
 } from "@pigy/core";
 import { feed } from "@pigy/simulators/world";
 import { expect, it, vi } from "vitest";
 import { limitsLifetimeMs } from "../src/publish/workflow.ts";
+import { device, synced } from "./app-client.ts";
 import { channelsOf, connectInSandbox, worldEntries } from "./channels.ts";
 import { realMastodonDomain } from "./helpers.ts";
 import {
@@ -204,6 +206,74 @@ it("publishes a thread to several accounts, each on its own", async () => {
     expect(new Set(own.map(({ accountId }) => accountId)).size).toBe(1);
   }
   expect(statuses).toHaveLength(4);
+});
+
+it("sends what a phone asked for without a connection only where it is still what the person saw", async () => {
+  const { browser, workspaces } = await started();
+  const ada = await connectInSandbox(browser, workspaces.sandbox);
+  const grace = await connectInSandbox(
+    browser,
+    workspaces.sandbox,
+    `@grace@${sandboxMastodonDomain}`,
+  );
+  const app = device(browser, workspaces.sandbox);
+  const phone = await app.online();
+  const phoneSends = (id: string, tab = phone) =>
+    tab.store.mutate("post.publish", {
+      id,
+      seen: seenIn(tab.store.getView(), id),
+    });
+  /** An empty draft for one account, as "New draft" makes it. */
+  const newDraft = () => {
+    const ids = { id: newId(), partId: newId() };
+    phone.store.mutate("post.create", { ...ids, text: "" });
+    phone.store.mutate("target.add", {
+      id: newId(),
+      postId: ids.id,
+      channelId: ada.channel ?? "",
+    });
+    return ids;
+  };
+  const [same, changed] = [newDraft(), newDraft()];
+  await synced(phone.store);
+
+  phone.connection.stop();
+  // The first ends with half of a character, as a text that was cut can.
+  // The database of the server keeps something else for it, and that is no
+  // change that anybody has made.
+  phone.store.mutate("part.setText", { id: same.partId, text: "Same \ud83d" });
+  phoneSends(same.id);
+  phone.store.mutate("part.setText", { id: changed.partId, text: "For Ada" });
+  phoneSends(changed.id);
+
+  const laptop = new SyncClient();
+  await laptop.connect(browser, workspaces.sandbox);
+  const targetId = newId();
+  laptop.mutate("target.add", {
+    id: targetId,
+    postId: changed.id,
+    channelId: grace.channel ?? "",
+  });
+  expect(await laptop.confirmed()).toEqual([]);
+
+  const back = await app.online();
+  expect(
+    back.store.getRejections().map(({ name, code }) => [name, code]),
+  ).toEqual([["post.publish", "post_changed"]]);
+  expect(await ended(laptop, same.id)).toMatchObject({ status: "sent" });
+  // The draft is there, with what each of the two devices did to it.
+  expect(postOf(laptop, changed.id).status).toBe("draft");
+  expect(back.store.getView().post.get(changed.id)?.status).toBe("draft");
+  expect(back.store.getView().post_part.get(changed.partId)?.text).toBe(
+    "For Ada",
+  );
+  expect(await statusesOf(workspaces.sandbox)).toHaveLength(1);
+
+  // Now the phone shows both accounts, and the same press sends it.
+  phoneSends(changed.id, back);
+  expect(await ended(laptop, changed.id)).toMatchObject({ status: "sent" });
+  expect(targetOf(laptop, targetId).status).toBe("sent");
+  expect(await statusesOf(workspaces.sandbox)).toHaveLength(3);
 });
 
 /**

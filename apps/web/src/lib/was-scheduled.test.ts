@@ -3,6 +3,7 @@ import {
   emptyTables,
   type MutationSource,
   type Row,
+  seenIn,
   type TableName,
 } from "@pigy/core";
 import { expect, it, vi } from "vitest";
@@ -90,7 +91,11 @@ function workspace(letters: string, weekdays: number[] = []) {
       if (!was) throw new Error("Nothing was noted");
       const asked: (() => void)[] = [];
       putBackInQueue(
-        (name, args) => void asked.push(() => run(name, args, "client")),
+        (name, args) => {
+          // The compiler does not ask for it: what the person saw.
+          expect(args).toHaveProperty("seen", seenIn(tables, of(letter)));
+          asked.push(() => run(name, args, "client"));
+        },
         of(letter),
         was,
         tables,
@@ -265,26 +270,33 @@ it("remembers the day that a draft was begun for, which is nothing that it was, 
 
 it("drops what it knows of posts that have gone out with the next edit, and nothing else", () => {
   const store = storage();
-  const [one, sent, unknown, again] = [1, 2, 3, 4].map(() => scheduled());
-  if (!one || !sent || !unknown || !again) throw new Error("No posts");
-  const before = tablesOf({ post: [one, sent, unknown, again] });
-  for (const { id } of [sent, unknown, again]) {
+  const [one, sent, unknown, again, sending] = [1, 2, 3, 4, 5].map(() =>
+    scheduled(),
+  );
+  if (!one || !sent || !unknown || !again || !sending) {
+    throw new Error("No posts");
+  }
+  const before = tablesOf({ post: [one, sent, unknown, again, sending] });
+  for (const { id } of [sent, unknown, again, sending]) {
     noteWasScheduled("w", id, before, store);
   }
   noteWasScheduled("other", sent.id, before, store);
   // A tab that has yet to hear of a post does not have it.
   const now = tablesOf({
-    post: [one, { ...sent, status: "sent" }, { ...again, status: "draft" }],
+    post: [
+      one,
+      { ...sent, status: "sent" },
+      { ...again, status: "draft" },
+      // Perhaps on this device alone: a draft again if the server refuses.
+      { ...sending, status: "sending" },
+    ],
   });
   noteWasScheduled("w", one.id, now, store);
   const known = (of: string, { id }: { id: string }) =>
     wasScheduled(of, id, store) !== null;
-  expect([one, sent, unknown, again].map((of) => known("w", of))).toEqual([
-    true,
-    false,
-    true,
-    true,
-  ]);
+  expect(
+    [one, sent, unknown, again, sending].map((of) => known("w", of)),
+  ).toEqual([true, false, true, true, true]);
   // Of the other workspace, whose posts these are not.
   expect(known("other", sent)).toBe(true);
 });

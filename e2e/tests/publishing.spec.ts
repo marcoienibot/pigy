@@ -775,6 +775,66 @@ test("a post that is published offline goes out when the device is back, and say
   ).toHaveCount(1);
 });
 
+test("a post that is published offline stays a draft when another device has given it an account meanwhile, and the notice leads to it", async ({
+  page,
+  ownEmail,
+  otherDevice,
+}) => {
+  // Two accounts and a second device come first.
+  test.setTimeout(60_000);
+  const connection = await connectionOf(page);
+  await signIn(page, ownEmail);
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await connectSimulatedBluesky(page, graceOnBluesky);
+  await openScreen(page, "Drafts");
+  // An empty draft for one account, which both devices have.
+  await page.getByRole("button", { name: "New draft" }).click();
+  await chooseChannel(page, grace);
+  await expectSync(page, "Synced");
+  const other = await otherDevice();
+  await draftRows(other).click();
+
+  await connection.cut();
+  await editor(page).fill("For colleagues alone");
+  await publishPanel(page).getByRole("button", { name: "Publish now" }).click();
+  const promise = notice(page, `Publishing to ${grace}`);
+  // With the pointer on it, a notice does not go by itself.
+  await promise.hover();
+
+  await chooseChannel(other, graceOnBluesky);
+  await expectSync(other, "Synced");
+  await connection.restore();
+
+  const refused = notice(page, "A post was not published");
+  await expect(refused).toContainText(
+    "It was changed elsewhere before pigy got to it.",
+  );
+  // The one that promised to publish it has gone, and so has the post.
+  await expect(promise).toHaveCount(0);
+  await openScreen(page, "Sent");
+  await expect(sentPost(page, "For colleagues alone")).toHaveCount(0);
+
+  await refused.getByRole("button", { name: "Open" }).click();
+  await expect(refused).toHaveCount(0);
+  await expect(editor(page)).toHaveValue("For colleagues alone");
+  // The button has left the page with the keyboard on it.
+  await expect(editor(page)).toBeFocused();
+  await expect(
+    publishPanel(page).getByRole("button", { pressed: true }),
+  ).toHaveCount(2);
+  // The other device has the text now, and nothing has gone out.
+  await expect(editor(other)).toHaveValue("For colleagues alone");
+
+  // Seen as it is now, it goes out, to both.
+  await publishPanel(page).getByRole("button", { name: "Publish now" }).click();
+  await openScreen(page, "Sent");
+  const post = sentPost(page, "For colleagues alone");
+  for (const handle of [grace, graceOnBluesky]) {
+    await expect(deliveryTo(post, handle)).toContainText("Sent");
+  }
+});
+
 test("a delivery whose end nobody knows asks the person to look at the account before trying again", async ({
   page,
   ownEmail,

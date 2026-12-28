@@ -36,6 +36,7 @@ export * from "./sync/client/view.ts";
 export * from "./sync/mutators.ts";
 export * from "./sync/own-text.ts";
 export * from "./sync/protocol.ts";
+export * from "./sync/seen.ts";
 export * from "./sync/tables.ts";
 export * from "./sync/transaction.ts";
 export * from "./workspace.ts";

@@ -1,8 +1,9 @@
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { useNewDraft } from "@/lib/drafts";
-import { lostTexts, refusedChange } from "@/lib/mutations";
-import { useRejections } from "@/sync/react";
+import { lostTexts, refusedChange, unsentPost } from "@/lib/mutations";
+import { useOpenPost } from "@/lib/open-post";
+import { useRejections, useSyncedNow } from "@/sync/react";
 
 /**
  * Tells the person of every change that the server refused: what it was
@@ -19,10 +20,16 @@ import { useRejections } from "@/sync/react";
  * device while it was being written, and a part or a text for an account
  * that an Undo was bringing back. The notice offers to keep that text as
  * a new draft, part by part.
+ *
+ * A post that was not sent or not scheduled is still there. The notice
+ * leads to it, and takes the place of the one that said that the post was
+ * on its way.
  */
 export function Rejections() {
   const { rejections, dismiss } = useRejections();
   const newDraft = useNewDraft();
+  const openPost = useOpenPost();
+  const tablesNow = useSyncedNow();
   const shown = useRef(new Set<string>());
   // The notices that this takes off the screen itself, by key. The notice
   // library says "dismissed" for those as it does for the ones that the
@@ -31,6 +38,17 @@ export function Rejections() {
 
   useEffect(() => {
     for (const rejection of rejections) {
+      const unsent = unsentPost(rejection);
+      const status = unsent && tablesNow().post.get(unsent)?.status;
+      // Once: the post can be sent again while this notice stands. And not
+      // when a later request has sent it, whose notice is true.
+      if (
+        unsent &&
+        !shown.current.has(rejection.key) &&
+        (!status || status === "draft" || status === "scheduled")
+      ) {
+        toast.dismiss(unsent);
+      }
       const texts = lostTexts(rejection);
       const text = texts.length > 0;
       // The first of it that says something, trimmed, for the notice
@@ -57,6 +75,23 @@ export function Rejections() {
         onDismiss: () => {
           if (!taken.current.delete(rejection.key)) dismiss(rejection.key);
         },
+        ...(unsent &&
+          status && {
+            action: {
+              label: "Open",
+              onClick: () => {
+                const post = tablesNow().post.get(unsent);
+                if (post && post.trashedAt === null) {
+                  void openPost(post);
+                } else {
+                  toast("Nothing to open: the post is gone", {
+                    description: "It was deleted meanwhile.",
+                  });
+                }
+                dismiss(rejection.key);
+              },
+            },
+          }),
         ...(text && {
           action: {
             label: "Keep as new draft",
@@ -76,7 +111,7 @@ export function Rejections() {
       toast.dismiss(key);
     }
     shown.current = keys;
-  }, [rejections, dismiss, newDraft]);
+  }, [rejections, dismiss, newDraft, openPost, tablesNow]);
 
   return null;
 }

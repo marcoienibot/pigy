@@ -474,6 +474,180 @@ test("the keyboard goes to the text when what opened the dialog for a time is go
   await expect(editor(page)).toBeFocused();
 });
 
+test("a draft that another device changes behind an open dialog is not scheduled as nobody has seen it", async ({
+  ownPage: page,
+  otherDevice,
+}) => {
+  test.setTimeout(90_000);
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  await draftFor(page, "Doors open at six");
+  await expectSync(page, "Synced");
+  const other = await otherDevice();
+  await draftRow(other, "Doors open at six").click();
+
+  await publishPanel(page).getByRole("button", { name: "Schedule…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Schedule this post" });
+  const time = dialog.getByLabel("Date and time");
+  await time.fill("2031-05-06T09:30");
+  await editor(other).fill("Doors open at seven");
+  await expectSync(other, "Synced");
+  // The text has arrived, behind the dialog.
+  await expect(page.locator("textarea[data-part]")).toHaveValue(
+    "Doors open at seven",
+  );
+  await dialog.getByRole("button", { name: "Schedule", exact: true }).click();
+
+  // Without the server, and with the draft there to be looked at.
+  const refused = notice(page, "A post was not scheduled");
+  await expect(refused).toContainText("It was changed elsewhere");
+  await expect(editor(page)).toHaveValue("Doors open at seven");
+
+  // Nor when it cannot go out any more: the other device has taken its one
+  // account out of it. Once the first notice has gone, or that would do.
+  await expect(refused).toHaveCount(0, { timeout: 10_000 });
+  await publishPanel(page).getByRole("button", { name: "Schedule…" }).click();
+  await time.fill("2031-05-06T09:30");
+  await channelChoice(other, grace).click();
+  // The dialog hides what is behind it from the roles.
+  await expect(
+    page.getByRole("button", { name: "Schedule…", includeHidden: true }),
+  ).toBeDisabled();
+  await dialog.getByRole("button", { name: "Schedule", exact: true }).click();
+  await expect(refused).toBeVisible();
+  await expect(editor(page)).toHaveValue("Doors open at seven");
+  await channelChoice(other, grace).click();
+  await expect(channelChoice(page, grace)).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  // The command palette and the menu of the queue lie over the draft too.
+  const ways = [
+    {
+      open: () => page.keyboard.press("ControlOrMeta+k"),
+      choice: page.getByRole("option", { name: "Add to queue" }),
+      text: "Doors open at eight",
+    },
+    {
+      open: () =>
+        publishPanel(page)
+          .getByRole("button", { name: "More ways to queue" })
+          .click(),
+      choice: page.getByRole("menuitem", { name: "Share next" }),
+      text: "Doors open at nine",
+    },
+  ];
+  const notQueued = notice(page, "A post was not added to the queue");
+  for (const { open, choice, text } of ways) {
+    await expect(notQueued).toHaveCount(0, { timeout: 10_000 });
+    await open();
+    await expect(choice).toBeVisible();
+    await editor(other).fill(text);
+    await expect(page.locator("textarea[data-part]")).toHaveValue(text);
+    await choice.click();
+    await expect(notQueued).toBeVisible();
+    // It is still the draft that is open.
+    await expect(editor(page)).toHaveValue(text);
+  }
+
+  await publishPanel(page).getByRole("button", { name: "Schedule…" }).click();
+  await time.fill("2031-05-06T09:30");
+  await dialog.getByRole("button", { name: "Schedule", exact: true }).click();
+  await expect(notice(page, "Scheduled for")).toBeVisible();
+});
+
+test("a draft that is queued or scheduled offline stays a draft when another device has changed it meanwhile", async ({
+  page,
+  ownEmail,
+  otherDevice,
+  isMobile,
+}) => {
+  // Two drafts, an account and a second device come first.
+  test.setTimeout(90_000);
+  const connection = await connectionOf(page);
+  await signIn(page, ownEmail);
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  const texts = ["Bring a chair", "Doors open at six"];
+  for (const text of texts) {
+    await draftFor(page, text);
+    await backToList(page, isMobile);
+  }
+  await expectSync(page, "Synced");
+  const other = await otherDevice();
+
+  await connection.cut();
+  await draftRow(page, "Bring a chair").click();
+  await publishPanel(page)
+    .getByRole("button", { name: "Add to queue" })
+    .click();
+  await expect(draftRow(page, "Bring a chair")).toHaveCount(0);
+  await draftRow(page, "Doors open at six").click();
+  await publishPanel(page).getByRole("button", { name: "Schedule…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Schedule this post" });
+  await dialog.getByLabel("Date and time").fill("2031-05-06T09:30");
+  await dialog.getByRole("button", { name: "Schedule", exact: true }).click();
+  await expect(draftRow(page, "Doors open at six")).toHaveCount(0);
+
+  for (const text of texts) {
+    await draftRow(other, text).click();
+    await editor(other).fill(`${text}, or later`);
+    await backToList(other, isMobile);
+  }
+  await expectSync(other, "Synced");
+  await connection.restore();
+
+  await expect(notice(page, "A post was not added to the queue")).toBeVisible();
+  await expect(notice(page, "A post was not scheduled")).toBeVisible();
+  for (const text of texts) {
+    await expect(draftRow(page, `${text}, or later`)).toBeVisible();
+  }
+});
+
+test("a scheduled post that another device takes back to edit behind the open dialog for another time stays the draft that it is", async ({
+  ownPage: page,
+  otherDevice,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  // The dialog stays open while there is a post left in the list.
+  await scheduleFor2031(page, "Bring a chair");
+  await scheduleFor2031(page, "Doors open at six");
+  await openScreen(page, "Queue");
+  await expectSync(page, "Synced");
+  const other = await otherDevice();
+  await openScreen(other, "Queue");
+
+  await act(page, "Doors open at six", "Reschedule…");
+  const dialog = page.getByRole("dialog", {
+    name: "Schedule for another time",
+  });
+  await dialog.getByLabel("Date and time").fill("2032-05-06T09:30");
+  await act(other, "Doors open at six", "Edit");
+  await editor(other).fill("Doors open at seven, but for th");
+  await expectSync(other, "Synced");
+  await expect(page.locator("[data-post]")).toHaveCount(1);
+  await dialog.getByRole("button", { name: "Schedule" }).click();
+
+  const refused = notice(page, "A post was not scheduled");
+  await expect(refused).toBeVisible();
+  await expect(page.locator("[data-post]")).toHaveCount(1);
+  // Whoever is writing goes on.
+  await expect(editor(other)).toHaveValue("Doors open at seven, but for th");
+
+  // The notice leads to the draft, or says that somebody has deleted it.
+  await openScreen(page, "Drafts");
+  await expect(draftRow(page, "Doors open at seven")).toBeVisible();
+  await other.getByRole("button", { name: "Delete draft" }).click();
+  await expect(draftRow(page, "Doors open at seven")).toHaveCount(0);
+  await refused.getByRole("button", { name: "Open" }).click();
+  await expect(notice(page, "Nothing to open: the post is gone")).toBeVisible();
+});
+
 test("a time is filled in for the moment of the press, and what is half typed stays when the minute changes", async ({
   ownPage: page,
   isMobile,

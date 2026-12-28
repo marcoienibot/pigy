@@ -1,4 +1,4 @@
-import { environments, type Row } from "@pigy/core";
+import { environments, type Row, type Seen } from "@pigy/core";
 import {
   useNavigate,
   useRouteContext,
@@ -51,18 +51,18 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 import { environmentIcons } from "@/components/workspace-switch";
 import { overChannels } from "@/lib/channels";
-import { focusWhenOpened, useNewDraft } from "@/lib/drafts";
+import { useNewDraft } from "@/lib/drafts";
 import { useEditorCommands } from "@/lib/editor-commands";
 import { findPosts, postLabel, selectPostTexts } from "@/lib/find-posts";
 import { useInstall } from "@/lib/install";
 import {
   dialogIsOpen,
   modKey,
-  takeFocus,
   useKeyDown,
   useShortcuts,
   withMod,
 } from "@/lib/keyboard";
+import { useOpenPost } from "@/lib/open-post";
 import { namedScreen } from "@/lib/palette";
 import { selectQueuePaused, selectSchedule } from "@/lib/queue";
 import { useReloadToUpdate, useUpdateOffer } from "@/lib/reload-to-update";
@@ -122,13 +122,23 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   // What is typed into the palette, which begins empty every time.
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState("");
-  const setOpen = useCallback((open: boolean) => {
-    setOpenState(open);
-    if (!open) {
-      setSearch("");
-      setSelected("");
-    }
-  }, []);
+  // What the editor offers for the draft that is open, if one is and it
+  // can go out, and what of that draft was on screen when the palette
+  // opened over it.
+  const editor = useEditorCommands();
+  const [seen, setSeen] = useState<Seen>();
+  const setOpen = useCallback(
+    (open: boolean) => {
+      setOpenState(open);
+      if (open) {
+        setSeen(editor?.seen());
+      } else {
+        setSearch("");
+        setSelected("");
+      }
+    },
+    [editor],
+  );
   const navigate = useNavigate();
   const router = useRouter();
   const newDraft = useNewDraft();
@@ -140,9 +150,6 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   const install = useInstall();
   const update = useUpdateOffer();
   const { reload } = useReloadToUpdate();
-  // What the editor offers for the draft that is open, if one is and it
-  // can go out.
-  const editor = useEditorCommands();
   const paused = useSynced(selectQueuePaused);
   const mutate = useMutate();
   /** The screens that the workspace has. */
@@ -172,28 +179,10 @@ export function CommandPalette({ children }: { children: ReactNode }) {
     command();
   };
   const show = useMemo(() => () => setOpen(true), [setOpen]);
-  const openPost = async ({ id, status }: Row<"post">) => {
+  const goToPost = useOpenPost();
+  const openPost = (post: Row<"post">) => {
     setOpen(false);
-    const { pathname, search } = router.state.location;
-    const draft = status === "draft";
-    const to = draft ? "/" : status === "scheduled" ? "/queue" : "/sent";
-    const again =
-      pathname === to && (draft ? search.draft : search.post) === id;
-    if (!draft) {
-      // The screens lead to the post when the address begins to name it.
-      // For the same post again, the address first names none: the list may
-      // have gone elsewhere since, and the post may not be on the page.
-      if (again) await navigate({ to, search: {}, replace: true });
-      void navigate({ to, search: { post: id }, replace: again });
-    } else if (again) {
-      // The editor is there. The dialog has to let go of the keyboard first.
-      requestAnimationFrame(() =>
-        takeFocus(document.querySelector<HTMLElement>("textarea[data-part]")),
-      );
-    } else {
-      focusWhenOpened(id);
-      void navigate({ to: "/", search: { draft: id } });
-    }
+    void goToPost(post);
   };
 
   return (
@@ -245,11 +234,11 @@ export function CommandPalette({ children }: { children: ReactNode }) {
               </CommandItem>
             </CommandGroup>
             <CommandGroup heading="Schedule">
-              {editor && (
+              {editor && seen && (
                 <>
                   <CommandItem
                     keywords={["time", "date", "later"]}
-                    onSelect={run(editor.schedule)}
+                    onSelect={run(() => editor.schedule(seen))}
                   >
                     <CalendarClock aria-hidden="true" />
                     Schedule…
@@ -261,14 +250,14 @@ export function CommandPalette({ children }: { children: ReactNode }) {
                   </CommandItem>
                   <CommandItem
                     keywords={["slot", "later"]}
-                    onSelect={run(editor.enqueue)}
+                    onSelect={run(() => editor.enqueue(seen))}
                   >
                     <ListPlus aria-hidden="true" />
                     Add to queue
                   </CommandItem>
                   <CommandItem
                     keywords={["queue", "first", "slot"]}
-                    onSelect={run(editor.shareNext)}
+                    onSelect={run(() => editor.shareNext(seen))}
                   >
                     <ListStart aria-hidden="true" />
                     Share next

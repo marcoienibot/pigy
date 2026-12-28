@@ -10,6 +10,7 @@ import {
 } from "../media/video.ts";
 import { limitsSchema } from "../network/limits.ts";
 import { canonicalTimeZone, slotTimes } from "../schedule/zone.ts";
+import { isAsSeen, type Seen, seenSchema } from "./seen.ts";
 import {
   channelRowSchema,
   defaultSettings,
@@ -86,6 +87,8 @@ export const rejectionCodeSchema = z.enum([
   "too_many_parts",
   /** The text is no longer the one that the mutation was made for. */
   "text_changed",
+  /** The post is no longer the one that the person saw and asked to send. */
+  "post_changed",
   /** The part has as many images as a part can have. */
   "too_many_media",
   /** The workspace has as many images on their way to the server as it can. */
@@ -468,6 +471,39 @@ function unsent(tx: Transaction, id: string): Row<"post"> {
   return post;
 }
 
+/** The targets of a post that is to go out, which has to go somewhere. */
+function targetsOf(tx: Transaction, postId: string): Row<"post_target">[] {
+  const targets = tx.find("post_target", "postId", postId);
+  if (targets.length === 0) {
+    throw new MutationRejected(
+      "no_channels",
+      "Choose an account to publish to first",
+    );
+  }
+  return targets;
+}
+
+/**
+ * Refuses to send a post, now or later, that goes nowhere, or that is not
+ * what the person who asks for it saw, `seen`. Without `seen` it is taken
+ * as it is.
+ *
+ * What was asked for can arrive hours after it was seen. Another device can
+ * have changed the draft meanwhile, given it an account for example, or the
+ * server can have refused a change that this device made before. A post
+ * that has gone out cannot be taken back, so nobody's post goes out as
+ * something that they have not seen: it stays as it is, for them to look.
+ */
+function asSeen(tx: Transaction, id: string, seen?: Seen): void {
+  targetsOf(tx, id);
+  if (seen && !isAsSeen(tx, id, seen)) {
+    throw new MutationRejected(
+      "post_changed",
+      "It was changed elsewhere before pigy got to it. Look at it once more, then try again",
+    );
+  }
+}
+
 /** Whether a post is in the queue. Not one that was put aside. */
 const inQueue = (post: Row<"post">) =>
   post.status === "scheduled" &&
@@ -720,13 +756,7 @@ function send(
   scheduled: Pick<Row<"post">, "mode" | "dueAt"> = unscheduled,
   closeUp = true,
 ): void {
-  const targets = tx.find("post_target", "postId", post.id);
-  if (targets.length === 0) {
-    throw new MutationRejected(
-      "no_channels",
-      "Choose an account to publish to first",
-    );
-  }
+  const targets = targetsOf(tx, post.id);
   const queued = inQueue(post);
   forgetNoticeOfPost(tx, post.id);
   for (const target of targets) {
@@ -1590,10 +1620,20 @@ export const mutators = {
    * from here on and can no longer be edited, and its targets wait their
    * turn. The server takes it from there: a client sees the targets change
    * as they go out.
+   *
+   * `seen` is what the person had on screen, `seenOf`: a post that is
+   * something else by now is not sent. The same goes for `post.schedule`
+   * and `post.enqueue`. `asSeen` has why. The public API leaves it out: it
+   * acts on what is there.
    */
-  "post.publish": mutator(z.strictObject({ id: idSchema }), (tx, { id }) => {
-    send(tx, unsent(tx, id));
-  }),
+  "post.publish": mutator(
+    z.strictObject({ id: idSchema, seen: seenSchema.optional() }),
+    (tx, { id, seen }) => {
+      const post = unsent(tx, id);
+      asSeen(tx, id, seen);
+      send(tx, post);
+    },
+  ),
 
   /**
    * Gives a post a time at which it goes out: a draft, or one that is
@@ -1613,16 +1653,12 @@ export const mutators = {
       id: idSchema,
       // Up to the last moment that a date can hold.
       dueAt: z.number().int().nonnegative().max(8.64e15),
+      seen: seenSchema.optional(),
     }),
-    (tx, { id, dueAt }) => {
+    (tx, { id, dueAt, seen }) => {
       const post = unsent(tx, id);
       roomFor(tx, post);
-      if (tx.find("post_target", "postId", id).length === 0) {
-        throw new MutationRejected(
-          "no_channels",
-          "Choose an account to publish to first",
-        );
-      }
+      asSeen(tx, id, seen);
       const queued = inQueue(post);
       const scheduled = {
         ...post,
@@ -1666,16 +1702,12 @@ export const mutators = {
       id: idSchema,
       first: z.boolean(),
       afterId: idSchema.optional(),
+      seen: seenSchema.optional(),
     }),
-    (tx, { id, first, afterId }) => {
+    (tx, { id, first, afterId, seen }) => {
       const post = unsent(tx, id);
       roomFor(tx, post);
-      if (tx.find("post_target", "postId", id).length === 0) {
-        throw new MutationRejected(
-          "no_channels",
-          "Choose an account to publish to first",
-        );
-      }
+      asSeen(tx, id, seen);
       const queued = inQueue(post);
       if (queued && (!first || afterId === id)) return;
       // A post that was held is in the queue from here on, and no longer

@@ -1,4 +1,4 @@
-import { uuidv7 } from "@pigy/core";
+import { isAsSeenIn, type Seen, seenIn, uuidv7 } from "@pigy/core";
 import { Link, useNavigate, useRouteContext } from "@tanstack/react-router";
 import {
   CalendarClock,
@@ -144,7 +144,13 @@ export function PublishPanel({
   /** The choices of this draft, to find the button of one of them in. */
   const chips = useRef<HTMLDivElement>(null);
   const schedule = useSynced(selectSchedule);
-  const [scheduling, setScheduling] = useState(false);
+  /**
+   * While the dialog asks for a time: what the person saw when they opened
+   * it. What another device does meanwhile is behind it.
+   */
+  const [scheduling, setScheduling] = useState<Seen | null>(null);
+  /** The same for the menu with more ways to queue, once it was opened. */
+  const [queueing, setQueueing] = useState<Seen>();
   const now = useNow();
   // What the draft was before it was taken out of the queue to be edited,
   // read once: the panel is made anew for every draft.
@@ -227,6 +233,9 @@ export function PublishPanel({
     });
   };
 
+  /** The draft as it is on screen, which is what is to go out. */
+  const seen = () => seenIn(tablesNow(), draft.id);
+
   /** The person has sent the draft on its way, now or for later. */
   const sent = () => {
     noteLastAccounts(
@@ -238,7 +247,7 @@ export function PublishPanel({
 
   const publish = () => {
     if (blocked) return;
-    mutate("post.publish", { id: draft.id });
+    mutate("post.publish", { id: draft.id, seen: seen() });
     const audience = audienceOf(choices);
     // A notice of this workspace: it leaves with it, and so does what it
     // offers, which leads to the post in this workspace.
@@ -247,10 +256,13 @@ export function PublishPanel({
         ? `Publishing to ${audience} when this device is back online`
         : `Publishing to ${audience}`,
       {
-        ...(offline && {
-          description:
-            "The post waits on this device, and goes out once pigy can reach its server.",
-        }),
+        // By which it goes if the server refuses: see `Rejections`.
+        id: draft.id,
+        // Said also when there is none, or the one of the notice before
+        // stays, as that the queue is paused.
+        description: offline
+          ? "The post waits on this device, and goes out once pigy can reach its server."
+          : undefined,
         action: {
           label: "View",
           onClick: () =>
@@ -280,9 +292,10 @@ export function PublishPanel({
   };
 
   /** A notice of this workspace that leads to the post on the Queue screen. */
-  const queueNotice = (message: string, description?: string) =>
+  const queueNotice = (message: string, description: string | undefined) =>
     toast(message, {
-      ...(description && { description }),
+      id: draft.id,
+      description,
       action: {
         label: "View",
         onClick: () =>
@@ -299,10 +312,29 @@ export function PublishPanel({
     return why !== null;
   };
 
-  const scheduleFor = (dueAt: number) => {
-    if (blocked || isFull("post.schedule")) return;
+  /**
+   * Whether another device has changed the draft, perhaps to one that
+   * cannot go out, behind the dialog, the menu or the command palette that
+   * was opened on what was `seen`, and says so. The server would refuse
+   * it, which may be hours away, and the draft is here to be looked at.
+   */
+  const isChanged = (name: "post.schedule" | "post.enqueue", seen: Seen) => {
+    const changed =
+      blocked !== null || !isAsSeenIn(tablesNow(), draft.id, seen);
+    if (changed) {
+      toast.error(refusedChange(name), {
+        id: "draft-changed",
+        description:
+          "It was changed elsewhere meanwhile. Look at it once more, then try again.",
+      });
+    }
+    return changed;
+  };
+
+  const scheduleFor = (dueAt: number, as: Seen) => {
+    if (isChanged("post.schedule", as) || isFull("post.schedule")) return;
     claimTimeZone(mutate, tablesNow());
-    mutate("post.schedule", { id: draft.id, dueAt });
+    mutate("post.schedule", { id: draft.id, dueAt, seen: as });
     queueNotice(
       // With the zone, where it is not this device's: the drafts have
       // no line that says whose clocks the times of the workspace are on.
@@ -318,11 +350,11 @@ export function PublishPanel({
    * Adds the draft to the queue: at its end, at its front with `first`,
    * or where it was, `again`.
    */
-  const enqueue = (first: boolean, again?: WasScheduled) => {
-    if (blocked || isFull("post.enqueue")) return;
+  const enqueue = (first: boolean, as = seen(), again?: WasScheduled) => {
+    if (isChanged("post.enqueue", as) || isFull("post.enqueue")) return;
     claimTimeZone(mutate, tablesNow());
     if (again) putBackInQueue(mutate, draft.id, again, tablesNow());
-    else mutate("post.enqueue", { id: draft.id, first });
+    else mutate("post.enqueue", { id: draft.id, first, seen: as });
     // What the mutator gave it: the change is in the local copy at once,
     // and with it the zone that the workspace may just have taken.
     const tables = tablesNow();
@@ -335,11 +367,13 @@ export function PublishPanel({
     if (time !== null) {
       queueNotice(
         `${where}: ${whenInNotice(time, Date.now(), selectSchedule(tables))}`,
+        undefined,
       );
     } else if (schedule.paused) {
       queueNotice(where, "The queue is paused: nothing of it goes out.");
     } else {
       toast(where, {
+        id: draft.id,
         description:
           "The queue has no posting times yet, so the post has no time.",
         action: {
@@ -355,27 +389,31 @@ export function PublishPanel({
   const putBack = () => {
     if (!was) return;
     if (was.mode === "queue") {
-      enqueue(false, was);
+      enqueue(false, seen(), was);
     } else if (was.dueAt !== null && was.dueAt > Date.now()) {
-      scheduleFor(was.dueAt);
+      scheduleFor(was.dueAt, seen());
     } else {
-      setScheduling(true);
+      setScheduling(seen());
     }
   };
 
   // What the command palette offers for this draft, while it can go out.
   const commands = useEffectEvent(() => ({
-    schedule: () => setScheduling(true),
-    enqueue: () => enqueue(false),
-    shareNext: () => enqueue(true),
+    seen,
+    schedule: (as: Seen) => {
+      if (!isChanged("post.schedule", as)) setScheduling(as);
+    },
+    enqueue: (as: Seen) => enqueue(false, as),
+    shareNext: (as: Seen) => enqueue(true, as),
   }));
   const ready = blocked === null;
   useEffect(() => {
     if (!ready) return;
     offerEditorCommands({
-      schedule: () => commands().schedule(),
-      enqueue: () => commands().enqueue(),
-      shareNext: () => commands().shareNext(),
+      seen: () => commands().seen(),
+      schedule: (seen) => commands().schedule(seen),
+      enqueue: (seen) => commands().enqueue(seen),
+      shareNext: (seen) => commands().shareNext(seen),
     });
     return () => offerEditorCommands(null);
   }, [ready]);
@@ -425,8 +463,9 @@ export function PublishPanel({
     // Not one that is held down.
     if (event.repeat) return;
     event.preventDefault();
+    if (blocked) return;
     if (toSchedule) {
-      if (!blocked) setScheduling(true);
+      setScheduling(seen());
     } else if (event.altKey) {
       enqueue(false);
     } else {
@@ -648,7 +687,11 @@ export function PublishPanel({
               <ListPlus aria-hidden="true" className="max-md:hidden" />
               Add to queue
             </Button>
-            <DropdownMenu>
+            <DropdownMenu
+              onOpenChange={(open) => {
+                if (open) setQueueing(seen());
+              }}
+            >
               <DropdownMenuTrigger
                 aria-label="More ways to queue"
                 disabled={blocked !== null}
@@ -660,7 +703,7 @@ export function PublishPanel({
                 <ChevronDown aria-hidden="true" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-64">
-                <DropdownMenuItem onClick={() => enqueue(true)}>
+                <DropdownMenuItem onClick={() => enqueue(true, queueing)}>
                   <span>
                     Share next
                     <span className="block text-xs text-muted-foreground">
@@ -675,7 +718,7 @@ export function PublishPanel({
             variant="outline"
             className="max-md:px-2"
             disabled={blocked !== null}
-            onClick={() => setScheduling(true)}
+            onClick={() => setScheduling(seen())}
           >
             <CalendarClock aria-hidden="true" className="max-md:hidden" />
             Schedule…
@@ -700,12 +743,16 @@ export function PublishPanel({
         </div>
       </div>
       <ScheduleDialog
-        open={scheduling}
-        onOpenChange={setScheduling}
+        open={scheduling !== null}
+        onOpenChange={(open) => {
+          if (!open) setScheduling(null);
+        }}
         title="Schedule this post"
         schedule={schedule}
         initial={wasDue ?? meant?.time ?? null}
-        onSchedule={scheduleFor}
+        onSchedule={(dueAt) => {
+          if (scheduling) scheduleFor(dueAt, scheduling);
+        }}
         // Another device may have disconnected the account meanwhile, which
         // disables the button, or removed the part that had the keyboard.
         otherwiseFocus={() => document.querySelector("textarea[data-part]")}

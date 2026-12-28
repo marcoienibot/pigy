@@ -1,6 +1,6 @@
 # pigy sync protocol
 
-How a client keeps a copy of a workspace and changes it. Protocol version 2, schema version 16.
+How a client keeps a copy of a workspace and changes it. Protocol version 2, schema version 17.
 
 This document is the contract between the server and any client: the browser store of the app, or anything else. It is meant to be enough to write a client from. The message schemas, the row schemas, the mutators, the limits and the versions are code in `packages/core/src/sync`, and a client should use them rather than copy them. The server is `apps/worker/src/workspace`. `apps/worker/test/sync-client.ts` is a small client written from this document, which the tests of the server use. The client of the app is `packages/core/src/sync/client`, and what it takes from a browser is in `apps/web/src/sync`.
 
@@ -38,7 +38,7 @@ Every message is one text frame with one JSON object, which has a `type`. A fiel
 **`hello`** is the first message on every socket, and is sent once.
 
 ```json
-{ "type": "hello", "protocolVersion": 2, "schemaVersion": 16, "clientId": "0192…", "cursor": 42, "lastMutationId": 7 }
+{ "type": "hello", "protocolVersion": 2, "schemaVersion": 17, "clientId": "0192…", "cursor": 42, "lastMutationId": 7 }
 ```
 
 `cursor` is the `to` of the last patch that the client has applied, or `null` if it has applied no patch. `lastMutationId` is the `lastMutationId` of the last patch that the client has applied, or 0 if it has applied no patch. It says that the client knows what became of its mutations up to that one, and the server forgets what it kept to tell the client: see section 4.
@@ -95,7 +95,7 @@ Steps 1 to 4 belong in one transaction of the local store: the rows, the cursor,
 **`error`** says what the client did wrong. The server then closes the socket with the code 4400.
 
 ```json
-{ "type": "error", "code": "version_mismatch", "message": "…", "protocolVersion": 2, "schemaVersion": 16 }
+{ "type": "error", "code": "version_mismatch", "message": "…", "protocolVersion": 2, "schemaVersion": 17 }
 ```
 
 `protocolVersion` and `schemaVersion` are what the server speaks. The codes:
@@ -138,9 +138,9 @@ The mutators, their arguments and what they refuse are in `packages/core/src/syn
 | `target.remove` | `postId`, `channelId` | Takes a channel back from a draft, with the text that was written for it. Does nothing if the draft does not go there. Rejected with `not_found` if the post is gone, with `not_a_draft` if it is past being a draft |
 | `target.customize` | `postId`, `channelId`, `parts` | Gives an account of a draft a text of its own: `parts`, each an `id` and a `text`, in this order, at least one, at most 100, and at most 40,000 characters together. Does nothing if the account has one already, whatever `parts` says. Rejected with `not_found` if the post is gone or does not go to the channel, with `not_a_draft` if the post is past being a draft, with `already_exists` if an ID is taken or named twice: nothing of the text is stored then |
 | `target.followPost` | `postId`, `channelId` | Removes the text that was written for an account: it gets the post's again. Does nothing if it does so already, or if the post does not go to that channel. Rejected with `not_found` if the post is gone, with `not_a_draft` if it is past being a draft |
-| `post.publish` | `id` | Asks for a post to be sent to its channels now: a draft, or one that is scheduled, which leaves the queue if it was in it. Rejected with `not_found` if the post is gone, with `not_a_draft` if it has gone out, with `no_channels` if it has no target |
-| `post.schedule` | `id`, `dueAt` | Gives a draft, or a post that is scheduled already, the time `dueAt` to go out at, in milliseconds since the Unix epoch: the post is `scheduled`, with the `mode` `custom`. A time that has passed is taken, and the post is taken up at once: "Scheduling" below. Rejected with `not_found`, `not_a_draft` and `no_channels` as `post.publish` is, and with `too_many_scheduled` if the post is a draft and the workspace has 500 scheduled posts |
-| `post.enqueue` | `id`, `first`, and since `schemaVersion` 14 optionally `afterId` | Puts a draft, or a post that is scheduled for a time, into the queue: at its end, or at its front with `first`. The post is `scheduled`, with the `mode` `queue`. A post that is in the queue stays where it is, or moves to the front with `first`. With `afterId` next to `first` the post goes to after the post `afterId` instead, and to the front if that post is not in the queue. A post that is to go after itself stays where it is, if it is in the queue. Without `first`, `afterId` says nothing. Rejected as `post.schedule` is |
+| `post.publish` | `id`, and since `schemaVersion` 17 optionally `seen` | Asks for a post to be sent to its channels now: a draft, or one that is scheduled, which leaves the queue if it was in it. Rejected with `not_found` if the post is gone, with `not_a_draft` if it has gone out, with `no_channels` if it has no target, with `post_changed` if it is no longer what `seen` says: "What the person saw" below |
+| `post.schedule` | `id`, `dueAt`, and since `schemaVersion` 17 optionally `seen` | Gives a draft, or a post that is scheduled already, the time `dueAt` to go out at, in milliseconds since the Unix epoch: the post is `scheduled`, with the `mode` `custom`. A time that has passed is taken, and the post is taken up at once: "Scheduling" below. Rejected with `not_found`, `not_a_draft`, `no_channels` and `post_changed` as `post.publish` is, and with `too_many_scheduled` if the post is a draft and the workspace has 500 scheduled posts |
+| `post.enqueue` | `id`, `first`, and optionally `afterId`, since `schemaVersion` 14, and `seen`, since `schemaVersion` 17 | Puts a draft, or a post that is scheduled for a time, into the queue: at its end, or at its front with `first`. The post is `scheduled`, with the `mode` `queue`. A post that is in the queue stays where it is, or moves to the front with `first`. With `afterId` next to `first` the post goes to after the post `afterId` instead, and to the front if that post is not in the queue. A post that is to go after itself stays where it is, if it is in the queue. Without `first`, `afterId` says nothing. Rejected as `post.schedule` is |
 | `post.move` | `id`, `afterId` | Moves a post within the queue, to after the post `afterId`, or to the front for null. Does nothing if that post is not in the queue, or if the post is there already. Rejected with `not_found` if the post is gone, with `not_scheduled` if it is not in the queue |
 | `post.unschedule` | `id` | Takes a scheduled post back to the drafts. Does nothing to a draft. Rejected with `not_found` if the post is gone, with `not_scheduled` if it has gone out |
 | `post.trash` | `id` | Puts a scheduled post aside, with the time as its `trashedAt`: the first step of deleting it, which `post.restore` takes back. The post is as good as gone from then on: "Scheduling" below. Does nothing if the post is gone or put aside already. Rejected with `not_scheduled` if the post is not `scheduled`: it has gone out, or is a draft again |
@@ -333,7 +333,17 @@ The server runs every mutation of a workspace at a time of its own, later than t
 
 A client that runs its unconfirmed mutations for display chooses the time of each of them, and the time on its own clock is not good enough. That clock can be behind the server's, and even if it is not, the server gets to a mutation later than the client made it. The server will run the unconfirmed mutations in the order in which they were made, after everything that it has confirmed. So a client runs each of them at a time that is later than every time that a mutator has put into the rows it has from the server, and later than the time of the unconfirmed mutation before it: at the time at which the mutation was made by the client's clock if that is later than both, and otherwise one millisecond after the later of the two. Rows that are sorted by such a time then keep their order when a patch confirms a mutation. Without this, a row that the client has just changed can be shown as older than a row that the server changed before it, until its own confirmation arrives and it jumps. The server keeps its side of this: it runs the mutations in that order, each at a later time than the one before.
 
-Conflicts need no handling by a client. Mutations are applied in the order they reach the server, and a mutator works on the rows as they are then, so of two changes to the same field the later one wins, and changes to different fields both hold.
+Conflicts need no handling by a client. Mutations are applied in the order they reach the server, and a mutator works on the rows as they are then, so of two changes to the same field the later one wins, and changes to different fields both hold. There is one exception, for what cannot be taken back.
+
+### What the person saw
+
+A post that has gone out cannot be taken back, and a device can ask for it hours after the person did. By then the post can be another one: a second device has given the draft an account or changed its text, or the server has refused a change that this device made before, such as an image that is gone. So `post.publish`, `post.schedule` and `post.enqueue` take `seen`, what the person had on screen when they asked. If the post is something else when the server gets to the mutation, it is rejected with `post_changed`, and the post stays as it is, for the person to look and ask again.
+
+`seen` is an object with a digest of what each account of the post gets, by the ID of the channel. `seenOf` in `packages/core/src/sync/seen.ts` makes it, and `seenIn` from the tables of a view, the client's unconfirmed mutations included. What goes into the digest of an account is its text, its own or the post's: the parts in their order, each with its text and what is attached to it in order, which file and with which description. The IDs of the rows of parts and attachments are not in it, and neither is anything that changes by itself, such as a time, a status or how far an upload is.
+
+- A channel that was disconnected meanwhile is no change: nothing can go there, and the others get what was seen. If it was the only one, the rejection is `no_channels`.
+- Whoever leaves `seen` out has the post sent as it is, as the public API does.
+- The digest of a content never changes. A client sends the digest that its version made to a server of another version, perhaps days later, and a digest that is made in another way would reject posts that nobody has changed. Another way takes another argument.
 
 ## 5. How the server works
 

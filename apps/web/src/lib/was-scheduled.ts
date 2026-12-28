@@ -1,4 +1,4 @@
-import type { Tables } from "@pigy/core";
+import { seenIn, type Tables } from "@pigy/core";
 import {
   inQueueOrder,
   isDay,
@@ -183,7 +183,9 @@ export function noteWasScheduled(
     const status = tables.post.get(other)?.status;
     if (status === "scheduled") continue;
     if (status !== "draft") {
-      if (status) store.removeItem(key);
+      // Not one that is being sent: the server may not have heard of that,
+      // and the post is a draft again if it refuses.
+      if (status === "sent" || status === "error") store.removeItem(key);
       continue;
     }
     // One that is out to be edited as well counts where it was, or two
@@ -245,7 +247,12 @@ export function putBackInQueue(
 ): void {
   const queue = inQueueOrder(selectQueue(tables)).map((item) => item.id);
   const afterId = placeAgain(was, queue);
-  mutate("post.enqueue", { id, first: true, afterId });
+  mutate("post.enqueue", {
+    id,
+    first: true,
+    afterId,
+    seen: seenIn(tables, id),
+  });
 }
 
 /**

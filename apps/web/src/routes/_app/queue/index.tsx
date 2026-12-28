@@ -1,3 +1,4 @@
+import { type Seen, seenIn } from "@pigy/core";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ArrowDown,
@@ -103,13 +104,18 @@ function QueueList() {
   const newDraft = useNewDraft();
   const offline = useSyncState().connection === "offline";
   const list = useRef<HTMLUListElement>(null);
-  /** The post that is given another time, while the dialog asks for it. */
-  const [rescheduling, setRescheduling] = useState<QueueItem | null>(null);
+  /**
+   * The post that is given another time, while the dialog asks for it, as
+   * it was when the dialog was opened: the list is behind it.
+   */
+  const [rescheduling, setRescheduling] = useState<
+    (QueueItem & { seen: Seen }) | null
+  >(null);
   /** Its ID, also once the dialog is closed. */
   const rescheduled = useRef<string>(null);
   const reschedule = (item: QueueItem) => {
     rescheduled.current = item.id;
-    setRescheduling(item);
+    setRescheduling({ ...item, seen: seen(item.id) });
   };
   const long = useLongList(items, wanted);
   // Where each post of the queue can move, worked out once for the list.
@@ -215,12 +221,19 @@ function QueueList() {
     });
   };
 
+  // A scheduled post cannot be edited, but another device can have taken it
+  // back meanwhile, and be in the middle of a sentence.
+  const seen = (id: string) => seenIn(tablesNow(), id);
+
   const sendNow = (item: QueueItem) => {
     leave(item);
-    mutate("post.publish", { id: item.id });
+    mutate("post.publish", { id: item.id, seen: seen(item.id) });
     toast(
       offline ? "Publishing when this device is back online" : "Publishing now",
       {
+        id: item.id,
+        // Not the one of a notice before, such as that the queue is paused.
+        description: undefined,
         action: {
           label: "View",
           onClick: () =>
@@ -398,7 +411,11 @@ function QueueList() {
             onMove={(afterId) => mutate("post.move", { id: item.id, afterId })}
             onEnqueue={() => {
               claimTimeZone(mutate, tablesNow());
-              mutate("post.enqueue", { id: item.id, first: false });
+              mutate("post.enqueue", {
+                id: item.id,
+                first: false,
+                seen: seen(item.id),
+              });
             }}
           />
         ))}
@@ -422,7 +439,8 @@ function QueueList() {
         onSchedule={(dueAt) => {
           if (!rescheduling) return;
           claimTimeZone(mutate, tablesNow());
-          mutate("post.schedule", { id: rescheduling.id, dueAt });
+          const { id, seen } = rescheduling;
+          mutate("post.schedule", { id, dueAt, seen });
         }}
         otherwiseFocus={() => {
           const id = rescheduled.current;
