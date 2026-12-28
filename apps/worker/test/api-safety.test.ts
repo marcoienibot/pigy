@@ -22,7 +22,7 @@ import { mutateWorkspace } from "../src/workspace/workspaces.ts";
 import { type ApiClient, apiClient, makeKey, startedApi } from "./api.ts";
 import { connectInSandbox } from "./channels.ts";
 import { expectErrors, invite, signedIn } from "./helpers.ts";
-import { connectAccount, started } from "./publishing.ts";
+import { connectAccount, patience, started } from "./publishing.ts";
 import {
   identityOf,
   objectOf,
@@ -223,7 +223,13 @@ it("carries a request out once for its Idempotency-Key, and answers a repeat as 
   expect(created.headers.get("Idempotent-Replayed")).toBeNull();
   const first = apiPostSchema.parse(await created.json());
   expect(first.status).toBe("sending");
-  const sent = await api.ended(first.id);
+  // With its first stats, which come by themselves a moment after it was
+  // sent, or they come between the two answers that are compared here.
+  const sent = await vi.waitFor(async () => {
+    const found = await api.post(first.id);
+    expect(found.targets[0]?.metrics).toEqual(expect.anything());
+    return found;
+  }, patience);
   expect(sent.status).toBe("sent");
   // The repeat makes no second post, and says that it is a repeat. It is
   // answered with the status of the first answer, and with the post as it
