@@ -959,13 +959,15 @@ test("the calendar shows what is scheduled and what went out on their days, a mo
   await openScreen(page, "Drafts");
   await publishDraft(page, "Out today", grace);
 
-  // The fifteenth of next month, at 09:30 in Rome.
+  // The fifteenth of the month after next, at 09:30 in Rome. The grid of
+  // next month begins with the last days of this one, today among them now
+  // and then.
   const now = new Date();
-  const next = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 15, 12),
+  const later = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 2, 15, 12),
   );
-  const date = next.toISOString().slice(0, 10);
-  await draftFor(page, "Next month");
+  const date = later.toISOString().slice(0, 10);
+  await draftFor(page, "In two months");
   await publishPanel(page).getByRole("button", { name: "Schedule…" }).click();
   const dialog = page.getByRole("dialog", { name: "Schedule this post" });
   await dialog.getByLabel("Date and time").fill(`${date}T09:30`);
@@ -979,29 +981,30 @@ test("the calendar shows what is scheduled and what went out on their days, a mo
     .click();
   const calendar = page.getByRole("region", { name: "Calendar" });
   const today = await dayNames(page, now);
-  const then = await dayNames(page, next);
+  const then = await dayNames(page, later);
   /** The day of the calendar that is called `name`. */
   const dayOf = (name: string) =>
     isMobile
       ? calendar.getByRole("listitem").filter({ hasText: name })
       : calendar.getByRole("cell", { name });
 
-  // This month, with what went out today. The post of next month is not
-  // in it.
+  // This month, with what went out today. The later post is not in
+  // it.
   await expect(calendar.getByRole("heading", { level: 2 })).toHaveText(
     today.month,
   );
   await expect(dayOf(today.day)).toContainText("Out today");
   await expect(dayOf(today.day)).toContainText("Sent");
-  await expect(calendar.getByText("Next month")).toHaveCount(0);
+  await expect(calendar.getByText("In two months")).toHaveCount(0);
   expect(await overflowOf(page)).toBe(0);
 
+  await calendar.getByRole("button", { name: "Next month" }).click();
   await calendar.getByRole("button", { name: "Next month" }).click();
   await expect(calendar.getByRole("heading", { level: 2 })).toHaveText(
     then.month,
   );
   await expect(dayOf(then.day)).toContainText("09:30");
-  await expect(dayOf(then.day)).toContainText("Next month");
+  await expect(dayOf(then.day)).toContainText("In two months");
   await expect(dayOf(then.day)).toContainText("Scheduled");
   await expect(calendar.getByText("Out today")).toHaveCount(0);
   expect(await overflowOf(page)).toBe(0);
