@@ -36,7 +36,7 @@ import { useTextLimit } from "@/lib/text-limit";
 import type { Uploads } from "@/lib/uploads";
 import { cn } from "@/lib/utils";
 import { chosenWorkspace } from "@/lib/workspace";
-import { useHasSnapshot, useMutate } from "@/sync/react";
+import { useHasSnapshot, useMutate, useSyncedNow } from "@/sync/react";
 import { onSyncChange, openStore } from "@/sync/workspace-sync";
 
 /** The uploads of the tab, for whoever is signed in. */
@@ -117,26 +117,32 @@ export function useAttach() {
   const { workspace, workspaces } = useRouteContext({ from: "/_app" });
   const uploads = useUploads();
   const mutate = useMutate();
+  const tablesNow = useSyncedNow();
   return async (
     partId: string,
     has: readonly PartImage[],
     files: readonly File[],
   ) => {
     if (files.length === 0) return;
-    const refusals = await attachFiles(
-      files,
-      partId,
-      has,
-      workspace.id,
-      mutate,
-      uploads,
-      (warning) => {
-        // It is about this workspace, which the person can have left while
-        // the file was read.
-        if (chosenWorkspace(workspaces).id !== workspace.id) return;
-        // Longer than a notice usually stays, for its three sentences.
-        toast.warning(warning, { duration: 10_000 });
-      },
+    // The draft does not go out without them meanwhile. Of a part that is
+    // gone by now, the refusal of what is attached to it says so.
+    const postId = tablesNow().post_part.get(partId)?.postId ?? "";
+    const refusals = await uploads.whileReading(postId, () =>
+      attachFiles(
+        files,
+        partId,
+        has,
+        workspace.id,
+        mutate,
+        uploads,
+        (warning) => {
+          // It is about this workspace, which the person can have left
+          // while the file was read.
+          if (chosenWorkspace(workspaces).id !== workspace.id) return;
+          // Longer than a notice usually stays, for its three sentences.
+          toast.warning(warning, { duration: 10_000 });
+        },
+      ),
     );
     for (const refusal of refusals) toast.error(refusal);
   };

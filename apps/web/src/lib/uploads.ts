@@ -160,6 +160,8 @@ export class Uploads {
    * from the memory of the tab, and end with it.
    */
   private readonly unkeptFiles = new Set<string>();
+  /** The drafts that files are read for, each with how many times. */
+  private readonly reads = new Map<string, number>();
 
   constructor(
     private readonly deps: {
@@ -223,6 +225,32 @@ export class Uploads {
    */
   unkept(): number {
     return this.unkeptFiles.size;
+  }
+
+  /**
+   * Runs `take`, which reads the files that somebody gave the draft
+   * `postId` and puts them into it. `isReading` says so meanwhile: the
+   * draft has no row of them yet.
+   */
+  async whileReading<T>(postId: string, take: () => Promise<T>): Promise<T> {
+    this.countRead(postId, 1);
+    try {
+      return await take();
+    } finally {
+      this.countRead(postId, -1);
+    }
+  }
+
+  private countRead(postId: string, by: 1 | -1): void {
+    const count = (this.reads.get(postId) ?? 0) + by;
+    if (count > 0) this.reads.set(postId, count);
+    else this.reads.delete(postId);
+    this.changed();
+  }
+
+  /** Whether files are read for the draft, which it does not have yet. */
+  isReading(postId: string): boolean {
+    return this.reads.has(postId);
   }
 
   /** Whether another tab of the device uploads the image. */

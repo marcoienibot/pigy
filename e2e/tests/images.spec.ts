@@ -321,6 +321,46 @@ test("a post goes out with its image, which the Sent screen and the feed of the 
   expect(await overflowOf(page)).toBe(0);
 });
 
+test("a post does not go out while the image that was chosen for it is still being read", async ({
+  ownPage: page,
+}) => {
+  await openScreen(page, "Channels");
+  await connectSimulated(page, grace);
+  await openScreen(page, "Drafts");
+  await page.getByRole("button", { name: "New draft" }).click();
+  await editor(page).fill("The harbour, with a picture");
+  await channelChoice(page, grace).click();
+  const publish = publishPanel(page).getByRole("button", {
+    name: "Publish now",
+  });
+  await expect(publish).toBeEnabled();
+
+  // A slow disk, or a phone that has to fetch the photo first.
+  const letRead = await page.evaluateHandle(() => {
+    let read = () => {};
+    const may = new Promise<void>((resolve) => {
+      read = resolve;
+    });
+    const { stream } = Blob.prototype;
+    Blob.prototype.stream = function (this: Blob) {
+      const { readable, writable } = new TransformStream();
+      void may.then(() => stream.call(this).pipeTo(writable));
+      return readable;
+    };
+    return read;
+  });
+  await choose(page, [file("boats.png", png(320, 240))]);
+  await expect(publish).toBeDisabled();
+  await expect(publishPanel(page)).toContainText(
+    "The upload needs to finish before you can publish.",
+  );
+  await expect(images(page).getByRole("listitem")).toHaveCount(0);
+
+  await letRead.evaluate((read) => read());
+  await uploaded(page, 1);
+  await expect(publish).toBeEnabled();
+});
+
 test("a picture missed offline comes back in the open draft and on Sent", async ({
   ownPage: page,
   context,

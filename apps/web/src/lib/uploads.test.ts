@@ -439,3 +439,37 @@ test("the files of uploads that ended while no tab ran them are deleted, and the
     [`${workspaceId}/${unheard}`, `other/${gone}`].sort(),
   );
 });
+
+test("a draft is being read for until the last of its files is, also when one cannot be", async () => {
+  const { uploads } = uploadsOf(server().api, memoryFiles());
+  let changes = 0;
+  uploads.subscribe(() => {
+    changes += 1;
+  });
+  let fail = (_: Error) => {};
+  let finish = (_: string) => {};
+  const first = uploads.whileReading(
+    "draft",
+    () =>
+      new Promise<string>((_, reject) => {
+        fail = reject;
+      }),
+  );
+  const second = uploads.whileReading(
+    "draft",
+    () =>
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  expect(uploads.isReading("draft")).toBe(true);
+  expect(uploads.isReading("another")).toBe(false);
+  fail(new Error("The file is gone"));
+  await expect(first).rejects.toThrow("The file is gone");
+  expect(uploads.isReading("draft")).toBe(true);
+  finish("read");
+  expect(await second).toBe("read");
+  expect(uploads.isReading("draft")).toBe(false);
+  // Whoever shows it hears of each.
+  expect(changes).toBe(4);
+});

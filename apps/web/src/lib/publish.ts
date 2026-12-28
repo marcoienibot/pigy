@@ -176,6 +176,8 @@ export type Composer = {
   emptyParts: number[];
   /** Attachments on their way that at least one chosen account gets. */
   uploading: string[];
+  /** Whether files are read for the draft, which it does not have yet. */
+  reading: boolean;
   /** Why "Publish now" is not offered, or null when it is. */
   blocked: Blocked | null;
 };
@@ -194,11 +196,13 @@ export function compose(
   /** The images or the video of the parts that have some, by the ID of the part. */
   images: ContentImages = noImages,
   environment: Environment = "live",
+  reading = false,
 ): Composer {
   const imagesOf = ({ id }: Text) => (id && images.get(id)) || [];
-  // A part with an image or a video needs no text.
+  // A part with an image or a video needs no text. While a file is read,
+  // it can be all that any of them is to have.
   const isEmpty = (part: Text) =>
-    part.text.trim() === "" && imagesOf(part).length === 0;
+    !reading && part.text.trim() === "" && imagesOf(part).length === 0;
   const uploading = new Set<string>();
   const choices = channels.map((channel): Choice => {
     const isChosen = chosen.has(channel.id);
@@ -267,6 +271,7 @@ export function compose(
     choices,
     chosen: picked.length,
     uploading: [...uploading],
+    reading,
     emptyParts,
     blocked:
       channels.length === 0
@@ -277,7 +282,7 @@ export function compose(
             ? "empty"
             : picked.some((choice) => choice.needsReconnect)
               ? "needs-reconnect"
-              : uploading.size > 0
+              : uploading.size > 0 || reading
                 ? "uploading"
                 : picked.some((choice) => choice.refuses.length > 0)
                   ? "refused"
@@ -290,12 +295,12 @@ export function compose(
  * parts that cannot be published, or null for one that can.
  */
 export function blockedReason(
-  composer: Pick<Composer, "blocked" | "emptyParts" | "uploading">,
+  composer: Pick<Composer, "blocked" | "emptyParts" | "uploading" | "reading">,
   partCount: number,
   waiting = false,
 ): string | null {
   const reason = besidesUpload(composer, partCount);
-  if (composer.uploading.length === 0) return reason;
+  if (composer.uploading.length === 0 && !composer.reading) return reason;
   const upload = waiting
     ? "The upload is waiting for a connection."
     : "The upload needs to finish before you can publish.";

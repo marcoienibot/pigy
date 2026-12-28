@@ -50,6 +50,7 @@ describe("compose", () => {
       choices: [],
       chosen: 0,
       uploading: [],
+      reading: false,
       emptyParts: [],
       blocked: "no-channels",
     });
@@ -197,6 +198,27 @@ describe("compose before the instance has answered with its limits", () => {
       environment,
     );
 
+  it("waits for a file that is still read, and calls no part empty that it may be for", () => {
+    for (const [text, own] of [["With a picture"], [""], ["", ""]] as const) {
+      const composer = composeParts(
+        [{ text }],
+        [mastodon],
+        new Set([mastodon.id]),
+        own === undefined
+          ? undefined
+          : new Map([[mastodon.id, [{ text: own }]]]),
+        undefined,
+        "live",
+        true,
+      );
+      expect(composer).toMatchObject({ blocked: "uploading", uploading: [] });
+      expect(composer.choices[0]?.refuses).toEqual([]);
+      expect(blockedReason(composer, 1)).toBe(
+        "The upload needs to finish before you can publish.",
+      );
+    }
+  });
+
   it("waits for a video even before the limits are known", () => {
     const composer = withVideo({ ...video, missing: "uploading" });
     expect(composer.blocked).toBe("uploading");
@@ -278,13 +300,13 @@ describe("compose, for a thread and for the text of one account", () => {
     expect(blockedReason(composer, 4)).toBe(
       "Parts 2, 4 are empty: write something in them, or remove them.",
     );
-    expect(
-      blockedReason({ blocked: "empty", emptyParts: [1], uploading: [] }, 2),
-    ).toBe("Part 2 is empty: write something in it, or remove it.");
+    expect(blockedReason({ ...composer, emptyParts: [1] }, 2)).toBe(
+      "Part 2 is empty: write something in it, or remove it.",
+    );
     // A post of one part has no part to name.
-    expect(
-      blockedReason({ blocked: "empty", emptyParts: [0], uploading: [] }, 1),
-    ).toBe("Write something to publish.");
+    expect(blockedReason({ ...composer, emptyParts: [0] }, 1)).toBe(
+      "Write something to publish.",
+    );
   });
 
   it("checks an account on the text that was written for it, and the others on the post's", () => {

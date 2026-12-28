@@ -29,6 +29,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
 import { useFileDrop, usePreventFileNavigation } from "@/components/file-drop";
@@ -36,7 +37,12 @@ import { HeaderAction } from "@/components/header-action";
 import { MarkLayer } from "@/components/marked-text";
 import { NetworkMark } from "@/components/network-mark";
 import { EmptyState, Page } from "@/components/page";
-import { filesOf, PartImagesField, useAttach } from "@/components/part-images";
+import {
+  filesOf,
+  PartImagesField,
+  useAttach,
+  useUploads,
+} from "@/components/part-images";
 import { PublishPanel } from "@/components/publish-panel";
 import { ShowMore } from "@/components/show-more";
 import { SyncIndicator } from "@/components/sync-indicator";
@@ -858,6 +864,10 @@ function Editor({
   );
   const { workspace } = Route.useRouteContext();
   const newDraft = useNewDraft();
+  const uploads = useUploads();
+  const reading = useSyncExternalStore(uploads.subscribe, () =>
+    uploads.isReading(draft.id),
+  );
   const composer = compose(
     draft.parts,
     channels,
@@ -865,6 +875,7 @@ function Editor({
     own,
     contentImages,
     workspace.environment,
+    reading,
   );
 
   // The account whose own text is shown. One that has none, or no longer,
